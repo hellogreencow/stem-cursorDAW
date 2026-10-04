@@ -237,9 +237,9 @@ def test_region_length_follows_session_tempo(tmp_path):
     assert created, f"no region was created; calls were {res.calls}"
     length = int(created[0].split("len=", 1)[1])
 
-    beats_needed = 4  # two bars' worth: max(start+length) over the notes
-    expected = math.ceil((beats_needed + 1) * (60.0 / bpm) * sr)   # 160000
-    wrong_at_120 = math.ceil((beats_needed + 1) * (60.0 / 120) * sr)  # 120000
+    beats_needed = 4  # max(start+length) over the notes: one bar, already whole
+    expected = math.ceil(beats_needed * (60.0 / bpm) * sr)   # 128000
+    wrong_at_120 = math.ceil(beats_needed * (60.0 / 120) * sr)  # 96000
 
     assert abs(length - expected) <= 1, (
         f"region is {length} samples, expected ~{expected} at {bpm} bpm"

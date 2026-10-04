@@ -129,8 +129,8 @@ def test_note_before_the_region_is_refused_and_nothing_changes(tmp_path):
 @requires_lua
 def test_region_grows_measured_from_its_own_position(tmp_path):
     """A 4-beat region at beat 8 and a note ending at beat 12: it fits
-    (needs 4 beats + 1 of headroom from the region's own start), not
-    12 + 1 beats measured from session zero."""
+    (needs 4 beats from the region's own start, already a whole bar), not
+    12 beats measured from session zero. Growth goes to the next bar line."""
     steps, _ = run_script(tmp_path, [
         user("draw_region", track="Chords", samples=4 * BEAT, position_beats=8.0),
         call("insert_midi_notes", {"track_id": "Chords", "notes": [note(60, 11.0, 1.0)]}),
@@ -140,9 +140,9 @@ def test_region_grows_measured_from_its_own_position(tmp_path):
     first, second, undone = steps[1], steps[2], steps[3]
     assert first.error is None and second.error is None, (first.response, second.response)
     region = lambda s: s.track("Chords")["regions"][0]
-    assert region(first)["length"] == 5 * BEAT          # 4 beats needed + 1 headroom
-    assert region(second)["length"] == 8 * BEAT         # end 15 - pos 8 = 7, + 1
-    assert region(undone)["length"] == 5 * BEAT
+    assert region(first)["length"] == 4 * BEAT          # fits: no growth
+    assert region(second)["length"] == 8 * BEAT         # end 15 - pos 8 = 7 -> 2 bars
+    assert region(undone)["length"] == 4 * BEAT
 
 
 @requires_lua

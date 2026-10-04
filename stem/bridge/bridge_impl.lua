@@ -674,8 +674,19 @@ local function first_midi_region (mt)
     return nil
 end
 
+-- Region sizes Stem picks end on a bar line (4 beats; the bridge assumes 4/4
+-- like the overview's meter). LIVE FIX (2026-10-04, 9.8): sizes used to be
+-- "the notes' end + 1 beat", so a 4-bar progression made a 17-beat region and
+-- duplicate_region x3 put the copies on beats 17, 34 and 51: "loop this to 16
+-- bars" drifted one beat further off the grid with every copy.
+local BEATS_PER_BAR = 4
+
+local function bar_ceil_beats (beats)
+    return math.max (BEATS_PER_BAR, math.ceil (beats / BEATS_PER_BAR - 1e-9) * BEATS_PER_BAR)
+end
+
 local function samples_for_beats (beats)
-    return math.ceil ((beats + 1) * (60.0 / tempo_bpm ()) * sample_rate ())
+    return math.ceil (bar_ceil_beats (beats) * (60.0 / tempo_bpm ()) * sample_rate ())
 end
 
 -- A length for region:set_length in the REGION'S OWN time domain.
@@ -1586,7 +1597,7 @@ local function get_or_make_region (route, mt, beats_needed)
 
     if caps.fork_ensure_midi_region then
         local ok_region, made = pcall (function ()
-            return ARDOUR.LuaAPI.ensure_midi_region (Session, mt, beats_needed + 1)
+            return ARDOUR.LuaAPI.ensure_midi_region (Session, mt, bar_ceil_beats (beats_needed))
         end)
         if ok_region and made and not made:isnil () then
             info.created = true
@@ -1722,9 +1733,11 @@ local function plan_groups (regs, values, track_id, what)
         local len = frame_len_ticks (g)
         local need = 0
         for _, v in ipairs (grp.values) do
-            local e = v.start + v.length - g.frame.pos + TPB        -- one beat of headroom
+            local e = v.start + v.length - g.frame.pos
             if e > need then need = e end
         end
+        -- grow to the next bar line, not "end + 1 beat" (see bar_ceil_beats)
+        if need > len then need = math.floor (bar_ceil_beats (need / TPB) * TPB + 0.5) end
         local limit = regs[idx + 1] and (regs[idx + 1].frame.pos - g.frame.pos) or nil
         local new_len = nil
         if need > len then

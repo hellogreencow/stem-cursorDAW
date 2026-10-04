@@ -280,3 +280,41 @@ def test_region_tools_reject_bad_input_without_an_undo_entry():
     r = registry.execute("duplicate_region", {"track_id": tid, "region_index": 5}, ctx)
     assert "error" in r and "no region 5" in r["error"]
     assert len(ctx.bridge._undo_stack) == depth
+
+
+# ----------------------------------------------------------------------
+# region sizes end on a bar line (live 9.8, 2026-10-04)
+# ----------------------------------------------------------------------
+
+@requires_lua
+def test_a_four_bar_progression_makes_a_four_bar_region_and_copies_land_on_bars(tmp_path):
+    """Live 9.8: insert_chord_progression (16 beats) made a 17-beat region,
+    so duplicate_region x3 put copies on 17, 34 and 51 instead of 16, 32, 48."""
+    prog = [note(57 + i, 4.0 * i, 4.0) for i in range(4)]       # ends on beat 16
+    steps, _ = run_script(tmp_path, [
+        call("insert_midi_notes", {"track_id": "Chords", "notes": prog}),
+        call("duplicate_region", {"track_id": "Chords", "region_index": 0, "times": 3}),
+    ], ardour="9")
+    made, dup = steps
+    assert made.error is None, made.response
+    assert regions_of(made, "Chords") == [(0, 16 * BEAT)]
+    assert dup.error is None, dup.response
+    assert dup.result["copy_start_beats"] == [16, 32, 48]
+
+
+@requires_lua
+@pytest.mark.parametrize("end_beat, bars", [(1.0, 1), (4.0, 1), (4.5, 2), (13.0, 4)])
+def test_new_region_rounds_up_to_whole_bars(tmp_path, end_beat, bars):
+    steps, _ = run_script(tmp_path, [
+        call("insert_midi_notes", {"track_id": "Chords",
+                                   "notes": [note(60, end_beat - 0.5, 0.5)]}),
+    ], ardour="9")
+    assert regions_of(steps[0], "Chords") == [(0, bars * 4 * BEAT)]
+
+
+@requires_lua
+def test_growing_a_region_stops_at_the_next_bar_line(tmp_path):
+    steps, _ = run_script(tmp_path, LOOP + [
+        call("insert_midi_notes", {"track_id": "Chords", "notes": [note(67, 5.0)]}),
+    ])
+    assert regions_of(steps[-1], "Chords") == [(0, 8 * BEAT)]
