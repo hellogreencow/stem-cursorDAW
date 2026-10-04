@@ -95,15 +95,41 @@ covered and claimed to work, with undo restoring the prior state.
 - **The mock catches the old bugs.** With the realistic mock, the pre-fix bridge fails 10 existing tests plus
   the new ones. Measured with `STEM_BRIDGE_IMPL_UNDER_TEST`.
 
-## Confirmed but not fixed
+## Confirmed, then fixed (2026-10-04, branch tab/next-*)
 
-- **Note times are source-relative.** On 8.12 the hand-drawn region starts at sample 6150 (`b492`). A note
-  Stem writes at "beat 0" plays about 0.26 beats later, and `get_midi_notes` reports source beats.
-  `get_midi_notes` already flags this as unverified. It is now verified. It only matters for regions that
-  do not start at 0 with no offset, which the bridge never creates itself.
-- **import_audio on a missing file** returns ok/pending instead of an error (see table).
-- **Quantize report wording.** Quantize's `verified.changes` said "7 notes changed in place" when 3 notes
-  changed (`notes_changed: 3`). This is only the report's wording.
+Re-run on fresh chroots of the same packages (Ardour 8.12 and 9.8, Dummy backend, Xvfb), with the bridge
+on main and the fixed bridge swapped in through `~/.stem/reload`. Every result below was identical on 8.12
+and 9.8. Raw logs: `live_9.json`, `live_8.json`, `live2_*.json` in the task directory (not in the repo).
+
+- **Note times were source-relative.** Set-up: `one_note.mid` (one C4 at file tick 0) imported with
+  `Editor:do_import` at 48000 samples, i.e. session beat 2 at 120 bpm. Ardour: region `pos=b3840 start=b0`,
+  note at source tick 0, which `Region::source_beats_to_absolute_time` (region.cc:2342 in 9.8) puts at beat 2.
+  - Bridge on main: `get_midi_notes` said beat **0**. `insert_midi_notes` at beat 3 stored source tick 5760,
+    i.e. session beat **5**.
+  - Fixed: `get_midi_notes` says beat 2. Insert at beat 3 stores source tick 1920 (session beat 3).
+    `replace_midi_notes` over [3, 4) removed 1, added 1, and undo restored both notes exactly. A note at beat 9
+    grew the region from its own position (`b9600` -> `b17280`), and undo brought it back to `b9600`.
+    A note at beat 1, before the region, is refused with `note 1 starts at beat 1.0, before the MIDI region on
+    NewOff begins (beat 2.0); move or extend that region to the left in Ardour first`.
+    `collected_undo_commands()` is false afterwards.
+  - Front-trimmed region (user trim as a reversible command: `pos=b6720 start=b2880`): the note now hidden
+    in front of the region is no longer reported. A note inserted at beat 3.5 (the region's first beat)
+    landed at source tick 2880, i.e. session beat 3.5.
+- **import_audio on a missing file.** Fixed: `import_audio: no readable file at /home/user/ardtest/nope.wav`,
+  raised before Ardour is asked, so nothing is journaled. `ArdourBridge.import_audio` raises
+  `FileNotFoundError` before sending anything. A real 2 s WAV still imports (track `tone`).
+- **Quantize count.** On 9.8 through the tool registry, 7 notes with 3 off the 0.5 grid gave
+  `notes_changed: 3` and `verified.changes: ["Q: 3 of 7 notes changed in place"]`. 8.12 cannot create the
+  region from Lua, so this one ran on 9.8 only. The mock test covers both counts.
+- **Gain automation (was untested).** The fader's lane got one point at 0.25 and was set to Play.
+  - Bridge on main: `set_track_gain -6` answered `ok: true` with an action id. The gain stayed **0.25**:
+    Ardour's `AutomationControl::writable()` is false in Play, and `set_value` returns silently
+    (automation_control.cc:88/:127). Stem had journaled a change that never happened.
+  - Fixed: refused with `the fader on Keys follows its automation lane (mode: Play), so Ardour would ignore or
+    overwrite a fixed value; set that lane to Manual first, or edit the automation itself`.
+  - Touch is refused the same way. In Off (Manual) the write lands (0.5012), and undo restores 0.25.
+  - The same guard covers `set_track_mute`. Stem still cannot write automation curves; that is not a
+    feature yet.
 - **Tick rounding.** 0.07 beats is stored as 134 ticks (0.0698). This is expected at 1920 PPQN.
 
 ## Limits
@@ -114,7 +140,6 @@ covered and claimed to work, with undo restoring the prior state.
   mouse, because 8.12 cannot create one from Lua.
 - The other "user edits" were made through Ardour's Lua API as real reversible commands, not with the GUI.
 - **Not tested:**
-  - gain automation
   - tempo maps with more than one tempo
   - the fork-only helpers
   - fix_silent_instruments

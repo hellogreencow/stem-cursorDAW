@@ -626,14 +626,24 @@ end
 -- 1628 in 8.12, :1671-1672 in 9.8), timepos_t:beats() too (:698 / :737).
 -- A region Stem made itself sits at 0 with start 0, so offset is 0 there.
 -- If the position cannot be read, offset 0 is assumed and ok = false says so.
+-- start/len (source ticks) bound the part of the source the region shows: a
+-- note outside it is hidden and silent in Ardour, so reads skip it (when the
+-- length cannot be read, nothing is skipped).
 local function region_frame (region)
     local ok, pos, start = pcall (function ()
         return region:position ():beats ():to_ticks (), region:start ():beats ():to_ticks ()
     end)
     if ok and type (pos) == "number" and type (start) == "number" then
-        return { pos = pos, offset = pos - start, ok = true }
+        local okl, len = pcall (function () return region:length ():beats ():to_ticks () end)
+        return { pos = pos, offset = pos - start, start = start,
+                 len = (okl and type (len) == "number") and len or nil, ok = true }
     end
     return { pos = 0, offset = 0, ok = false }
+end
+
+local function in_frame (frame, src_ticks)
+    if not frame.len then return true end
+    return src_ticks >= frame.start and src_ticks < frame.start + frame.len
 end
 
 local NO_REGION_FRAME = { pos = 0, offset = 0, ok = true }
@@ -1540,7 +1550,9 @@ function handlers.replace_midi_notes (args)
 
         for note in ARDOUR.LuaAPI.note_list (mm):iter () do
             local t = note:time ():to_ticks ()
-            if t >= lo_src and (hi_src == nil or t < hi_src) then removed[#removed + 1] = note end
+            if t >= lo_src and (hi_src == nil or t < hi_src) and in_frame (frame, t) then
+                removed[#removed + 1] = note
+            end
         end
 
         if #removed > 0 or #src > 0 then
@@ -1574,6 +1586,7 @@ function handlers.get_midi_notes (args)
                 local frame = region_frame (r)
                 if not frame.ok then verified = false end
                 for note in ARDOUR.LuaAPI.note_list (mm):iter () do
+                  if in_frame (frame, note:time ():to_ticks ()) then
                     out[#out+1] = {
                         pitch        = note:note (),
                         start_beat   = (note:time ():to_ticks () + frame.offset) / TPB,
@@ -1584,6 +1597,7 @@ function handlers.get_midi_notes (args)
                         -- Evoral::Note::channel is bound (luabindings.cc:1015 in 9.8).
                         channel      = note:channel (),
                     }
+                  end
                 end
             end
         end

@@ -143,7 +143,7 @@ incorrectly · **MISSING** = does not exist under that name at all ·
 | 14 | `ARDOUR.LuaAPI.note_list(mm)` | notes in a model | `:3213` / `:3348`; `lua_api.h:430` takes `shared_ptr<MidiModel>` | **OK** |
 | 15 | `note:note()`, `:velocity()`, `:time()`, `:length()` | note fields | `NotePtr` class `:970-976` / `:1009-1015` | **OK** |
 | 16 | `/ 1920.0` for ticks→beats | PPQN | `Temporal::ticks_per_beat = 1920` (`libs/temporal/temporal/types.h:65`) and is **bound as a constant** (`luabindings.cc:640` / `:679`) | **OK (magic number)** |
-| 17 | `note:time()` treated as timeline beats | note position | `note:time()` is **source-relative**; `MidiRegion:model()` is the *source's* model. Equal only while the region starts at 0 with no start offset | **NOTE — latent** |
+| 17 | `note:time()` treated as timeline beats | note position | `note:time()` is **source-relative**; `MidiRegion:model()` is the *source's* model. Equal only while the region starts at 0 with no start offset | **FIXED** (live-verified 8.12/9.8, LIVE_ARDOUR.md): reads and writes convert through `position - start` |
 | 18 | `Session:engine()`, `:running()`, `:current_backend_name()`, `:get_dsp_load()` | diagnostics | `:3126` / `:3259` + AudioEngine class | **OK** |
 | 19 | `Session:master_out()`, `:output():n_ports():n_audio()`, `:physically_connected()` | master check | all bound (`:3104`/`:3244`; `IO::physically_connected` `:1334`) | **OK** |
 | 20 | `Session:transport_rolling()` | transport | `:3040` / `:3179` | **OK** |

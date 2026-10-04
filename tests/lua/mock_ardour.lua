@@ -201,6 +201,8 @@ function tcnt:samples() return self.s end
 -- domain: 0 = AudioTime, 1 = BeatTime (the values real 8.12 / 9.8 report for
 -- Temporal.TimeDomain.AudioTime / .BeatTime)
 function tcnt:time_domain() return self.domain or 0 end
+-- timecnt_t:beats() (luabindings.cc:773 in 9.8): at the mock's constant tempo
+function tcnt:beats() return mkbeats_ticks(math.floor(self.s * BPM * 1920 / (60.0 * SR) + 0.5)) end
 function tcnt:str() return (self.domain == 1 and "b" or "a") .. tostring(self.ticks or self.s) end
 local function mktcnt(s, domain, ticks) return setmetatable({s=s, domain=domain, ticks=ticks},tcnt) end
 

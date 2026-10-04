@@ -79,6 +79,27 @@ def test_trimmed_region_uses_position_minus_start(tmp_path):
 
 
 @requires_lua
+def test_notes_the_region_hides_are_not_reported_or_replaced(tmp_path):
+    """Front-trimmed region (at beat 4, source from beat 1, 4 beats long): a
+    source note at source beat 0 sits before the region's window, hidden and
+    silent in Ardour. get_midi_notes does not report it, and a replace over
+    the whole track leaves it alone (it is not Stem's to remove unseen)."""
+    steps, _ = run_script(tmp_path, [
+        user("draw_region", track="Chords", samples=4 * BEAT,
+             position_beats=4.0, start_beats=1.0),
+        user("add_note", track="Chords", pitch=40, start_beat=3.0),   # source beat 0: hidden
+        user("add_note", track="Chords", pitch=48, start_beat=5.0),   # source beat 2: visible
+        call("get_midi_notes", {"track_id": "Chords"}),
+        call("replace_midi_notes", {"track_id": "Chords", "notes": [note(50, 6.0)],
+                                    "start_beat": 0.0}),
+    ])
+    assert read_back(steps[3]) == [(5.0, 48)]
+    rep = steps[4]
+    assert rep.error is None and rep.result["removed"] == 1, rep.response
+    assert sorted((n["start"], n["pitch"]) for n in rep.notes("Chords")) == [(0, 40), (3 * TPB, 50)]
+
+
+@requires_lua
 def test_a_users_own_note_reads_back_at_its_session_beat(tmp_path):
     """A note the user drew at beat 5 on a region placed at beat 4 is
     reported at 5, not at 1 (the source beat)."""
