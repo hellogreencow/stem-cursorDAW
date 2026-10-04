@@ -34,11 +34,6 @@ class DuplicateRegion(BaseModel):
     at_beat: Optional[float] = Field(
         default=None, ge=0,
         description="Where the first copy starts; default: right where the region ends")
-    linked: bool = Field(
-        default=False,
-        description="MIDI only. False (default): each copy has its own notes, so a "
-                    "fill can go in one copy. True: copies share their notes, like "
-                    "Ardour's Duplicate, and an edit to one shows in all")
 
 
 def _bridge_call(fn, *args, **kwargs):
@@ -80,13 +75,13 @@ def move_region(args, ctx):
 @registry.register(
     "duplicate_region",
     "Copy one region end to end, `times` times — e.g. a 4-bar loop times=3 "
-    "fills 16 bars. One undo removes every copy. MIDI copies are independent "
-    "unless linked=true.",
+    "fills 16 bars. One undo removes every copy. Each MIDI copy has its own "
+    "notes, so a fill can go into just one of them.",
     DuplicateRegion, mutates=True)
 def duplicate_region(args, ctx):
     result, err = _bridge_call(ctx.bridge.duplicate_region, args.track_id,
                                args.region_index, times=args.times,
-                               at_beat=args.at_beat, linked=args.linked)
+                               at_beat=args.at_beat)
     if err:
         return {"error": err}
     return {k: v for k, v in result.items() if v is not None and k != "ok"}

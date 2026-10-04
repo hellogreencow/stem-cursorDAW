@@ -134,13 +134,12 @@ class Bridge(ABC):
         raise NotImplementedError("this bridge cannot move regions")
 
     def duplicate_region(self, track_id: str, region_index: int,
-                         times: int = 1, at_beat: Optional[float] = None,
-                         linked: bool = False) -> dict:
+                         times: int = 1, at_beat: Optional[float] = None) -> dict:
         """Copy one region ``times`` times, end to end, starting at at_beat
-        (default: right where the region ends). MIDI copies are independent
-        unless linked=True (then they share notes, like Ardour's Duplicate).
-        Returns a dict carrying action_id, copies and copy_start_beats. ONE
-        undoable action whatever ``times`` is."""
+        (default: right where the region ends). MIDI copies are independent:
+        editing one copy's notes leaves the others alone. Returns a dict
+        carrying action_id, copies and copy_start_beats. ONE undoable action
+        whatever ``times`` is."""
         raise NotImplementedError("this bridge cannot duplicate regions")
 
     # ---- audio health (concrete defaults; live bridge overrides) ----

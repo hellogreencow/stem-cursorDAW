@@ -318,7 +318,9 @@ def undo(args, ctx):
     entry = journal.get(args.action_id)
     watching = verification_enabled()
     scope = sorted(set((entry.before.get("notes", {}) if entry else {}))
-                   | set((entry.after.get("notes", {}) if entry else {})))
+                   | set((entry.after.get("notes", {}) if entry else {}))
+                   | set((entry.before.get("regions", {}) if entry else {}))
+                   | set((entry.after.get("regions", {}) if entry else {})))
     before_undo = fingerprint(bridge, scope) if watching else None
 
     ok = bridge.undo(args.action_id)

@@ -298,8 +298,7 @@ class MockBridge(Bridge):
                 "to_beat": float(to_beat)}
 
     def duplicate_region(self, track_id: str, region_index: int,
-                         times: int = 1, at_beat: Optional[float] = None,
-                         linked: bool = False) -> dict:
+                         times: int = 1, at_beat: Optional[float] = None) -> dict:
         reg = self._check_region(track_id, region_index)
         if not isinstance(times, int) or not 1 <= times <= 64:
             raise ValueError(f"times must be a whole number 1-64, got {times}")
@@ -321,9 +320,7 @@ class MockBridge(Bridge):
         self.regions[track_id].sort(key=lambda r: r["start"])
         return {"action_id": action_id, "copies": times,
                 "copy_start_beats": starts,
-                "end_beat": start + times * reg["length"], "linked": bool(linked),
-                "note": ("MockBridge copies notes; it does not model linked "
-                         "(shared-source) copies") if linked else None}
+                "end_beat": start + times * reg["length"]}
 
     # ---- transport ----
     def transport_play(self) -> None:

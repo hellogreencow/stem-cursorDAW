@@ -145,3 +145,6 @@ Phase 0/1 build lives in this repo (~/Desktop/stem), agent-first as planned:
 - ⏳ Live Ardour verification blocked: Ardour not installed (see GAPS.md)
 - ⏳ Phase 2 (sample search, plugin control): interfaces designed, not built
 - 🗄 gtk4_ardour hello-world: archived/ignored per plan
+- ✅ (2026-10-04) Arrangement: `list_regions`, `move_region`, `duplicate_region`;
+  note tools work across multi-region tracks; verified live on Ardour 8.12 and 9.8
+  (LIVE_ARDOUR.md)

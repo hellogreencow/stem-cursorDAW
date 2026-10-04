@@ -1399,18 +1399,21 @@ function handlers.move_region (args)
              region = region_info (region, nil), from_beat = from_ticks / TPB, to_beat = landed / TPB }
 end
 
--- duplicate_region(track_id, region_index, times = 1, at_beat = nil,
---                  linked = false)
+-- duplicate_region(track_id, region_index, times = 1, at_beat = nil)
 -- Copies go end to end from at_beat (default: the region's own end), the
 -- way Ardour's Duplicate places them. Not Playlist:duplicate: from Lua its
 -- position-by-reference does not advance, so every copy after the first
 -- landed on the same spot (live 8.12 and 9.8, times=2: two copies at b13440).
 -- Each copy is RegionFactory.clone_region + Playlist:add_region, all in ONE
--- reversible command on the playlist and ONE journal entry.
--- MIDI copies are independent by default (fork = true: own source), so
+-- reversible command on the playlist and ONE journal entry. The copies are
+-- found afterwards as "the regions on the playlist that were not there
+-- before": for a MIDI clone, the object Lua hands to add_region is not the
+-- one that ends up on the playlist (live, both versions: it still read its
+-- old position, and its id matched no region on the playlist), so holding
+-- on to it identifies nothing. MIDI copies are made with fork = true and are independent:
 -- editing the notes of one copy (a fill in the last bar) leaves the others
--- alone. linked = true shares the source, as Ardour's own Duplicate does:
--- an edit in any copy then shows in all of them.
+-- alone. (Live, both versions: copies made with fork = false came out
+-- independent too, so Stem offers no "linked" mode.)
 local MAX_COPIES = 64
 
 function handlers.duplicate_region (args)
@@ -1435,27 +1438,54 @@ function handlers.duplicate_region (args)
     else
         at_ticks = region_pos_ticks (region) + len_ticks
     end
-    local linked = args.linked == true
     assert_no_open_command ()
 
     local pl = track:playlist ()
-    local copies = {}
+    local existing = {}
+    for r in pl:region_list ():iter () do existing[region_key (r)] = true end
     in_transaction ("Stem: duplicate region", function (tx)
         tx.before (pl)
         for k = 0, times - 1 do
-            local copy = ARDOUR.RegionFactory.clone_region (region, true, not linked)
+            local copy = ARDOUR.RegionFactory.clone_region (region, true, true)
             if not copy or copy:isnil () then error ("Ardour did not copy the region", 0) end
-            local want = at_ticks + k * len_ticks
-            pl:add_region (copy, timepos_for (copy, want), 1, false)
-            local now = region_pos_ticks (copy)
-            if math.abs (now - want) > ONE_TICK + 1 then
-                error (string.format ("Ardour placed copy %d at beat %s instead of %s", k + 1,
-                    tostring (now / TPB), tostring (want / TPB)), 0)
-            end
-            copies[#copies + 1] = { key = region_key (copy), pos = now, region = copy }
+            pl:add_region (copy, timepos_for (copy, at_ticks + k * len_ticks), 1, false)
         end
         tx.after (pl)
     end)
+    local copies = {}
+    for r in pl:region_list ():iter () do
+        local k = region_key (r)
+        if not existing[k] then copies[#copies + 1] = { key = k, pos = region_pos_ticks (r) } end
+    end
+    table.sort (copies, function (a, b) return a.pos < b.pos end)
+
+    local function remove_copies (label)
+        in_transaction (label, function (tx)
+            tx.before (pl)
+            for k = #copies, 1, -1 do
+                local r = find_region_by_key (track, copies[k].key)
+                if r then pl:remove_region (r) end
+            end
+            tx.after (pl)
+        end)
+    end
+
+    -- every copy where it was asked for, or none at all
+    local bad = (#copies ~= times) and string.format ("%d copies appeared, %d were asked for", #copies, times) or nil
+    if not bad then
+        for k, c in ipairs (copies) do
+            local want = at_ticks + (k - 1) * len_ticks
+            if math.abs (c.pos - want) > ONE_TICK + 1 then
+                bad = string.format ("copy %d is at beat %s instead of %s", k, tostring (c.pos / TPB),
+                                     tostring (want / TPB))
+                break
+            end
+        end
+    end
+    if bad then
+        pcall (remove_copies, "Stem: roll back duplicate region")
+        fail ("duplicate_region: " .. bad .. "; the copies were removed again")
+    end
 
     local action_id = journal_push ("duplicate region " .. region:name (), {
         check = function ()
@@ -1468,22 +1498,12 @@ function handlers.duplicate_region (args)
             end
             return true
         end,
-        inverse = function ()
-            in_transaction ("Stem: undo duplicate region", function (tx)
-                tx.before (pl)
-                for k = #copies, 1, -1 do
-                    local r = find_region_by_key (track, copies[k].key)
-                    if r then pl:remove_region (r) end
-                end
-                tx.after (pl)
-            end)
-        end,
+        inverse = function () remove_copies ("Stem: undo duplicate region") end,
     })
     local placed = {}
     for _, c in ipairs (copies) do placed[#placed + 1] = c.pos / TPB end
     return { ok = true, action_id = action_id, undoable = true, copies = #copies,
-             copy_start_beats = placed, end_beat = (at_ticks + times * len_ticks) / TPB,
-             linked = linked }
+             copy_start_beats = placed, end_beat = (at_ticks + times * len_ticks) / TPB }
 end
 
 function handlers.repair_midi_region (args)
@@ -1642,10 +1662,17 @@ local function midi_regions (mt)
     for r in mt:playlist ():region_list ():iter () do
         local mr = r:to_midiregion ()
         if not mr:isnil () then
-            out[#out + 1] = { region = r, mr = mr, frame = region_frame (r) }
+            local okl, layer = pcall (function () return r:layer () end)
+            out[#out + 1] = { region = r, mr = mr, frame = region_frame (r),
+                              layer = (okl and type (layer) == "number") and layer or 0 }
         end
     end
-    table.sort (out, function (a, b) return a.frame.pos < b.frame.pos end)
+    -- by position; regions stacked on the same spot: the top layer last, so
+    -- it is the one that receives notes (it is the one Ardour plays)
+    table.sort (out, function (a, b)
+        if a.frame.pos ~= b.frame.pos then return a.frame.pos < b.frame.pos end
+        return a.layer < b.layer
+    end)
     return out
 end
 
@@ -1963,10 +1990,63 @@ function handlers.replace_midi_notes (args)
         end
     end
 
+    -- A note that is removed and written back unchanged (the keep-list the
+    -- edit tools send) stays where it is, in its own region: the pair cancels
+    -- out. Without this, a quantize over stacked or neighbouring regions
+    -- moved untouched notes into whichever region the planner picked.
+    local function abs_key (pitch, start_abs, length, velocity, channel)
+        return string.format ("%d:%d:%d:%d:%d", pitch, start_abs, length, velocity, channel)
+    end
+    local pending = {}
+    for g, list in pairs (removals) do
+        for i, n in ipairs (list) do
+            local v = note_value (n)
+            local k = abs_key (v.pitch, v.start + g.frame.offset, v.length, v.velocity, v.channel)
+            pending[k] = pending[k] or {}
+            table.insert (pending[k], { g = g, i = i })
+        end
+    end
+    local kept = 0
+    local drop = {}
+    for _, grp in ipairs (groups) do
+        local keep_values, keep_src = {}, {}
+        for j, v in ipairs (grp.values) do
+            local k = abs_key (v.pitch, v.start, v.length, v.velocity, v.channel)
+            local bucket = pending[k]
+            if bucket and #bucket > 0 then
+                local hit = table.remove (bucket)
+                drop[hit.g] = drop[hit.g] or {}
+                drop[hit.g][hit.i] = true
+                kept = kept + 1
+            else
+                keep_values[#keep_values + 1] = v
+                keep_src[#keep_src + 1] = grp.src[j]
+            end
+        end
+        grp.values, grp.src = keep_values, keep_src
+    end
+    for g, list in pairs (removals) do
+        if drop[g] then
+            local rest = {}
+            for i, n in ipairs (list) do if not drop[g][i] then rest[#rest + 1] = n end end
+            removals[g] = rest
+        end
+    end
+    -- groups left with nothing to add and nothing to remove are dropped (a
+    -- region they would have grown for stays as it is)
+    local live = {}
+    for _, grp in ipairs (groups) do
+        if #grp.src > 0 or (removals[grp.g] and #removals[grp.g] > 0) then
+            if #grp.src == 0 then grp.grow_samples = nil end
+            live[#live + 1] = grp
+        end
+    end
+    groups = live
+
     local entry, removed = apply_groups ("replace notes", mt, groups, removals)
     local action_id = journal_push ("replace notes", entry)
     local starts, verified = summary (groups)
-    return { ok = true, removed = removed, added = #values,
+    return { ok = true, removed = removed, added = #values - kept, unchanged = kept,
              action_id = action_id, undoable = true,
              region_start_beat = starts[1], regions_written = #groups,
              region_start_beats = starts, positions_verified = verified }

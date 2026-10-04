@@ -295,10 +295,9 @@ class ArdourBridge(Bridge):
         return out
 
     def duplicate_region(self, track_id: str, region_index: int,
-                         times: int = 1, at_beat: Optional[float] = None,
-                         linked: bool = False) -> dict:
+                         times: int = 1, at_beat: Optional[float] = None) -> dict:
         args = {"track_id": track_id, "region_index": region_index,
-                "times": times, "linked": bool(linked)}
+                "times": times}
         if at_beat is not None:
             args["at_beat"] = at_beat
         r = self._mutate("duplicate_region", args)

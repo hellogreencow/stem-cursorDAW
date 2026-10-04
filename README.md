@@ -108,6 +108,10 @@ created from Lua. Draw one empty MIDI region on the track by hand once and Stem
 will reuse and extend it; otherwise `insert_midi_notes` returns an error saying
 exactly this. Everything else on 8.x works.
 
+Moving and copying regions (`list_regions`, `move_region`, `duplicate_region`)
+works on 8.x and 9.x alike: copying a region needs no `MidiTimeAxisView`, so on
+8.x one hand-drawn region is enough to build a whole arrangement.
+
 `ping` reports the capabilities of whatever build you are on, so the agent can
 tell you what it cannot do before it promises it.
 

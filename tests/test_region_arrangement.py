@@ -100,17 +100,36 @@ def test_independent_copies_take_their_own_edits(tmp_path):
 
 
 @requires_lua
-def test_linked_copies_share_their_notes(tmp_path):
-    """linked=true is Ardour's own Duplicate: one source, so an edit in one
-    copy shows in every copy (each at its own position)."""
+def test_copies_are_found_on_the_playlist_not_through_the_clone_object(tmp_path):
+    """Live 8.12/9.8: for a MIDI clone, the object passed to add_region is
+    not the region that lands on the playlist (the mock models this).
+    Tracking the passed object reported a false failure and, worse, its
+    rollback could not find the copies and left them behind."""
     steps, calls = run_script(tmp_path, LOOP + [
-        call("duplicate_region", {"track_id": "Chords", "region_index": 0, "times": 1,
-                                  "linked": True}),
-        call("insert_midi_notes", {"track_id": "Chords", "notes": [note(72, 5.0, 0.5)]}),
-        call("get_midi_notes", {"track_id": "Chords"}),
+        call("duplicate_region", {"track_id": "Chords", "region_index": 0, "times": 2}),
     ])
-    assert "clone_region fork=false" in calls
-    assert notes_of(steps[4]) == [(0.0, 60), (1.0, 72), (2.0, 64), (4.0, 60), (5.0, 72), (6.0, 64)]
+    assert steps[-1].error is None, steps[-1].response
+    assert [r["pos"] for r in steps[-1].track("Chords")["regions"]] == [0, 4 * TPB, 8 * TPB]
+    assert "clone_region fork=true" in calls
+
+
+@requires_lua
+def test_replace_leaves_notes_it_writes_back_unchanged_in_their_region(tmp_path):
+    """The keep-list the edit tools send: a note removed and written back
+    identical stays in its own region (live: a quantize over stacked
+    regions had moved untouched notes into one region)."""
+    steps, _ = run_script(tmp_path, LOOP + [
+        call("duplicate_region", {"track_id": "Chords", "region_index": 0, "times": 1}),
+        call("replace_midi_notes", {"track_id": "Chords", "start_beat": 0.0,
+                                    "notes": [note(60, 0.0), note(64, 2.0), note(60, 4.0),
+                                              note(65, 6.0)]}),
+    ])
+    rep = steps[-1]
+    assert rep.error is None, rep.response
+    assert rep.result["removed"] == 1 and rep.result["added"] == 1 and rep.result["unchanged"] == 3
+    regs = rep.track("Chords")["regions"]
+    assert [(n["start"], n["pitch"]) for n in regs[0]["notes"]] == [(0, 60), (2 * TPB, 64)]
+    assert [(n["start"], n["pitch"]) for n in regs[1]["notes"]] == [(0, 60), (2 * TPB, 65)]
 
 
 @requires_lua

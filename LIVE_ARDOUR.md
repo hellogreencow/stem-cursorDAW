@@ -132,6 +132,42 @@ and 9.8. Raw logs: `live_9.json`, `live_8.json`, `live2_*.json` in the task dire
     feature yet.
 - **Tick rounding.** 0.07 beats is stored as 134 ticks (0.0698). This is expected at 1920 PPQN.
 
+## Arrangement tools, live (2026-10-04)
+
+Same set-up as above. `Loop3` = `one_note.mid` imported at beat 0 (a 4-beat region) plus a note at beat 2.
+Each step ran through the tool registry (`ArdourBridge`, real mailbox). Every result was identical on 8.12 and 9.8.
+
+- **duplicate_region x3** gave copies at beats 4, 8 and 12. Ardour shows four regions, each with its notes at
+  the right session beats (`60@4 64@6`, `60@8 64@10`, `60@12 64@14`). `verified`: `notes 2 -> 8`,
+  `regions 1 -> 4`.
+- **The copies are independent.** A fill at beat 15 went into the last copy only. That copy grew from
+  `b7680` to `b8640`, and the other three were unchanged. Undoing the fill and then the duplicate gave
+  `restored: true` both times and left one region with its two notes.
+- **move_region 0 -> beat 8** moved the region to `b15360` and its notes to 8 and 10. Undo moved it back to `b0`.
+- **quantize across two regions** (one off-grid note in the loop at 1.13, one in its copy at 5.13): each note
+  moved within its own region, and the untouched notes stayed in their regions. Verification:
+  `2 of 6 notes changed in place`. Undo restored both regions exactly.
+- **Audio regions** (`tone`, the 2 s WAV): a move to beat 4, then a duplicate x2 to beats 8 and 12. Both undos
+  gave `restored: true`, and `tone` ended back at `a0` alone.
+- **8.12 can now arrange MIDI.** It still cannot create an empty MIDI region from Lua, but it can copy one,
+  because copying needs no `MidiTimeAxisView`.
+- `collected_undo_commands()` was false at the end of every run.
+
+**What the live run caught that the mock had not:**
+1. `Playlist:duplicate` placed every copy after the first on the same spot. Its position is a by-reference
+   parameter, and from Lua it does not advance. The bridge now clones and adds each copy itself.
+2. For a MIDI clone, the object passed to `Playlist:add_region` is not the region that lands on the playlist.
+   It keeps its old position, and its id matches nothing on the playlist. The first version tracked that
+   object, so it reported a false failure. Its rollback then could not find the copies and left them behind.
+   Copies are now found by diffing the playlist before and after. The mock models this, and the old code
+   fails 5 of the new tests against it.
+3. RegionFactory's `fork = false` did not give linked (shared-note) MIDI copies. In both versions the copies
+   came out independent anyway, so the `linked` option was dropped.
+4. A quantize over stacked regions consolidated untouched notes into one region. `replace_midi_notes` now
+   leaves a note that is removed and written back identical exactly where it was.
+5. The `undo` tool's check could not see region changes: an audio move undo said `restored: false` while
+   Ardour had restored it. The undo scope now includes the tracks whose regions the action changed.
+
 ## Limits
 
 - Debian's builds, not the ardour.org binaries.

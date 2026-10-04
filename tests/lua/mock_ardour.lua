@@ -379,6 +379,7 @@ local function mkregion(len_samples, pos_ticks, start_ticks)
   r.layer = function() return r._layer or 0 end
   r._clone = function(fork)
     local c = mkregion(r._len, r._pos, r._start)
+    c._cloned = true
     if fork then
       for _, n in ipairs(r._model.notes) do
         c._model.notes[#c._model.notes+1] = mknote(n:channel(), n:time(), n:length(), n:note(), n:velocity())
@@ -398,7 +399,15 @@ local function mkplaylist()
   local pl = { regions = {} }
   pl.region_list = function() return mklist(pl.regions) end
   -- Playlist::add_region (region, timepos_t const&, float times, bool auto_partition)
+  -- Measured live (8.12 and 9.8): for a MIDI clone, the region that lands on
+  -- the playlist is NOT the object passed in. The passed object keeps its old
+  -- position and its id matches nothing on the playlist.
   pl.add_region = function(self, r, pos, times, auto_partition)
+    if r._cloned then
+      local placed = r._clone(true)
+      placed._cloned = nil
+      r = placed
+    end
     if pos ~= nil then r:set_position(pos) end
     pl.regions[#pl.regions+1] = r
   end
