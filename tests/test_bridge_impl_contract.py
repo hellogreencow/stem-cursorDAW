@@ -148,15 +148,20 @@ def test_midi_note_insert_commits_through_the_model_not_a_manual_command():
     # bridge uses the current one and keeps the deprecated one as fallback.
     # Since the undo work the note handlers share one helper for it
     # (apply_note_diff, also used by replace_midi_notes and by undo itself).
-    assert "apply_note_diff" in handler
+    # Since multi-region support both note handlers write through apply_groups,
+    # one note diff per region touched.
+    groups = strip_lua_comments(BRIDGE_IMPL.read_text()).split(
+        "local function apply_groups", 1)[1].split("\nend\n", 1)[0]
+    assert "apply_groups" in handler
+    assert "apply_note_diff" in groups
     assert "apply_diff_command_as_commit" in helper
     assert "apply_command" in helper, "keep the fallback for older builds"
 
     # unchanged, and still the important half: the MidiModel command carries
-    # its own undo record, so neither the handler nor the helper may open one
+    # its own undo record, so neither the handler nor the helpers may open one
     # around it — Ardour aborts BOTH when a command is begun inside another
     # (session_state.cc:3382 in 8.12, history_owner.cc:68 in 9.8).
-    for text in (handler, helper):
+    for text in (handler, helper, groups):
         assert "begin_reversible_command" not in text
         assert "commit_reversible_command" not in text
 

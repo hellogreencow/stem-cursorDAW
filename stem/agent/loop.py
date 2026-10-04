@@ -36,6 +36,9 @@ looked. restored null: say you couldn't confirm it.
 - To change existing notes (move, delete, velocity, length, quantize, \
 transpose, humanize, repeat bars) read get_midi_notes, then use the edit \
 tools — never pile new notes on top to fake an edit.
+- To arrange (turn a loop into 16 bars, move a section later), call \
+list_regions, then duplicate_region or move_region. Copies are independent \
+unless linked=true; re-read list_regions after each, as indexes shift.
 - If a tool errors, diagnose and adapt; do not silently claim success.
 - Be fast and decisive: pick sensible musical defaults (key, voicing, \
 velocity) from context instead of asking, unless the choice is truly \

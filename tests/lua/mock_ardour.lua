@@ -159,6 +159,7 @@ local function make_stateful(obj)
   obj._id = obj._id or mkid()
   obj.id = function() return obj._id end
   obj.to_stateful = function() return {
+      id = function() return obj._id end,
       clear_changes = function() obj._before = obj._get_state() end } end
   obj.to_statefuldestructible = function() return obj end
   obj.sameinstance = function(self, other) return other == obj end
@@ -241,7 +242,13 @@ Temporal = {
       assert(math.type(w) == "integer" and math.type(t) == "integer",
              "Temporal.Beats(int32, int32): got " .. tostring(w) .. ", " .. tostring(t))
       return mkbeats_ticks(w*1920 + t) end}),
-  timepos_t = setmetatable({}, {__call=function(_,s) return mktpos(s) end}),
+  timepos_t = setmetatable({
+      -- a beat-time position (timepos_t::from_ticks, bound in both)
+      from_ticks = function(ticks)
+          assert(math.type(ticks) == "integer", "timepos_t.from_ticks(int64): got " .. tostring(ticks))
+          return mktpos(math.floor(ticks * SR * 60.0 / (BPM * 1920) + 0.5), ticks)
+      end,
+    }, {__call=function(_,s) return mktpos(s) end}),
   timecnt_t = setmetatable({
       -- a beat-time count (bound in both 8.12 and 9.8)
       from_ticks = function(ticks, pos)
@@ -362,15 +369,39 @@ local function mkregion(len_samples, pos_ticks, start_ticks)
     _len = len_samples,
     _model = mdl,
   }
-  r._get_state = function() return { len = r._len } end
-  r._set_state = function(s) r._len = s.len end
+  r._get_state = function() return { len = r._len, pos = r._pos } end
+  r._set_state = function(s) r._len = s.len; r._pos = s.pos end
+  -- Region::set_position (bound in both). Beat-time positions keep ticks.
+  r.set_position = function(self, tp)
+    rec("region:set_position")
+    r._pos = tp.ticks or math.floor(tp.s * BPM * 1920 / (60.0 * SR) + 0.5)
+  end
+  r.layer = function() return r._layer or 0 end
+  r._clone = function(fork)
+    local c = mkregion(r._len, r._pos, r._start)
+    if fork then
+      for _, n in ipairs(r._model.notes) do
+        c._model.notes[#c._model.notes+1] = mknote(n:channel(), n:time(), n:length(), n:note(), n:velocity())
+      end
+    else
+      -- not forked: the copy shares the source, so it shares the model
+      c._model = r._model
+      c.model = function() return r._model end
+      c.midi_source = function() return { model=function() return r._model end } end
+    end
+    return c
+  end
   return make_stateful(r)
 end
 
 local function mkplaylist()
   local pl = { regions = {} }
   pl.region_list = function() return mklist(pl.regions) end
-  pl.add_region = function(self, r) pl.regions[#pl.regions+1] = r end
+  -- Playlist::add_region (region, timepos_t const&, float times, bool auto_partition)
+  pl.add_region = function(self, r, pos, times, auto_partition)
+    if pos ~= nil then r:set_position(pos) end
+    pl.regions[#pl.regions+1] = r
+  end
   pl.remove_region = function(self, r)
      rec("playlist:remove_region")
      for i, x in ipairs(pl.regions) do if x == r then table.remove(pl.regions, i) return end end
@@ -628,6 +659,9 @@ ARDOUR = {
   TransportRequestSource={ TRS_UI=0 },
   LocateTransportDisposition={ MustRoll=0, MustStop=1 },
   AutoState=AUTO,
+  -- RegionFactory::create (region, announce, fork) as bound (luabindings.cc:
+  -- 3154 in 8.12, :3286 in 9.8). fork=false: the copy shares the MIDI source.
+  RegionFactory={ clone_region=function(r, announce, fork) rec("clone_region fork=" .. tostring(fork)) return r._clone(fork) end },
   LocationFlags={ IsMark=1 },
   SrcQuality={SrcBest=0}, MidiTrackNameSource={SMFFileAndTrackName=0},
   MidiTempoMapDisposition={SMFTempoIgnore=0},
@@ -736,6 +770,15 @@ function USER.delete_note(a)
 end
 function USER.add_marker(a) add_location_mark(a.samples) end
 function USER.set_gain(a) find(a.track)._gain._v = a.value end
+-- drag the first region to a new beat (a region move, as its own command)
+function USER.move_region(a)
+  local region = find(a.track)._pl.regions[1]
+  hist_begin("move region", "ARDOUR_BEGIN:")
+  region.to_stateful().clear_changes()
+  region._pos = beats_ticks(a.to_beat)
+  hist_add(stateful_diff(region))
+  hist_commit(nil, "ARDOUR_COMMIT")
+end
 -- the automation-mode button on the fader: "Off" (Manual), "Play", ...
 function USER.set_gain_automation(a) find(a.track)._gain._auto = AUTO[a.state] end
 function USER.set_mute(a) find(a.track)._mute._v = a.value end

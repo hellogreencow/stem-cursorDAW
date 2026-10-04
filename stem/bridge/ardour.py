@@ -278,6 +278,34 @@ class ArdourBridge(Bridge):
             f"Ardour created '{imported_track}' but its audio region is empty "
             f"(recorded as action {action_id}, so undo can remove it)")
 
+    # ---- arrangement ----
+    def get_regions(self, track_id: str) -> list:
+        result = self._call("get_regions", {"track_id": track_id})
+        if isinstance(result, dict) and result.get("error"):
+            raise RuntimeError(f"ardour bridge: {result['error']}")
+        return list(result.get("regions", []))
+
+    def move_region(self, track_id: str, region_index: int,
+                    to_beat: float) -> dict:
+        r = self._mutate("move_region", {"track_id": track_id,
+                                         "region_index": region_index,
+                                         "to_beat": to_beat})
+        out = dict(r)
+        out["action_id"] = self._record_action(r)
+        return out
+
+    def duplicate_region(self, track_id: str, region_index: int,
+                         times: int = 1, at_beat: Optional[float] = None,
+                         linked: bool = False) -> dict:
+        args = {"track_id": track_id, "region_index": region_index,
+                "times": times, "linked": bool(linked)}
+        if at_beat is not None:
+            args["at_beat"] = at_beat
+        r = self._mutate("duplicate_region", args)
+        out = dict(r)
+        out["action_id"] = self._record_action(r)
+        return out
+
     def _target_sample_rate(self) -> Optional[int]:
         try:
             rate = int(self._call("get_session_overview").get("sample_rate", 0))

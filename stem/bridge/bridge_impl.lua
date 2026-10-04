@@ -1235,6 +1235,257 @@ function handlers.get_track_content (args)
     return { track_id = args.track_id, regions = regions }
 end
 
+-- ======================================================================
+-- Arrangement: list, move and duplicate regions
+-- ======================================================================
+-- Region identity: Region has no id() of its own in Lua (live 8.12/9.8:
+-- "attempt to call a nil value (method 'id')"); its Stateful base does.
+local function region_key (r)
+    local ok, k = pcall (function () return r:to_stateful ():id ():to_s () end)
+    if ok and k then return k end
+    return object_key (r)
+end
+
+local function is_midi_region (r)
+    local ok, mr = pcall (function () return r:to_midiregion () end)
+    return ok and mr and not mr:isnil ()
+end
+
+-- every region on a track's playlist, sorted by position (index 0 first)
+local function track_regions (track)
+    local out = {}
+    for r in track:playlist ():region_list ():iter () do
+        out[#out + 1] = { region = r, pos = r:position ():samples (), key = region_key (r) }
+    end
+    table.sort (out, function (a, b)
+        if a.pos ~= b.pos then return a.pos < b.pos end
+        return a.key < b.key
+    end)
+    return out
+end
+
+local function samples_to_beats (s)
+    return s * tempo_bpm () / (60.0 * sample_rate ())
+end
+
+local function region_info (r, index)
+    local frame = region_frame (r)
+    local midi = is_midi_region (r)
+    local pos_beat = frame.ok and (frame.pos / TPB) or samples_to_beats (r:position ():samples ())
+    local len_beats
+    if frame.len then len_beats = frame.len / TPB else len_beats = samples_to_beats (r:length ():samples ()) end
+    local notes = 0
+    if midi then
+        local mm = region_model (r:to_midiregion ())
+        if mm then
+            for n in ARDOUR.LuaAPI.note_list (mm):iter () do
+                if in_frame (frame, n:time ():to_ticks ()) then notes = notes + 1 end
+            end
+        end
+    end
+    return {
+        index            = index,
+        name             = r:name (),
+        kind             = midi and "midi" or "audio",
+        position_beat    = pos_beat,
+        length_beats     = len_beats,
+        end_beat         = pos_beat + len_beats,
+        position_samples = r:position ():samples (),
+        length_samples   = r:length ():samples (),
+        midi_notes       = notes,
+    }
+end
+
+local function track_or_fail (track_id)
+    local route = find_route (track_id)
+    if not route or route:isnil () then fail ("no such track: " .. tostring (track_id)) end
+    local track = route:to_track ()
+    if track:isnil () then fail ("not a track: " .. tostring (track_id)) end
+    return track
+end
+
+local function region_at_index (track, index, what)
+    local idx = tonumber (index)
+    if idx == nil or idx ~= math.floor (idx) or idx < 0 then
+        fail (string.format ("%s: region_index must be a whole number >= 0, got %s", what, tostring (index)))
+    end
+    local regs = track_regions (track)
+    if #regs == 0 then fail (what .. ": that track has no regions") end
+    local entry = regs[idx + 1]
+    if not entry then
+        fail (string.format ("%s: no region %d on that track (it has %d: 0-%d)", what, idx, #regs, #regs - 1))
+    end
+    return entry.region, idx
+end
+
+-- A position for Region::set_position / Playlist::add_region in the region's
+-- own time domain: beat time for MIDI (as Ardour keeps them, LIVE_ARDOUR.md),
+-- audio time (samples at the session tempo) for audio.
+local function timepos_for (r, ticks)
+    if is_midi_region (r) then return Temporal.timepos_t.from_ticks (to_int (ticks)) end
+    local samples = math.floor (ticks / TPB * (60.0 / tempo_bpm ()) * sample_rate () + 0.5)
+    return Temporal.timepos_t (to_int (samples))
+end
+
+local function region_pos_ticks (r)
+    local f = region_frame (r)
+    if f.ok then return f.pos end
+    return math.floor (samples_to_beats (r:position ():samples ()) * TPB + 0.5)
+end
+
+local function find_region_by_key (track, key)
+    for r in track:playlist ():region_list ():iter () do
+        if region_key (r) == key then return r end
+    end
+    return nil
+end
+
+local ONE_TICK = 1   -- position read-back tolerance, ticks
+
+function handlers.get_regions (args)
+    local track = track_or_fail (args.track_id)
+    local out = {}
+    for i, e in ipairs (track_regions (track)) do out[#out + 1] = region_info (e.region, i - 1) end
+    return { track_id = args.track_id, regions = out }
+end
+
+-- move_region(track_id, region_index, to_beat): one reversible command
+-- (playlist-level region change, StatefulDiffCommand on the region), one
+-- journal entry whose inverse moves it back, refused if the user has moved
+-- or removed it since.
+function handlers.move_region (args)
+    local track = track_or_fail (args.track_id)
+    local to_beat = tonumber (args.to_beat)
+    if not finite (to_beat) or to_beat < 0 then
+        fail ("move_region: bad to_beat " .. tostring (args.to_beat))
+    end
+    local region, idx = region_at_index (track, args.region_index, "move_region")
+    assert_no_open_command ()
+    local key = region_key (region)
+    local from_ticks = region_pos_ticks (region)
+    local to_ticks = beats_to_ticks (to_beat)
+    if to_ticks == from_ticks then
+        return { ok = true, moved = false, undoable = true, from_beat = from_ticks / TPB,
+                 to_beat = to_beat, action_id = journal_noop ("move region (already there)") }
+    end
+    local function move_to (r, ticks, label)
+        in_transaction (label, function (tx)
+            tx.before (r)
+            r:set_position (timepos_for (r, ticks))
+            local now = region_pos_ticks (r)
+            if math.abs (now - ticks) > ONE_TICK + 1 then
+                error (string.format ("Ardour did not move the region (asked for beat %s, it is at beat %s)",
+                    tostring (ticks / TPB), tostring (now / TPB)), 0)
+            end
+            tx.after (r)
+        end)
+    end
+    move_to (region, to_ticks, "Stem: move region")
+    local landed = region_pos_ticks (region)
+    local action_id = journal_push ("move region " .. region:name (), {
+        check = function ()
+            local r = find_region_by_key (track, key)
+            if not r then return false, "that region is no longer on the track" end
+            if math.abs (region_pos_ticks (r) - landed) > ONE_TICK then
+                return false, "the region has been moved since Stem moved it; not undoing over your change"
+            end
+            return true
+        end,
+        inverse = function ()
+            move_to (find_region_by_key (track, key), from_ticks, "Stem: undo move region")
+        end,
+    })
+    return { ok = true, moved = true, action_id = action_id, undoable = true,
+             region = region_info (region, nil), from_beat = from_ticks / TPB, to_beat = landed / TPB }
+end
+
+-- duplicate_region(track_id, region_index, times = 1, at_beat = nil,
+--                  linked = false)
+-- Copies go end to end from at_beat (default: the region's own end), the
+-- way Ardour's Duplicate places them. Not Playlist:duplicate: from Lua its
+-- position-by-reference does not advance, so every copy after the first
+-- landed on the same spot (live 8.12 and 9.8, times=2: two copies at b13440).
+-- Each copy is RegionFactory.clone_region + Playlist:add_region, all in ONE
+-- reversible command on the playlist and ONE journal entry.
+-- MIDI copies are independent by default (fork = true: own source), so
+-- editing the notes of one copy (a fill in the last bar) leaves the others
+-- alone. linked = true shares the source, as Ardour's own Duplicate does:
+-- an edit in any copy then shows in all of them.
+local MAX_COPIES = 64
+
+function handlers.duplicate_region (args)
+    local track = track_or_fail (args.track_id)
+    local times = (args.times == nil) and 1 or tonumber (args.times)
+    if not finite (times) or times ~= math.floor (times) or times < 1 or times > MAX_COPIES then
+        fail (string.format ("duplicate_region: times must be a whole number 1-%d, got %s",
+            MAX_COPIES, tostring (args.times)))
+    end
+    local region, idx = region_at_index (track, args.region_index, "duplicate_region")
+    local at_ticks
+    local len_ticks
+    do
+        local f = region_frame (region)
+        len_ticks = f.len or math.floor (samples_to_beats (region:length ():samples ()) * TPB + 0.5)
+    end
+    if len_ticks <= 0 then fail ("duplicate_region: the region has no length") end
+    if args.at_beat ~= nil then
+        local at = tonumber (args.at_beat)
+        if not finite (at) or at < 0 then fail ("duplicate_region: bad at_beat " .. tostring (args.at_beat)) end
+        at_ticks = beats_to_ticks (at)
+    else
+        at_ticks = region_pos_ticks (region) + len_ticks
+    end
+    local linked = args.linked == true
+    assert_no_open_command ()
+
+    local pl = track:playlist ()
+    local copies = {}
+    in_transaction ("Stem: duplicate region", function (tx)
+        tx.before (pl)
+        for k = 0, times - 1 do
+            local copy = ARDOUR.RegionFactory.clone_region (region, true, not linked)
+            if not copy or copy:isnil () then error ("Ardour did not copy the region", 0) end
+            local want = at_ticks + k * len_ticks
+            pl:add_region (copy, timepos_for (copy, want), 1, false)
+            local now = region_pos_ticks (copy)
+            if math.abs (now - want) > ONE_TICK + 1 then
+                error (string.format ("Ardour placed copy %d at beat %s instead of %s", k + 1,
+                    tostring (now / TPB), tostring (want / TPB)), 0)
+            end
+            copies[#copies + 1] = { key = region_key (copy), pos = now, region = copy }
+        end
+        tx.after (pl)
+    end)
+
+    local action_id = journal_push ("duplicate region " .. region:name (), {
+        check = function ()
+            for _, c in ipairs (copies) do
+                local r = find_region_by_key (track, c.key)
+                if not r then return false, "a copy Stem made is no longer on the track" end
+                if math.abs (region_pos_ticks (r) - c.pos) > ONE_TICK then
+                    return false, "a copy Stem made has been moved since; not undoing over your change"
+                end
+            end
+            return true
+        end,
+        inverse = function ()
+            in_transaction ("Stem: undo duplicate region", function (tx)
+                tx.before (pl)
+                for k = #copies, 1, -1 do
+                    local r = find_region_by_key (track, copies[k].key)
+                    if r then pl:remove_region (r) end
+                end
+                tx.after (pl)
+            end)
+        end,
+    })
+    local placed = {}
+    for _, c in ipairs (copies) do placed[#placed + 1] = c.pos / TPB end
+    return { ok = true, action_id = action_id, undoable = true, copies = #copies,
+             copy_start_beats = placed, end_beat = (at_ticks + times * len_ticks) / TPB,
+             linked = linked }
+end
+
 function handlers.repair_midi_region (args)
     local track = find_track (args.track_id)
     if not track or track:isnil () then fail ("no such track") end
@@ -1353,13 +1604,126 @@ local function get_or_make_region (route, mt, beats_needed)
     return nil, "add_region did not produce a MIDI region"
 end
 
--- The journal entry shared by insert_midi_notes and replace_midi_notes.
--- added   = note values Stem put in (removed again on undo)
--- removed = the model's own NotePtrs Stem took out (re-added on undo, the
---           same objects, which is what NoteDiffCommand::undo itself does)
--- info    = what get_or_make_region did to the region (created / grown)
-local function journal_note_edit (label, mt, region, mr, added, removed, info)
-    return journal_push (label, {
+local function midi_track_or_fail (track_id)
+    local track = find_track (track_id)
+    if not track or track:isnil () then fail ("no such track: " .. tostring (track_id)) end
+    local mt = track:to_midi_track ()
+    if mt:isnil () then fail ("not a midi track: " .. tostring (track_id)) end
+    return mt
+end
+
+local function max_end_beat (values, floor_beats)
+    local m = floor_beats or 0
+    for _, v in ipairs (values) do
+        local e = (v.start + v.length) / TPB
+        if e > m then m = e end
+    end
+    return m
+end
+
+-- ----------------------------------------------------------------------
+-- Writing notes on a track with any number of MIDI regions
+-- ----------------------------------------------------------------------
+-- A track can hold several regions (a loop duplicated into an arrangement,
+-- a region moved, regions the user drew). Each note goes into the region it
+-- belongs to on the timeline:
+--   * the top-most region whose window contains the note's start (the last
+--     one by position; Ardour layers later regions on top by default), else
+--   * the last region that starts before it, grown to fit, but never into
+--     the next region (growing is clamped at the next region's start; a note
+--     that still does not fit is an error), else
+--   * nothing: the note starts before every region, which is an error.
+-- Each region touched gets ONE note diff (Ardour's own undo step for it);
+-- the whole call is still ONE Stem journal entry, and a failure part-way
+-- undoes the regions already written before re-raising.
+
+local function midi_regions (mt)
+    local out = {}
+    for r in mt:playlist ():region_list ():iter () do
+        local mr = r:to_midiregion ()
+        if not mr:isnil () then
+            out[#out + 1] = { region = r, mr = mr, frame = region_frame (r) }
+        end
+    end
+    table.sort (out, function (a, b) return a.frame.pos < b.frame.pos end)
+    return out
+end
+
+local function frame_len_ticks (g)
+    if g.frame.len then return g.frame.len end
+    local samples = g.region:length ():samples ()
+    return math.floor (samples * tempo_bpm () * TPB / (60.0 * sample_rate ()) + 0.5)
+end
+
+local function ticks_to_samples (t)
+    return math.ceil (t / TPB * (60.0 / tempo_bpm ()) * sample_rate ())
+end
+
+-- index into regs for a note starting at absolute tick t (nil: before all)
+local function region_index_for (regs, t)
+    local containing, before = nil, nil
+    for i, g in ipairs (regs) do
+        if g.frame.pos <= t then
+            before = i
+            if t < g.frame.pos + frame_len_ticks (g) then containing = i end
+        end
+    end
+    return containing or before
+end
+
+local function fmt_beat (t) return tostring (t / TPB) end
+
+-- Group session-absolute values by target region and work out how far each
+-- region must grow. Raises (nothing changed yet) if a note cannot be placed.
+local function plan_groups (regs, values, track_id, what)
+    local groups, order = {}, {}
+    for i, v in ipairs (values) do
+        local idx = region_index_for (regs, v.start)
+        if not idx then
+            fail (string.format ("%s: note %d starts at beat %s, before the MIDI region on %s "
+                .. "begins (beat %s); move or extend that region to the left in Ardour first",
+                what, i, fmt_beat (v.start), tostring (track_id), fmt_beat (regs[1].frame.pos)))
+        end
+        if not groups[idx] then groups[idx] = { g = regs[idx], values = {} }; order[#order + 1] = idx end
+        table.insert (groups[idx].values, v)
+    end
+    table.sort (order)
+    local out = {}
+    for _, idx in ipairs (order) do
+        local grp = groups[idx]
+        local g = grp.g
+        local len = frame_len_ticks (g)
+        local need = 0
+        for _, v in ipairs (grp.values) do
+            local e = v.start + v.length - g.frame.pos + TPB        -- one beat of headroom
+            if e > need then need = e end
+        end
+        local limit = regs[idx + 1] and (regs[idx + 1].frame.pos - g.frame.pos) or nil
+        local new_len = nil
+        if need > len then
+            new_len = need
+            if limit and new_len > limit then new_len = limit end
+            if new_len <= len then new_len = nil end
+        end
+        local reach = new_len or len
+        for i, v in ipairs (grp.values) do
+            if v.start - g.frame.pos >= reach then
+                fail (string.format ("%s: a note at beat %s falls in the gap before the region at "
+                    .. "beat %s on %s, and growing the region before it would run into that region; "
+                    .. "place it inside a region or move the regions apart", what, fmt_beat (v.start),
+                    fmt_beat (regs[idx + 1].frame.pos), tostring (track_id)))
+            end
+        end
+        grp.src = to_source_frame (grp.values, g.frame, track_id, what)
+        grp.grow_samples = new_len and ticks_to_samples (new_len) or nil
+        out[#out + 1] = grp
+    end
+    return out
+end
+
+-- One journal entry's check/inverse for one region (was journal_note_edit).
+local function note_edit_entry (label, mt, region, mr, added, removed, info)
+    return {
         check = function ()
             if info.created or info.old_len then
                 if not region_still_on (mt, region) then
@@ -1402,38 +1766,91 @@ local function journal_note_edit (label, mt, region, mr, added, removed, info)
                 extend_region (region, info.old_len, "Stem: undo extend MIDI region")
             end
         end,
-    })
+    }
 end
 
--- If the note diff fails AFTER get_or_make_region created or grew the region,
--- put the region back before re-raising: a failed call must leave no partial
--- change and no journal entry (the add_marker bug class, one level up).
-local function with_region_rollback (mt, region, info, fn)
-    local ok, err = pcall (fn)
-    if ok then return end
-    if info and info.created then
-        pcall (function () remove_region_reversibly (mt, region, "Stem: roll back create MIDI region") end)
-    elseif info and info.old_len then
-        pcall (function () extend_region (region, info.old_len, "Stem: roll back extend MIDI region") end)
+local function composite_entry (entries)
+    return {
+        check = function ()
+            for _, e in ipairs (entries) do
+                local ok, why = e.check ()
+                if not ok then return false, why end
+            end
+            return true
+        end,
+        inverse = function ()
+            for k = #entries, 1, -1 do entries[k].inverse () end
+        end,
+    }
+end
+
+-- Apply planned groups. remove_fn(g) -> list of the model's NotePtrs to take
+-- out of that region (replace), or nil (insert). Returns the composite
+-- journal entry and the total removed.
+local function apply_groups (label, mt, groups, removals)
+    local done = {}
+    local total_removed = 0
+    local ok, err = pcall (function ()
+        for _, grp in ipairs (groups) do
+            local g = grp.g
+            local info = grp.info or { created = false }
+            if grp.grow_samples and g.region:length ():samples () < grp.grow_samples then
+                info.old_len, info.new_len = extend_region (g.region, grp.grow_samples,
+                                                            "Stem: extend MIDI region")
+            end
+            local entry_removed = (removals and removals[g]) or {}
+            local mm = region_model (g.mr)
+            -- record the region change before the diff, so a failing diff rolls it back
+            local entry = note_edit_entry (label, mt, g.region, g.mr, grp.src, entry_removed, info)
+            local placeholder = { entry = entry, applied = false, info = info, g = g }
+            done[#done + 1] = placeholder
+            if not mm then fail ("midi region has no model") end
+            if #grp.src > 0 or #entry_removed > 0 then
+                local cmd = mm:new_note_diff_command ("Stem: " .. label)
+                for _, n in ipairs (entry_removed) do cmd:remove (n) end
+                for _, v in ipairs (grp.src) do cmd:add (new_note (v)) end
+                apply_note_diff (mm, cmd)
+            end
+            placeholder.applied = true
+            total_removed = total_removed + #entry_removed
+        end
+    end)
+    if not ok then
+        for k = #done, 1, -1 do
+            local d = done[k]
+            if d.applied then
+                pcall (d.entry.inverse)
+            elseif d.info.created then
+                pcall (function () remove_region_reversibly (mt, d.g.region, "Stem: roll back create MIDI region") end)
+            elseif d.info.old_len then
+                pcall (function () extend_region (d.g.region, d.info.old_len, "Stem: roll back extend MIDI region") end)
+            end
+        end
+        error (err, 0)
     end
-    error (err, 0)
+    local entries = {}
+    for _, d in ipairs (done) do entries[#entries + 1] = d.entry end
+    return composite_entry (entries), total_removed
 end
 
-local function midi_track_or_fail (track_id)
-    local track = find_track (track_id)
-    if not track or track:isnil () then fail ("no such track: " .. tostring (track_id)) end
-    local mt = track:to_midi_track ()
-    if mt:isnil () then fail ("not a midi track: " .. tostring (track_id)) end
-    return mt
+-- No region on the track yet: make one (fork helper / Ardour 9 editor) the
+-- size the notes need, as a single group.
+local function groups_on_new_region (route, mt, values, track_id, what)
+    local needed = math.max (4, max_end_beat (values, 0))
+    local mr, why, info, region = get_or_make_region (route, mt, needed)
+    if not mr or mr:isnil () then fail (why or "could not create midi region") end
+    local g = { region = region, mr = mr, frame = region_frame (region) }
+    return { { g = g, values = values, src = to_source_frame (values, g.frame, track_id, what),
+               info = info } }
 end
 
-local function max_end_beat (values, floor_beats)
-    local m = floor_beats or 0
-    for _, v in ipairs (values) do
-        local e = (v.start + v.length) / TPB
-        if e > m then m = e end
+local function summary (groups)
+    local starts, verified = {}, true
+    for _, grp in ipairs (groups) do
+        starts[#starts + 1] = grp.g.frame.pos / TPB
+        if not grp.g.frame.ok then verified = false end
     end
-    return m
+    return starts, verified
 end
 
 function handlers.insert_midi_notes (args)
@@ -1446,59 +1863,44 @@ function handlers.insert_midi_notes (args)
                  action_id = journal_noop ("insert 0 notes") }
     end
 
-    -- Beats are session-absolute: resolve the region the notes go into and
-    -- check them against it BEFORE anything is created or grown.
-    local existing = first_midi_region (mt)
-    local frame = existing and region_frame (existing) or NO_REGION_FRAME
-    to_source_frame (values, frame, args.track_id, "insert_midi_notes")
-    local needed = math.max (4, max_end_beat (values, 0) - frame.pos / TPB)
-
-    local route = find_route (args.track_id)
-    local mr, why, info, region = get_or_make_region (route, mt, needed)
-    if not mr or mr:isnil () then
-        fail (why or "could not create midi region")
+    -- Beats are session-absolute. Every note is placed (and checked) against
+    -- the region it belongs to BEFORE anything is created or grown.
+    local regs = midi_regions (mt)
+    local groups
+    if #regs > 0 then
+        groups = plan_groups (regs, values, args.track_id, "insert_midi_notes")
+    else
+        groups = groups_on_new_region (find_route (args.track_id), mt, values,
+                                       args.track_id, "insert_midi_notes")
     end
-    if not existing then frame = region_frame (region) end
-    local src = to_source_frame (values, frame, args.track_id, "insert_midi_notes")
-    local mm = region_model (mr)
-    with_region_rollback (mt, region, info, function ()
-        if not mm then fail ("midi region has no model") end
-
-        -- MidiModel::new_note_diff_command is bound in both (luabindings.cc:1811 / :1855).
-        local cmd = mm:new_note_diff_command ("Stem: insert notes")
-        for _, v in ipairs (src) do cmd:add (new_note (v)) end
-
-        -- apply_diff_command_as_commit opens and commits its own undo record
-        -- (midi_model.cc:104 in 9.8), so the handler opens none around it — a
-        -- command opened here would make Ardour abort both (history_owner.cc:70).
-        -- Its first parameter changed C++ type between 8 and 9 (Session* ->
-        -- PBD::HistoryOwner*); Session is-a HistoryOwner in 9 (luabindings.cc:3171),
-        -- so passing Session is right for both.
-        apply_note_diff (mm, cmd)
-    end)
-
-    local action_id = journal_note_edit ("insert notes", mt, region, mr, src, {}, info)
+    local entry = apply_groups ("insert notes", mt, groups, nil)
+    local action_id = journal_push ("insert notes", entry)
+    local starts, verified = summary (groups)
     return { ok = true, inserted = #values, action_id = action_id, undoable = true,
-             region_start_beat = frame.pos / TPB, positions_verified = frame.ok }
+             region_start_beat = starts[1], regions_written = #groups,
+             region_start_beats = starts, positions_verified = verified }
 end
 
 -- replace_midi_notes(track_id, notes, start_beat = 0.0, end_beat = nil)
 --
 -- Contract (the Python side builds against exactly this):
---   * existing notes whose START lies in [start_beat, end_beat) are removed;
---     end_beat absent (nil) = to the end of the region;
+--   * existing notes whose START lies in [start_beat, end_beat) are removed,
+--     in every region of the track (only notes a region actually shows:
+--     notes hidden by a trimmed region are left alone);
+--     end_beat absent (nil) = to the end of the track;
 --   * `notes` go in at their own ABSOLUTE start_beat (the frame get_midi_notes
---     reports), even outside the range;
+--     reports), even outside the range, each into the region it belongs to;
 --   * all beats (start_beat, end_beat, each note's start_beat) are SESSION-
---     absolute, whatever position the region has (see region_frame);
+--     absolute, whatever position the regions have (see region_frame);
 --   * note dict = insert_midi_notes' shape {pitch, start_beat, length_beats,
 --     velocity, channel};
---   * the removal and the additions are ONE NoteDiffCommand, applied as one
---     reversible command (the remove+add-in-one-diff shape of Ardour's own
+--   * per region, the removal and the additions are ONE NoteDiffCommand (the
+--     remove+add-in-one-diff shape of Ardour's own
 --     share/scripts/reverse_midi.lua:53-67, identical in 8.12 and 9.8), and
---     ONE journal entry, so one undo restores the exact prior notes.
+--     the whole call is ONE journal entry, so one undo restores the exact
+--     prior notes.
 --   * returns an action id.
--- Growing (or, on an empty track, creating) the region is a separate Ardour
+-- Growing (or, on an empty track, creating) a region is a separate Ardour
 -- command, committed first because commands cannot nest; the Stem undo step
 -- reverses it together with the notes.
 function handlers.replace_midi_notes (args)
@@ -1520,53 +1922,54 @@ function handlers.replace_midi_notes (args)
     local hi = end_beat and beats_to_ticks (end_beat) or nil
     assert_no_open_command ()
 
-    local region, mr = first_midi_region (mt)
-    if not region and #values == 0 then
+    local regs = midi_regions (mt)
+    if #regs == 0 and #values == 0 then
         -- nothing there and nothing to write: a successful no-op
         return { ok = true, removed = 0, added = 0, undoable = true,
                  action_id = journal_noop ("replace notes (nothing to replace)") }
     end
 
-    local frame = region and region_frame (region) or NO_REGION_FRAME
-    to_source_frame (values, frame, args.track_id, "replace_midi_notes")
-    local rel_end = max_end_beat (values, 0) - frame.pos / TPB
-
-    local info = { created = false }
-    if not region or region:length ():samples () < samples_for_beats (rel_end) then
-        local had_region = region ~= nil
-        local route = find_route (args.track_id)
-        local why
-        mr, why, info, region = get_or_make_region (route, mt, math.max (4, rel_end))
-        if not mr or mr:isnil () then fail (why or "could not create midi region") end
-        if not had_region then frame = region_frame (region) end
+    local groups
+    if #regs == 0 then
+        groups = groups_on_new_region (find_route (args.track_id), mt, values,
+                                       args.track_id, "replace_midi_notes")
+    else
+        groups = (#values > 0) and plan_groups (regs, values, args.track_id, "replace_midi_notes") or {}
     end
-    local src = to_source_frame (values, frame, args.track_id, "replace_midi_notes")
-    local lo_src = lo - frame.offset
-    local hi_src = hi and (hi - frame.offset) or nil
-    local mm = region_model (mr)
-    local removed = {}
-    with_region_rollback (mt, region, info, function ()
-        if not mm then fail ("midi region has no model") end
 
-        for note in ARDOUR.LuaAPI.note_list (mm):iter () do
-            local t = note:time ():to_ticks ()
-            if t >= lo_src and (hi_src == nil or t < hi_src) and in_frame (frame, t) then
-                removed[#removed + 1] = note
+    -- what each region loses: its visible notes whose session start is in [lo, hi)
+    local removals, by_region = {}, {}
+    for _, grp in ipairs (groups) do by_region[grp.g.region] = grp end
+    for _, g in ipairs (regs) do
+        local mm = region_model (g.mr)
+        local list = {}
+        if mm then
+            for note in ARDOUR.LuaAPI.note_list (mm):iter () do
+                local t = note:time ():to_ticks ()
+                local abs = t + g.frame.offset
+                if abs >= lo and (hi == nil or abs < hi) and in_frame (g.frame, t) then
+                    list[#list + 1] = note
+                end
             end
         end
-
-        if #removed > 0 or #src > 0 then
-            local cmd = mm:new_note_diff_command ("Stem: replace notes")
-            for _, n in ipairs (removed) do cmd:remove (n) end
-            for _, v in ipairs (src) do cmd:add (new_note (v)) end
-            apply_note_diff (mm, cmd)
+        if #list > 0 then
+            local grp = by_region[g.region]
+            if not grp then
+                grp = { g = g, values = {}, src = {} }
+                groups[#groups + 1] = grp
+                by_region[g.region] = grp
+            end
+            removals[grp.g] = list
         end
-    end)
+    end
 
-    local action_id = journal_note_edit ("replace notes", mt, region, mr, src, removed, info)
-    return { ok = true, removed = #removed, added = #values,
+    local entry, removed = apply_groups ("replace notes", mt, groups, removals)
+    local action_id = journal_push ("replace notes", entry)
+    local starts, verified = summary (groups)
+    return { ok = true, removed = removed, added = #values,
              action_id = action_id, undoable = true,
-             region_start_beat = frame.pos / TPB, positions_verified = frame.ok }
+             region_start_beat = starts[1], regions_written = #groups,
+             region_start_beats = starts, positions_verified = verified }
 end
 
 function handlers.get_midi_notes (args)

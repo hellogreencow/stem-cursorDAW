@@ -119,6 +119,30 @@ class Bridge(ABC):
     @abstractmethod
     def save_session(self) -> None: ...
 
+    # ---- arrangement (concrete defaults; bridges that can, override) ----
+    def get_regions(self, track_id: str) -> list:
+        """The track's regions in timeline order. Each is a dict: index (0 =
+        earliest; what move_region / duplicate_region take), kind ("midi" |
+        "audio"), position_beat, length_beats, end_beat, midi_notes. Beats
+        are session-absolute, the same frame as get_midi_notes."""
+        raise NotImplementedError("this bridge cannot list regions")
+
+    def move_region(self, track_id: str, region_index: int,
+                    to_beat: float) -> dict:
+        """Move one region (and so its notes) to start at to_beat. Returns a
+        dict carrying action_id, from_beat and to_beat."""
+        raise NotImplementedError("this bridge cannot move regions")
+
+    def duplicate_region(self, track_id: str, region_index: int,
+                         times: int = 1, at_beat: Optional[float] = None,
+                         linked: bool = False) -> dict:
+        """Copy one region ``times`` times, end to end, starting at at_beat
+        (default: right where the region ends). MIDI copies are independent
+        unless linked=True (then they share notes, like Ardour's Duplicate).
+        Returns a dict carrying action_id, copies and copy_start_beats. ONE
+        undoable action whatever ``times`` is."""
+        raise NotImplementedError("this bridge cannot duplicate regions")
+
     # ---- audio health (concrete defaults; live bridge overrides) ----
     def diagnose_audio(self, track_id: Optional[str] = None) -> dict:
         """Report why playback might be silent: engine, master routing,

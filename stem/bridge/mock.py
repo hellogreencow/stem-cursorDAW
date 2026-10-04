@@ -37,6 +37,10 @@ class MockBridge(Bridge):
         self.notes: dict = {}           # track_id -> list[MidiNote]
         self.audio: dict = {}           # track_id -> list[(path, pos)]
         self.markers: list = []
+        # track_id -> [{"start": beat, "length": beats}] once a region has
+        # been moved or copied; until then a MIDI track has one implicit
+        # region from beat 0 sized like the live bridge sizes it.
+        self.regions: dict = {}
         self._undo_stack: list = []     # (action_id, snapshot)
 
     def connected(self) -> bool:
@@ -49,6 +53,7 @@ class MockBridge(Bridge):
             "tempo": self.tempo, "meter": self.meter,
             "tracks": self.tracks, "notes": self.notes,
             "audio": self.audio, "markers": self.markers,
+            "regions": self.regions,
         })
         self._undo_stack.append((action_id, state))
         return action_id
@@ -71,6 +76,7 @@ class MockBridge(Bridge):
         self.notes = state["notes"]
         self.audio = state["audio"]
         self.markers = state["markers"]
+        self.regions = state.get("regions", {})
         return True
 
     # ---- read ----
@@ -217,6 +223,107 @@ class MockBridge(Bridge):
         return {"track_id": track_id, "instrument": True, "added": True,
                 "instrument_id": "mock.synth", "action_id": action_id,
                 "undoable": True}
+
+    # ---- arrangement ----
+    def _midi_regions(self, track_id: str) -> list:
+        """The track's MIDI regions, materialised. The last one grows to
+        cover notes written past it (the live bridge grows it on insert),
+        sized max(4, end) + 1 beat of headroom like the live bridge."""
+        notes = self.notes.get(track_id, [])
+        regs = self.regions.get(track_id)
+        if not regs:
+            if not notes:
+                return []
+            end = max(n.start_beat + n.length_beats for n in notes)
+            regs = [{"start": 0.0, "length": float(max(4.0, end) + 1.0)}]
+            self.regions[track_id] = regs
+        regs.sort(key=lambda r: r["start"])
+        last = regs[-1]
+        tail = [n.start_beat + n.length_beats for n in notes
+                if n.start_beat >= last["start"]]
+        if tail and max(tail) > last["start"] + last["length"]:
+            last["length"] = max(tail) - last["start"] + 1.0
+        return regs
+
+    def _check_region(self, track_id: str, region_index: int) -> dict:
+        if track_id not in self.tracks:
+            raise KeyError(f"no such track: {track_id}")
+        if self.tracks[track_id].kind != "midi":
+            raise ValueError("MockBridge models regions on MIDI tracks only")
+        regs = self._midi_regions(track_id)
+        if not regs:
+            raise ValueError("that track has no regions")
+        if not isinstance(region_index, int) or region_index < 0 \
+                or region_index >= len(regs):
+            raise ValueError(f"no region {region_index} on that track "
+                             f"(it has {len(regs)}: 0-{len(regs) - 1})")
+        return regs[region_index]
+
+    @staticmethod
+    def _in_region(n: MidiNote, reg: dict) -> bool:
+        return reg["start"] - 1e-9 <= n.start_beat < reg["start"] + reg["length"] - 1e-9
+
+    def get_regions(self, track_id: str) -> list:
+        if track_id not in self.tracks:
+            raise KeyError(f"no such track: {track_id}")
+        if self.tracks[track_id].kind != "midi":
+            return []
+        out = []
+        for i, reg in enumerate(self._midi_regions(track_id)):
+            out.append({
+                "index": i, "kind": "midi", "name": f"region-{i}",
+                "position_beat": reg["start"], "length_beats": reg["length"],
+                "end_beat": reg["start"] + reg["length"],
+                "midi_notes": sum(1 for n in self.notes.get(track_id, [])
+                                  if self._in_region(n, reg)),
+            })
+        return out
+
+    def move_region(self, track_id: str, region_index: int,
+                    to_beat: float) -> dict:
+        reg = self._check_region(track_id, region_index)
+        if to_beat < 0:
+            raise ValueError(f"bad to_beat {to_beat}")
+        action_id = self._checkpoint()
+        reg = self._midi_regions(track_id)[region_index]
+        delta = to_beat - reg["start"]
+        moved = [n for n in self.notes[track_id] if self._in_region(n, reg)]
+        rest = [n for n in self.notes[track_id] if not self._in_region(n, reg)]
+        self.notes[track_id] = rest + [
+            MidiNote(n.pitch, n.start_beat + delta, n.length_beats, n.velocity,
+                     n.channel) for n in moved]
+        from_beat = reg["start"]
+        reg["start"] = float(to_beat)
+        return {"action_id": action_id, "moved": True, "from_beat": from_beat,
+                "to_beat": float(to_beat)}
+
+    def duplicate_region(self, track_id: str, region_index: int,
+                         times: int = 1, at_beat: Optional[float] = None,
+                         linked: bool = False) -> dict:
+        reg = self._check_region(track_id, region_index)
+        if not isinstance(times, int) or not 1 <= times <= 64:
+            raise ValueError(f"times must be a whole number 1-64, got {times}")
+        if at_beat is not None and at_beat < 0:
+            raise ValueError(f"bad at_beat {at_beat}")
+        action_id = self._checkpoint()
+        reg = self._midi_regions(track_id)[region_index]
+        start = reg["start"] + reg["length"] if at_beat is None else float(at_beat)
+        source = [n for n in self.notes[track_id] if self._in_region(n, reg)]
+        starts = []
+        for k in range(times):
+            at = start + k * reg["length"]
+            starts.append(at)
+            delta = at - reg["start"]
+            self.notes[track_id].extend(
+                MidiNote(n.pitch, n.start_beat + delta, n.length_beats,
+                         n.velocity, n.channel) for n in source)
+            self.regions[track_id].append({"start": at, "length": reg["length"]})
+        self.regions[track_id].sort(key=lambda r: r["start"])
+        return {"action_id": action_id, "copies": times,
+                "copy_start_beats": starts,
+                "end_beat": start + times * reg["length"], "linked": bool(linked),
+                "note": ("MockBridge copies notes; it does not model linked "
+                         "(shared-source) copies") if linked else None}
 
     # ---- transport ----
     def transport_play(self) -> None:

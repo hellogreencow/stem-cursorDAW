@@ -12,10 +12,10 @@ before (see TOOLBOX_AUDIT.md), and a mutation that silently did not happen —
 or an undo that silently reverts the wrong thing — is exactly the failure that
 loses a producer's work. Fingerprints turn both into visible facts.
 
-Cost: one ``get_session_overview`` call, plus one ``get_midi_notes`` call per
-track named in the tool's own arguments, on each side of a mutation. Against
-MockBridge that is free; against a live Ardour it is two to four RPC round
-trips. Set ``STEM_VERIFY=0`` to turn it off.
+Cost: one ``get_session_overview`` call, plus one ``get_midi_notes`` and one
+``get_regions`` call per track named in the tool's own arguments, on each side
+of a mutation. Against MockBridge that is free; against a live Ardour it is
+two to six RPC round trips. Set ``STEM_VERIFY=0`` to turn it off.
 """
 import hashlib
 import os
@@ -107,6 +107,23 @@ def fingerprint(bridge, track_ids=None) -> dict:
         except Exception as e:
             fp["partial"] = True
             fp["unreadable"].append(f"notes on {track_id}: {e}")
+    # region layout of the tracks in scope, where the bridge can list it:
+    # moving or copying a region is a change even when no note digest moves
+    get_regions = getattr(bridge, "get_regions", None)
+    for track_id in (track_ids or []):
+        if track_id not in fp["tracks"] or get_regions is None:
+            continue
+        try:
+            regs = get_regions(track_id)
+        except NotImplementedError:
+            continue
+        except Exception as e:
+            fp["partial"] = True
+            fp["unreadable"].append(f"regions on {track_id}: {e}")
+            continue
+        fp.setdefault("regions", {})[track_id] = [
+            (round(float(r.get("position_beat", 0)), 6),
+             round(float(r.get("length_beats", 0)), 6)) for r in regs]
     return fp
 
 
@@ -163,6 +180,17 @@ def diff(before: Optional[dict], after: Optional[dict]) -> dict:
                 out["details"].append(f"{track_id}: notes changed in place ({a_count} total)")
         else:
             out["details"].append(f"{track_id}: notes {b_count} -> {a_count}")
+
+    b_regs, a_regs = before.get("regions", {}), after.get("regions", {})
+    for track_id in sorted(set(b_regs) & set(a_regs)):
+        b_list, a_list = b_regs[track_id], a_regs[track_id]
+        if b_list == a_list:
+            continue
+        if len(b_list) != len(a_list):
+            out["details"].append(f"{track_id}: regions {len(b_list)} -> {len(a_list)}")
+        else:
+            moved = sum(1 for x, y in zip(b_list, a_list) if x != y)
+            out["details"].append(f"{track_id}: {moved} region(s) moved or resized")
 
     out["changed"] = bool(out["details"])
     return out
