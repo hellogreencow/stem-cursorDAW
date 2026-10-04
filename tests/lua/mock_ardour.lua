@@ -45,6 +45,8 @@
 --   STEM_MOCK_SET_TEMPO_FAILS "1"   TempoMap:set_tempo raises (write fails)
 --   STEM_MOCK_DIFF_APPLY_FAILS "1"  apply_diff_command_as_commit raises
 --                        BEFORE touching anything (and so does apply_command)
+--   STEM_MOCK_ADD_FAILS_AFTER n     an automation list's add() raises once the
+--                        list holds n points (a lane rewrite failing half-way)
 --
 -- By default `tempo_at` RAISES. That is not laziness: Ardour's own binding
 -- source carries a FIXME saying parent-class Temporal::Tempo access through a
@@ -64,6 +66,7 @@ local SR             = envnum("STEM_MOCK_SR", 48000)
 local RT_QUEUE       = env("STEM_MOCK_RT_QUEUE") == "1"
 local SET_TEMPO_FAILS= env("STEM_MOCK_SET_TEMPO_FAILS") == "1"
 DIFF_APPLY_FAILS     = env("STEM_MOCK_DIFF_APPLY_FAILS") == "1"
+local ADD_FAILS_AFTER = tonumber(os.getenv("STEM_MOCK_ADD_FAILS_AFTER") or "")
 
 EDITOR_HAS_MIDI_TAV = (ARDOUR_MAJOR == "9")
 
@@ -430,8 +433,72 @@ PENDING_CONTROLS = {}
 -- and Latch, playback overrides the value whenever the control is not being
 -- touched (AutomationList::automation_playback, automation_list.h:91).
 local AUTO = { Off=0, Write=1, Touch=2, Play=4, Latch=8 }
+
+-- AutomationList (Evoral::ControlList), the parts the bridge uses, with the
+-- behaviour measured in real 8.12 / 9.8 (LIVE_ARDOUR.md, 2026-10-04): points
+-- are kept in audio time (a beat position is converted on the way in),
+-- add(when, v, false, false) on a point already there replaces it, events()
+-- iterates in time order, get_state / memento_command give a Command whose
+-- undo / redo put the list's XML back.
+local function mkalist(label)
+  local al = { _ev = {} }
+  local function sort() table.sort(al._ev, function(a, b) return a.s < b.s end) end
+  local function snapshot()
+    local copy = {}
+    for i, e in ipairs(al._ev) do copy[i] = { s = e.s, v = e.v } end
+    return copy
+  end
+  local function restore(snap)
+    al._ev = {}
+    for i, e in ipairs(snap) do al._ev[i] = { s = e.s, v = e.v } end
+  end
+  al.size = function() return #al._ev end
+  al.interpolation = function() return label == "gain" and 4 or 1 end
+  al.events = function()
+    return { iter = function()
+      local i = 0
+      return function()
+        i = i + 1
+        local e = al._ev[i]
+        if not e then return nil end
+        return { when = setmetatable({ s = e.s }, { __index = { samples = function(self) return self.s end } }),
+                 value = e.v }
+      end
+    end }
+  end
+  al.add = function(self, when, v, guards, initial)
+    if ADD_FAILS_AFTER and #al._ev >= ADD_FAILS_AFTER then error("ControlList::add failed (mock)") end
+    rec(label .. " alist add")
+    local smp = when:samples()
+    for _, e in ipairs(al._ev) do
+      if e.s == smp then e.v = v return end
+    end
+    al._ev[#al._ev + 1] = { s = smp, v = v }
+    sort()
+  end
+  al.clear_list = function() rec(label .. " alist clear_list") al._ev = {} end
+  al.get_state = function() return snapshot() end
+  al.memento_command = function(self, before, after)
+    return { name = label .. " automation memento",
+             undo = function() restore(before) end,
+             redo = function() restore(after) end }
+  end
+  -- what a user's pencil click does (no guard points in the mock)
+  al._user_add = function(smp, v) al._ev[#al._ev + 1] = { s = smp, v = v } sort() end
+  al._points = function()
+    local out = {}
+    for i, e in ipairs(al._ev) do out[i] = { s = e.s, v = e.v } end
+    return out
+  end
+  return al
+end
+
 local function mkcontrol(label, initial)
   local c = { _v = initial, _auto = AUTO.Off }
+  c._al = mkalist(label)
+  c.alist = function() return c._al end
+  c.isnil = function() return false end
+  c.set_automation_state = function(self, st) rec(label .. " automation_state=" .. tostring(st)) c._auto = st end
   c.get_value = function() return c._v end
   c.automation_state = function() return c._auto end
   c.set_value = function(self, v, gcd)
@@ -469,12 +536,14 @@ local function mkroute(name, kind, instrument_uri)
   local pl = mkplaylist()
   local gain = mkcontrol("gain", 1.0)
   local mute = mkcontrol("mute", 0)
+  local pan = mkcontrol("pan", 0.5)
   local inst = instrument_uri and mkproc(instrument_uri) or nil
   midi_track = { isnil=function() return kind~="midi" end, playlist=function() return pl end }
   route = {
     name=function() return name end,
     muted=function() return mute._v ~= 0 end,
     gain_control=function() return gain end,
+    pan_azimuth_control=function() return pan end,
     mute_control=function() return mute end,
     the_instrument=function() return inst or nilptr() end,
     isnil=function() return false end,
@@ -487,7 +556,7 @@ local function mkroute(name, kind, instrument_uri)
        rec("remove_processor") if inst == p then inst = nil return 0 end return -1 end,
     replace_processor=function(self, old, new, err)
        rec("replace_processor") if inst == old then inst = new return 0 end return -1 end,
-    _kind = kind, _pl = pl, _gain = gain, _mute = mute,
+    _kind = kind, _pl = pl, _gain = gain, _mute = mute, _pan = pan,
   }
   route._get_state = function() return {} end
   route._set_state = function() end
@@ -790,6 +859,12 @@ function USER.move_region(a)
 end
 -- the automation-mode button on the fader: "Off" (Manual), "Play", ...
 function USER.set_gain_automation(a) find(a.track)._gain._auto = AUTO[a.state] end
+-- the user draws one point on a lane with the pencil (no Stem involved)
+function USER.draw_automation(a)
+  local r = find(a.track)
+  local c = (a.parameter == "pan") and r._pan or r._gain
+  c._al._user_add(a.samples, a.value)
+end
 function USER.set_mute(a) find(a.track)._mute._v = a.value end
 function USER.set_tempo(a) BPM = a.bpm end   -- tempo dialog without undo, as the snippet does
 function USER.resize_region(a)
@@ -851,7 +926,9 @@ function mock_state_json()
       regions[#regions+1] = { length = g._len, notes = notes, pos = g._pos, start = g._start }
     end
     local inst = r:the_instrument()
+    local function lane(c) return { state = c._auto, points = c._al._points() } end
     routes[#routes+1] = { name = r:name(), gain = r._gain._v, mute = r._mute._v,
+                          gain_auto = lane(r._gain), pan_auto = lane(r._pan),
                           instrument = (not inst:isnil()) and inst._uri or "", regions = regions }
   end
   local marks = {}

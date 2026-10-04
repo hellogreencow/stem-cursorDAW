@@ -12,10 +12,10 @@ before (see TOOLBOX_AUDIT.md), and a mutation that silently did not happen —
 or an undo that silently reverts the wrong thing — is exactly the failure that
 loses a producer's work. Fingerprints turn both into visible facts.
 
-Cost: one ``get_session_overview`` call, plus one ``get_midi_notes`` and one
-``get_regions`` call per track named in the tool's own arguments, on each side
-of a mutation. Against MockBridge that is free; against a live Ardour it is
-two to six RPC round trips. Set ``STEM_VERIFY=0`` to turn it off.
+Cost: one ``get_session_overview`` call, plus one ``get_midi_notes``, one
+``get_regions`` and one ``get_automation`` call per track named in the tool's
+own arguments, on each side of a mutation. Against MockBridge that is free;
+against a live Ardour it is two to eight RPC round trips. Set ``STEM_VERIFY=0`` to turn it off.
 """
 import hashlib
 import os
@@ -124,6 +124,32 @@ def fingerprint(bridge, track_ids=None) -> dict:
         fp.setdefault("regions", {})[track_id] = [
             (round(float(r.get("position_beat", 0)), 6),
              round(float(r.get("length_beats", 0)), 6)) for r in regs]
+    # automation lanes of the tracks in scope: a written curve changes no
+    # note, region or fader value, and without this a write_automation that
+    # landed would verify as "nothing measurable changed"
+    get_automation = getattr(bridge, "get_automation", None)
+    for track_id in (track_ids or []):
+        if track_id not in fp["tracks"] or get_automation is None:
+            continue
+        try:
+            auto = get_automation(track_id)
+        except NotImplementedError:
+            continue
+        except Exception as e:
+            fp["partial"] = True
+            fp["unreadable"].append(f"automation on {track_id}: {e}")
+            continue
+        lanes = {}
+        for name, lane in sorted((auto or {}).items()):
+            if not isinstance(lane, dict) or "points" not in lane:
+                continue
+            lanes[name] = {
+                "mode": lane.get("mode"),
+                "points": [(round(float(p.get("beat", 0)), 4),
+                            round(float(p.get("value", 0)), 3))
+                           for p in lane.get("points") or []],
+            }
+        fp.setdefault("automation", {})[track_id] = lanes
     return fp
 
 
@@ -191,6 +217,20 @@ def diff(before: Optional[dict], after: Optional[dict]) -> dict:
         else:
             moved = sum(1 for x, y in zip(b_list, a_list) if x != y)
             out["details"].append(f"{track_id}: {moved} region(s) moved or resized")
+
+    b_auto, a_auto = before.get("automation", {}), after.get("automation", {})
+    for track_id in sorted(set(b_auto) & set(a_auto)):
+        for lane in sorted(set(b_auto[track_id]) | set(a_auto[track_id])):
+            b_lane = b_auto[track_id].get(lane) or {"mode": None, "points": []}
+            a_lane = a_auto[track_id].get(lane) or {"mode": None, "points": []}
+            if b_lane == a_lane:
+                continue
+            bits = []
+            if b_lane["points"] != a_lane["points"]:
+                bits.append(f"{len(b_lane['points'])} -> {len(a_lane['points'])} points")
+            if b_lane["mode"] != a_lane["mode"]:
+                bits.append(f"mode {b_lane['mode']} -> {a_lane['mode']}")
+            out["details"].append(f"{track_id}: {lane} automation " + ", ".join(bits))
 
     out["changed"] = bool(out["details"])
     return out

@@ -169,6 +169,8 @@ def _mock_env(home, profile):
         env["STEM_MOCK_SET_TEMPO_FAILS"] = "1"
     if profile.get("diff_apply_fails"):
         env["STEM_MOCK_DIFF_APPLY_FAILS"] = "1"
+    if "add_fails_after" in profile:
+        env["STEM_MOCK_ADD_FAILS_AFTER"] = str(profile["add_fails_after"])
     return env
 
 

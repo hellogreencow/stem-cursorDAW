@@ -42,6 +42,59 @@ class SessionOverview:
     snapshot_id: Optional[str] = None
 
 
+#: lanes write_automation / get_automation know, and their value ranges
+AUTOMATION_PARAMETERS = ("gain", "pan")
+#: a gain point at or below this many dB is written as silence (coefficient 0)
+#: and silence reads back as this value
+GAIN_SILENCE_DB = -90.0
+#: Ardour's fader tops out at +6 dB (gain coefficient 2.0)
+GAIN_MAX_DB = 6.0
+AUTOMATION_MODES = ("manual", "play", "write", "touch", "latch")
+
+
+def check_automation_points(parameter: str, points: list, clear: str) -> list:
+    """Validate and normalise a write_automation request the same way on
+    every bridge. Returns the points sorted by beat as (beat, value) floats;
+    raises ValueError with a sentence a producer can act on."""
+    if parameter not in AUTOMATION_PARAMETERS:
+        raise ValueError(f"parameter must be one of {', '.join(AUTOMATION_PARAMETERS)}, "
+                         f"got {parameter!r}")
+    if clear not in ("range", "all", "none"):
+        raise ValueError(f"clear must be 'range', 'all' or 'none', got {clear!r}")
+    out = []
+    for p in points or []:
+        if isinstance(p, dict):
+            beat, value = p.get("beat"), p.get("value")
+        else:
+            beat, value = getattr(p, "beat", None), getattr(p, "value", None)
+        try:
+            beat, value = float(beat), float(value)
+        except (TypeError, ValueError):
+            raise ValueError(f"each point needs a numeric beat and value, got {p!r}")
+        if beat != beat or value != value or beat in (float("inf"), float("-inf")):
+            raise ValueError(f"bad point {p!r}")
+        if beat < 0:
+            raise ValueError(f"point beat must be >= 0, got {beat}")
+        if parameter == "gain":
+            if value > GAIN_MAX_DB + 1e-9:
+                raise ValueError(f"gain points top out at +{GAIN_MAX_DB:g} dB (Ardour's fader "
+                                 f"maximum), got {value:g}")
+            value = max(value, GAIN_SILENCE_DB)
+        elif not -1.0 - 1e-9 <= value <= 1.0 + 1e-9:
+            raise ValueError(f"pan points run -1 (left) to 1 (right), got {value:g}")
+        out.append((beat, value))
+    out.sort(key=lambda bv: bv[0])
+    for a, b in zip(out, out[1:]):
+        if abs(a[0] - b[0]) < 1e-6:
+            raise ValueError(f"two points on beat {a[0]:g}; a lane holds one value per "
+                             "instant (for a jump, put the second point a little later, "
+                             "e.g. 0.01 beats)")
+    if not out and clear != "all":
+        raise ValueError("no points to write (to remove a curve, send no points "
+                         "with clear='all')")
+    return out
+
+
 class Bridge(ABC):
     """All mutations MUST be reversible: every mutating method returns an
     action_id that undo(action_id) can revert. No silent mutations."""
@@ -141,6 +194,37 @@ class Bridge(ABC):
         carrying action_id, copies and copy_start_beats. ONE undoable action
         whatever ``times`` is."""
         raise NotImplementedError("this bridge cannot duplicate regions")
+
+    # ---- automation (concrete defaults; bridges that can, override) ----
+    def get_automation(self, track_id: str) -> dict:
+        """The track's fader and pan automation lanes, in one read::
+
+            {"track_id": ..., "gain": {"mode", "unit", "points"},
+                              "pan":  {"mode", "unit", "points"}}
+
+        mode is Ardour's automation state for the lane: "manual" (Ardour
+        calls it Off), "play", "write", "touch" or "latch". points are
+        ``{"beat", "value"}`` in timeline order, beats session-absolute.
+        Gain values are dB, with GAIN_SILENCE_DB standing for silence; pan
+        values run -1 (hard left) to +1 (hard right)."""
+        raise NotImplementedError("this bridge cannot read automation")
+
+    def write_automation(self, track_id: str, parameter: str, points: list,
+                         clear: str = "range", play: bool = True) -> dict:
+        """Write a curve on the track's gain or pan lane.
+
+        points: ``{"beat", "value"}`` dicts (units as in get_automation).
+        clear: "range" removes the lane's existing points between the first
+        and last new beat first (default: the new curve replaces that
+        stretch), "all" empties the whole lane first, "none" adds on top.
+        points may be empty only with clear="all" (that removes the curve).
+        play: set the lane to Play so the curve is heard (an emptied lane is
+        set back to Manual instead, so the fader works again).
+
+        ONE undoable action, which restores the lane's points and its mode.
+        Returns a dict carrying action_id, points_written, points_removed,
+        mode and previous_mode."""
+        raise NotImplementedError("this bridge cannot write automation")
 
     # ---- audio health (concrete defaults; live bridge overrides) ----
     def diagnose_audio(self, track_id: Optional[str] = None) -> dict:

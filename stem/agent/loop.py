@@ -39,6 +39,11 @@ tools — never pile new notes on top to fake an edit.
 - To arrange (turn a loop into 16 bars, move a section later), call \
 list_regions, then duplicate_region or move_region. Each copy has its own \
 notes; re-read list_regions after each, as indexes shift.
+- For volume or pan that moves over time (fade in/out, swell, drop a part \
+out for a bar, auto-pan), use write_automation with points by session beat; \
+two points make a ramp. set_track_gain is refused while the fader lane \
+plays automation: change the curve with write_automation, or remove it \
+(no points, clear='all').
 - If a tool errors, diagnose and adapt; do not silently claim success.
 - Be fast and decisive: pick sensible musical defaults (key, voicing, \
 velocity) from context instead of asking, unless the choice is truly \

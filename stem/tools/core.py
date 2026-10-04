@@ -320,13 +320,17 @@ def undo(args, ctx):
     scope = sorted(set((entry.before.get("notes", {}) if entry else {}))
                    | set((entry.after.get("notes", {}) if entry else {}))
                    | set((entry.before.get("regions", {}) if entry else {}))
-                   | set((entry.after.get("regions", {}) if entry else {})))
+                   | set((entry.after.get("regions", {}) if entry else {}))
+                   | set((entry.before.get("automation", {}) if entry else {}))
+                   | set((entry.after.get("automation", {}) if entry else {})))
     before_undo = fingerprint(bridge, scope) if watching else None
 
     ok = bridge.undo(args.action_id)
     result = {"undone": ok}
     if not ok:
-        result["note"] = ("the bridge refused the undo — unknown action_id, "
+        why = getattr(bridge, "last_undo_error", None)
+        result["note"] = (f"the bridge refused the undo: {why}" if why else
+                          "the bridge refused the undo — unknown action_id, "
                           "or nothing left on the undo stack")
         return result
     if not watching:

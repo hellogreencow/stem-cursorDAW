@@ -2327,8 +2327,8 @@ local function refuse_if_automated (ctrl, what, track_id)
               or (state == A.Latch and "Latch") or nil
     if mode then
         fail (string.format ("the %s on %s follows its automation lane (mode: %s), so Ardour would "
-            .. "ignore or overwrite a fixed value; set that lane to Manual first, or edit "
-            .. "the automation itself", what, tostring (track_id), mode))
+            .. "ignore or overwrite a fixed value; set that lane to Manual first, or change "
+            .. "the curve with write_automation", what, tostring (track_id), mode))
     end
 end
 
@@ -2365,6 +2365,256 @@ function handlers.set_track_mute (args)
         return r and r:mute_control () or nil
     end, prior, want, ctrl:get_value ())
     return { ok = true, action_id = action_id, undoable = true, previously_muted = (prior ~= 0) }
+end
+
+-- ======================================================================
+-- automation curves: get_automation / write_automation
+-- ======================================================================
+--
+-- Facts measured in real Ardour 8.12 and 9.8 (LIVE_ARDOUR.md, 2026-10-04):
+--  * route:gain_control():alist() and route:pan_azimuth_control():alist()
+--    are bound and live; size, events, add, clear_list, get_state and
+--    memento_command all exist, identically in both. route:pannable() and
+--    route:panner() are NOT bound; pan_azimuth_control is the way in.
+--  * The lists keep AUDIO time. A beat-time position added
+--    (timepos_t.from_ticks) is converted on the way in: 16 beats at 120 BPM
+--    read back as a2257920000 (superclock) = 384000 samples. So every point
+--    is written and read through timepos_t, which converts with the session
+--    tempo map rather than a constant BPM.
+--  * ControlList:clear(start, end) is NOT a plain erase: on a list with 0 /
+--    8 s / 10 s points, clear(1, 9 s) left 3 points (guard points at the
+--    range ends, the 8 s point moved to 9 s). The bridge never calls it; it
+--    computes the lane it wants and rebuilds the list (clear_list + add).
+--  * add(when, value, false, false) adds exactly that point (no guards, no
+--    initial point).
+--  * Gain lanes interpolate Exponential (interpolation() == 4), pan Linear
+--    (1); the fader curve between 0 and 1.0 is not a straight line in
+--    coefficient, it follows the fader's own taper.
+--  * set_automation_state(ARDOUR.AutoState.Play) is bound and takes effect at
+--    once (automation_state () reads 4).
+--  * Pan azimuth 0 = hard left, 1 = hard right (Ardour source: the panners'
+--    value_as_string prints "L<100*(1-v)> R<100*v>"); the user-facing value
+--    is -1..1, azimuth = (pan + 1) / 2.
+--
+-- Undo: a lane rewrite is a MementoCommand (before/after XML of the list),
+-- committed as one named reversible command, so Ardour's own history holds
+-- it (the pattern of Ardour's share/scripts/_fader_automation.lua). The
+-- Stem journal entry keeps the lane's prior points and automation state and
+-- restores both; it refuses if the lane no longer holds exactly what Stem
+-- wrote (the user drew on it, or Ardour recorded over it in Write/Touch).
+
+local AUTO_NAMES = { [0] = "manual", [1] = "write", [2] = "touch", [4] = "play", [8] = "latch" }
+local GAIN_SILENCE_DB = -90.0
+local GAIN_MAX_DB = 6.0
+
+local function auto_mode_name (state)
+    return AUTO_NAMES[state] or tostring (state)
+end
+
+local function automation_control (route, parameter)
+    local ctrl
+    if parameter == "gain" then
+        ctrl = route:gain_control ()
+    elseif parameter == "pan" then
+        local ok, c = pcall (function () return route:pan_azimuth_control () end)
+        ctrl = ok and c or nil
+    else
+        fail ("parameter must be gain or pan, got " .. tostring (parameter))
+    end
+    if not ctrl or ctrl:isnil () then
+        fail (string.format ("%s has no %s control", route:name (),
+              parameter == "pan" and "pan (its output is not panned)" or parameter))
+    end
+    return ctrl
+end
+
+-- user value <-> control value
+local function to_control (parameter, x)
+    if parameter == "gain" then
+        if x <= GAIN_SILENCE_DB then return 0.0 end
+        return ARDOUR.DSP.dB_to_coefficient (x)
+    end
+    return (x + 1.0) / 2.0
+end
+
+local function from_control (parameter, v)
+    if parameter == "gain" then
+        if v <= 0 then return GAIN_SILENCE_DB end
+        local db = ARDOUR.DSP.accurate_coefficient_to_dB (v)
+        if not finite (db) or db < GAIN_SILENCE_DB then return GAIN_SILENCE_DB end
+        return db
+    end
+    return v * 2.0 - 1.0
+end
+
+-- the lane as { {s = samples, v = control value}, ... } in time order
+local function lane_events (al)
+    local out = {}
+    for e in al:events ():iter () do
+        out[#out + 1] = { s = e.when:samples (), v = e.value }
+    end
+    table.sort (out, function (a, b) return a.s < b.s end)
+    return out
+end
+
+local function same_events (a, b)
+    if #a ~= #b then return false end
+    for i = 1, #a do
+        if a[i].s ~= b[i].s or math.abs (a[i].v - b[i].v) > 1e-9 then return false end
+    end
+    return true
+end
+
+local function lane_points (parameter, events)
+    local pts = {}
+    for _, e in ipairs (events) do
+        pts[#pts + 1] = {
+            beat  = Temporal.timepos_t (to_int (e.s)):beats ():to_ticks () / TPB,
+            value = from_control (parameter, e.v),
+        }
+    end
+    return pts
+end
+
+local function lane_info (route, parameter)
+    local ok, ctrl = pcall (automation_control, route, parameter)
+    if not ok then return { mode = "none", points = {}, note = tostring (ctrl) } end
+    return {
+        mode   = auto_mode_name (ctrl:automation_state ()),
+        unit   = parameter == "gain" and "dB" or "-1 left .. +1 right",
+        points = lane_points (parameter, lane_events (ctrl:alist ())),
+    }
+end
+
+function handlers.get_automation (args)
+    local route = find_route (args.track_id)
+    if not route or route:isnil () then fail ("no such track: " .. tostring (args.track_id)) end
+    return { track_id = args.track_id,
+             gain = lane_info (route, "gain"), pan = lane_info (route, "pan") }
+end
+
+-- replace the list's contents with events, as ONE reversible command in
+-- Ardour's history (MementoCommand: the list's XML before and after)
+local function fill_lane (al, events)
+    al:clear_list ()
+    for _, e in ipairs (events) do
+        al:add (Temporal.timepos_t (to_int (e.s)), e.v, false, false)
+    end
+end
+
+local function rewrite_lane (al, events, name)
+    local before_events = lane_events (al)
+    local before = al:get_state ()
+    local ok, err = pcall (fill_lane, al, events)
+    if not ok then
+        pcall (fill_lane, al, before_events)    -- leave the lane as it was
+        error (err, 0)
+    end
+    local after = al:get_state ()
+    Session:begin_reversible_command (name)
+    Session:add_command (al:memento_command (before, after))
+    Session:commit_reversible_command (nil)
+end
+
+function handlers.write_automation (args)
+    local route = find_route (args.track_id)
+    if not route or route:isnil () then fail ("no such track: " .. tostring (args.track_id)) end
+    local parameter = args.parameter
+    local clear = args.clear or "range"
+    if clear ~= "range" and clear ~= "all" and clear ~= "none" then
+        fail ("clear must be range, all or none, got " .. tostring (clear))
+    end
+    local ctrl = automation_control (route, parameter)
+
+    -- validate everything before touching the lane
+    local new = {}
+    for i, p in ipairs (args.points or {}) do
+        local beat, value = tonumber (p.beat), tonumber (p.value)
+        if not finite (beat) or not finite (value) or beat < 0 then
+            fail (string.format ("point %d: needs a beat >= 0 and a value, got %s / %s",
+                  i, tostring (p.beat), tostring (p.value)))
+        end
+        if parameter == "gain" and value > GAIN_MAX_DB + 1e-9 then
+            fail (string.format ("point %d: gain tops out at +6 dB, got %s", i, tostring (value)))
+        end
+        if parameter == "pan" and (value < -1 - 1e-9 or value > 1 + 1e-9) then
+            fail (string.format ("point %d: pan runs -1 (left) to 1 (right), got %s", i, tostring (value)))
+        end
+        local s = Temporal.timepos_t.from_ticks (to_int (beats_to_ticks (beat))):samples ()
+        new[#new + 1] = { s = s, v = to_control (parameter, value), beat = beat }
+    end
+    table.sort (new, function (a, b) return a.s < b.s end)
+    for i = 2, #new do
+        if new[i].s == new[i - 1].s then
+            fail (string.format ("two points on beat %s; a lane holds one value per instant",
+                  tostring (new[i].beat)))
+        end
+    end
+    if #new == 0 and clear ~= "all" then
+        fail ("no points to write (to remove a curve, send no points with clear=all)")
+    end
+    assert_no_open_command ()
+
+    local al = ctrl:alist ()
+    local key = object_key (route)
+    local prior = lane_events (al)
+    local prior_state = ctrl:automation_state ()
+
+    local kept = {}
+    if clear == "range" then
+        local lo, hi = new[1].s, new[#new].s
+        for _, e in ipairs (prior) do
+            if e.s < lo or e.s > hi then kept[#kept + 1] = e end
+        end
+    elseif clear == "none" then
+        local at = {}
+        for _, e in ipairs (new) do at[e.s] = true end
+        for _, e in ipairs (prior) do
+            if not at[e.s] then kept[#kept + 1] = e end
+        end
+    end
+    local lane = {}
+    for _, e in ipairs (kept) do lane[#lane + 1] = { s = e.s, v = e.v } end
+    for _, e in ipairs (new) do lane[#lane + 1] = { s = e.s, v = e.v } end
+    table.sort (lane, function (a, b) return a.s < b.s end)
+
+    local label = string.format ("%s automation on %s", parameter, tostring (args.track_id))
+    rewrite_lane (al, lane, "Stem: " .. label)
+
+    local want_state = prior_state
+    if #new == 0 then
+        want_state = ARDOUR.AutoState.Off       -- curve removed: the fader works again
+    elseif args.play ~= false then
+        want_state = ARDOUR.AutoState.Play      -- so the curve is heard
+    end
+    if want_state ~= prior_state then ctrl:set_automation_state (want_state) end
+
+    local written = lane_events (al)
+    local action_id = journal_push (label, {
+        check = function ()
+            local r = route_by_key (key)
+            if not r then return false, "that track is gone" end
+            local ok, c = pcall (automation_control, r, parameter)
+            if not ok then return false, tostring (c) end
+            if not same_events (lane_events (c:alist ()), written) then
+                return false, "the lane has been edited since Stem wrote it; not undoing over your change"
+            end
+            return true
+        end,
+        inverse = function ()
+            local r = route_by_key (key)
+            local c = automation_control (r, parameter)
+            rewrite_lane (c:alist (), prior, "Stem: undo " .. label)
+            if c:automation_state () ~= prior_state then c:set_automation_state (prior_state) end
+        end,
+    })
+    return {
+        ok = true, action_id = action_id, undoable = true, parameter = parameter,
+        points_written = #new, points_removed = #prior - #kept,
+        lane_points = #written,
+        mode = auto_mode_name (ctrl:automation_state ()),
+        previous_mode = auto_mode_name (prior_state),
+    }
 end
 
 function handlers.add_marker (args)

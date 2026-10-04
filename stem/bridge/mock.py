@@ -8,7 +8,8 @@ import uuid
 import copy
 from typing import Optional
 
-from .base import Bridge, MidiNote, TrackInfo, SessionOverview
+from .base import (Bridge, MidiNote, TrackInfo, SessionOverview,
+                   AUTOMATION_PARAMETERS, check_automation_points)
 
 
 def _as_note(n) -> MidiNote:
@@ -41,6 +42,9 @@ class MockBridge(Bridge):
         # been moved or copied; until then a MIDI track has one implicit
         # region from beat 0 sized like the live bridge sizes it.
         self.regions: dict = {}
+        # track_id -> {"gain"|"pan": {"mode": str, "points": [(beat, value)]}}
+        # Lanes a track never had automation on are not stored.
+        self.automation: dict = {}
         self._undo_stack: list = []     # (action_id, snapshot)
 
     def connected(self) -> bool:
@@ -54,6 +58,7 @@ class MockBridge(Bridge):
             "tracks": self.tracks, "notes": self.notes,
             "audio": self.audio, "markers": self.markers,
             "regions": self.regions,
+            "automation": self.automation,
         })
         self._undo_stack.append((action_id, state))
         return action_id
@@ -77,6 +82,7 @@ class MockBridge(Bridge):
         self.audio = state["audio"]
         self.markers = state["markers"]
         self.regions = state.get("regions", {})
+        self.automation = state.get("automation", {})
         return True
 
     # ---- read ----
@@ -171,6 +177,15 @@ class MockBridge(Bridge):
     def set_track_gain(self, track_id: str, gain_db: float) -> str:
         if track_id not in self.tracks:
             raise KeyError(f"no such track: {track_id}")
+        mode = self._lane(track_id, "gain")["mode"]
+        if mode in ("play", "touch", "latch"):
+            # what the live bridge says (refuse_if_automated): Ardour ignores
+            # or overwrites a fixed fader value while the lane plays
+            raise RuntimeError(
+                f"the fader on {track_id} follows its automation lane (mode: "
+                f"{mode.capitalize()}), so Ardour would ignore or overwrite a fixed "
+                "value; set that lane to Manual first, or change the curve with "
+                "write_automation")
         action_id = self._checkpoint()
         self.tracks[track_id].gain_db = gain_db
         return action_id
@@ -321,6 +336,52 @@ class MockBridge(Bridge):
         return {"action_id": action_id, "copies": times,
                 "copy_start_beats": starts,
                 "end_beat": start + times * reg["length"]}
+
+    # ---- automation ----
+    def _lane(self, track_id: str, parameter: str) -> dict:
+        return self.automation.get(track_id, {}).get(
+            parameter, {"mode": "manual", "points": []})
+
+    def get_automation(self, track_id: str) -> dict:
+        if track_id not in self.tracks:
+            raise KeyError(f"no such track: {track_id}")
+        out = {"track_id": track_id}
+        for parameter in AUTOMATION_PARAMETERS:
+            lane = self._lane(track_id, parameter)
+            out[parameter] = {
+                "mode": lane["mode"],
+                "unit": "dB" if parameter == "gain" else "-1 left .. +1 right",
+                "points": [{"beat": b, "value": v} for b, v in lane["points"]],
+            }
+        return out
+
+    def write_automation(self, track_id: str, parameter: str, points: list,
+                         clear: str = "range", play: bool = True) -> dict:
+        if track_id not in self.tracks:
+            raise KeyError(f"no such track: {track_id}")
+        new = check_automation_points(parameter, points, clear)
+        action_id = self._checkpoint()
+        lane = copy.deepcopy(self._lane(track_id, parameter))
+        previous_mode = lane["mode"]
+        old = lane["points"]
+        if clear == "all":
+            kept = []
+        elif clear == "range":
+            lo, hi = new[0][0], new[-1][0]
+            kept = [(b, v) for b, v in old if not lo - 1e-9 <= b <= hi + 1e-9]
+        else:
+            beats = {round(b, 6) for b, _ in new}
+            kept = [(b, v) for b, v in old if round(b, 6) not in beats]
+        lane["points"] = sorted(kept + new)
+        if not new and clear == "all":
+            lane["mode"] = "manual"
+        elif play:
+            lane["mode"] = "play"
+        self.automation.setdefault(track_id, {})[parameter] = lane
+        return {"action_id": action_id, "parameter": parameter,
+                "points_written": len(new),
+                "points_removed": len(old) - len(kept),
+                "mode": lane["mode"], "previous_mode": previous_mode}
 
     # ---- transport ----
     def transport_play(self) -> None:

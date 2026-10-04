@@ -22,7 +22,8 @@ import uuid
 from pathlib import Path
 from typing import Optional
 
-from .base import Bridge, MidiNote, TrackInfo, SessionOverview
+from .base import (Bridge, MidiNote, TrackInfo, SessionOverview,
+                   check_automation_points)
 
 STEM_DIR = Path.home() / ".stem"
 REQ = STEM_DIR / "request.json"
@@ -305,6 +306,26 @@ class ArdourBridge(Bridge):
         out["action_id"] = self._record_action(r)
         return out
 
+    # ---- automation ----
+    def get_automation(self, track_id: str) -> dict:
+        result = self._call("get_automation", {"track_id": track_id})
+        if isinstance(result, dict) and result.get("error"):
+            raise RuntimeError(f"ardour bridge: {result['error']}")
+        return dict(result)
+
+    def write_automation(self, track_id: str, parameter: str, points: list,
+                         clear: str = "range", play: bool = True) -> dict:
+        # validated here too, so a bad request never reaches Ardour and never
+        # takes an action id
+        pts = check_automation_points(parameter, points, clear)
+        r = self._mutate("write_automation", {
+            "track_id": track_id, "parameter": parameter,
+            "points": [{"beat": b, "value": v} for b, v in pts],
+            "clear": clear, "play": bool(play)})
+        out = dict(r)
+        out["action_id"] = self._record_action(r)
+        return out
+
     def _target_sample_rate(self) -> Optional[int]:
         try:
             rate = int(self._call("get_session_overview").get("sample_rate", 0))
@@ -360,11 +381,21 @@ class ArdourBridge(Bridge):
         top = self._action_seq[-1]
         args = ({"action_id": top}
                 if top in getattr(self, "_bridge_ids", set()) else {})
+        self.last_undo_error = None
         try:
             r = self._call("undo", args)
-        except RuntimeError:
+        except RuntimeError as e:
+            self.last_undo_error = str(e).replace("ardour bridge: ", "")
             return False
         if isinstance(r, dict) and (r.get("error") or r.get("ok") is False):
+            self.last_undo_error = r.get("error") or "the bridge refused the undo"
+            if r.get("dropped"):
+                # The bridge took the entry off its journal while refusing
+                # (the user had changed that object since). Drop our id too,
+                # or every later undo names an id the bridge no longer has
+                # on top and is refused forever.
+                self._action_seq.pop()
+                getattr(self, "_bridge_ids", set()).discard(top)
             return False
         self._action_seq.pop()
         getattr(self, "_bridge_ids", set()).discard(top)
