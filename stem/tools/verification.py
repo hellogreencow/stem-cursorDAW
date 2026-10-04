@@ -60,7 +60,19 @@ def _note_digest(notes) -> dict:
          int(getattr(n, "channel", 0)))
         for n in notes)
     h = hashlib.sha1(repr(rows).encode()).hexdigest()[:16]
-    return {"count": len(rows), "digest": h}
+    # rows ride along so diff() can say HOW MANY notes changed, not just
+    # that the digest moved (live Ardour: quantize reported "7 notes changed
+    # in place" when 3 of the 7 had moved).
+    return {"count": len(rows), "digest": h, "rows": rows}
+
+
+def _notes_changed(b_notes: dict, a_notes: dict) -> int:
+    """How many of the notes before are not among the notes after
+    (multiset difference), i.e. how many were moved or edited in place."""
+    from collections import Counter
+    b_rows = Counter(tuple(r) for r in b_notes.get("rows", []))
+    a_rows = Counter(tuple(r) for r in a_notes.get("rows", []))
+    return sum((b_rows - a_rows).values())
 
 
 def fingerprint(bridge, track_ids=None) -> dict:
@@ -143,7 +155,12 @@ def diff(before: Optional[dict], after: Optional[dict]) -> dict:
         b_count = b_notes["count"] if b_notes else "?"
         a_count = a_notes["count"] if a_notes else "?"
         if b_notes and a_notes and b_count == a_count:
-            out["details"].append(f"{track_id}: {a_count} notes changed in place")
+            if "rows" in b_notes and "rows" in a_notes:
+                k = _notes_changed(b_notes, a_notes)
+                out["details"].append(
+                    f"{track_id}: {k} of {a_count} notes changed in place")
+            else:
+                out["details"].append(f"{track_id}: notes changed in place ({a_count} total)")
         else:
             out["details"].append(f"{track_id}: notes {b_count} -> {a_count}")
 

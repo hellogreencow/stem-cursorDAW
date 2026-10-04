@@ -612,6 +612,50 @@ end
 -- MIDI regions
 -- ----------------------------------------------------------------------
 
+-- Where a region's notes sit on the session timeline.
+--
+-- LIVE FIX: a MidiModel's note times are SOURCE-relative. Measured in real
+-- Ardour 8.12: on a hand-drawn region at b492 (0.26 beats in), a note Stem
+-- wrote at "beat 0" played 0.26 beats late, and get_midi_notes read it back
+-- as beat 0. Stem's beats are session-absolute (the frame the agent, the
+-- theory tools and the timeline all use), so every read and write converts:
+--
+--     timeline_ticks = source_ticks + offset,  offset = position - start
+--
+-- Region::position and Region::start are bound in both (luabindings.cc:1627-
+-- 1628 in 8.12, :1671-1672 in 9.8), timepos_t:beats() too (:698 / :737).
+-- A region Stem made itself sits at 0 with start 0, so offset is 0 there.
+-- If the position cannot be read, offset 0 is assumed and ok = false says so.
+local function region_frame (region)
+    local ok, pos, start = pcall (function ()
+        return region:position ():beats ():to_ticks (), region:start ():beats ():to_ticks ()
+    end)
+    if ok and type (pos) == "number" and type (start) == "number" then
+        return { pos = pos, offset = pos - start, ok = true }
+    end
+    return { pos = 0, offset = 0, ok = false }
+end
+
+local NO_REGION_FRAME = { pos = 0, offset = 0, ok = true }
+
+-- Session-absolute note values -> the region's source frame. Notes that would
+-- start before the region begins cannot be written into it (they would be
+-- outside the region: silent and invisible), so that is an error, raised
+-- before anything changes.
+local function to_source_frame (values, frame, track_id, what)
+    local out = {}
+    for i, v in ipairs (values) do
+        if v.start < frame.pos then
+            fail (string.format ("%s: note %d starts at beat %s, before the MIDI region on %s "
+                .. "begins (beat %s); move or extend that region to the left in Ardour first",
+                what, i, tostring (v.start / TPB), tostring (track_id), tostring (frame.pos / TPB)))
+        end
+        out[i] = { pitch = v.pitch, start = v.start - frame.offset, length = v.length,
+                   velocity = v.velocity, channel = v.channel }
+    end
+    return out
+end
+
 local function first_midi_region (mt)
     for r in mt:playlist ():region_list ():iter () do
         local mr = r:to_midiregion ()
@@ -1392,18 +1436,27 @@ function handlers.insert_midi_notes (args)
                  action_id = journal_noop ("insert 0 notes") }
     end
 
+    -- Beats are session-absolute: resolve the region the notes go into and
+    -- check them against it BEFORE anything is created or grown.
+    local existing = first_midi_region (mt)
+    local frame = existing and region_frame (existing) or NO_REGION_FRAME
+    to_source_frame (values, frame, args.track_id, "insert_midi_notes")
+    local needed = math.max (4, max_end_beat (values, 0) - frame.pos / TPB)
+
     local route = find_route (args.track_id)
-    local mr, why, info, region = get_or_make_region (route, mt, max_end_beat (values, 4))
+    local mr, why, info, region = get_or_make_region (route, mt, needed)
     if not mr or mr:isnil () then
         fail (why or "could not create midi region")
     end
+    if not existing then frame = region_frame (region) end
+    local src = to_source_frame (values, frame, args.track_id, "insert_midi_notes")
     local mm = region_model (mr)
     with_region_rollback (mt, region, info, function ()
         if not mm then fail ("midi region has no model") end
 
         -- MidiModel::new_note_diff_command is bound in both (luabindings.cc:1811 / :1855).
         local cmd = mm:new_note_diff_command ("Stem: insert notes")
-        for _, v in ipairs (values) do cmd:add (new_note (v)) end
+        for _, v in ipairs (src) do cmd:add (new_note (v)) end
 
         -- apply_diff_command_as_commit opens and commits its own undo record
         -- (midi_model.cc:104 in 9.8), so the handler opens none around it — a
@@ -1414,8 +1467,9 @@ function handlers.insert_midi_notes (args)
         apply_note_diff (mm, cmd)
     end)
 
-    local action_id = journal_note_edit ("insert notes", mt, region, mr, values, {}, info)
-    return { ok = true, inserted = #values, action_id = action_id, undoable = true }
+    local action_id = journal_note_edit ("insert notes", mt, region, mr, src, {}, info)
+    return { ok = true, inserted = #values, action_id = action_id, undoable = true,
+             region_start_beat = frame.pos / TPB, positions_verified = frame.ok }
 end
 
 -- replace_midi_notes(track_id, notes, start_beat = 0.0, end_beat = nil)
@@ -1425,6 +1479,8 @@ end
 --     end_beat absent (nil) = to the end of the region;
 --   * `notes` go in at their own ABSOLUTE start_beat (the frame get_midi_notes
 --     reports), even outside the range;
+--   * all beats (start_beat, end_beat, each note's start_beat) are SESSION-
+--     absolute, whatever position the region has (see region_frame);
 --   * note dict = insert_midi_notes' shape {pitch, start_beat, length_beats,
 --     velocity, channel};
 --   * the removal and the additions are ONE NoteDiffCommand, applied as one
@@ -1461,13 +1517,22 @@ function handlers.replace_midi_notes (args)
                  action_id = journal_noop ("replace notes (nothing to replace)") }
     end
 
+    local frame = region and region_frame (region) or NO_REGION_FRAME
+    to_source_frame (values, frame, args.track_id, "replace_midi_notes")
+    local rel_end = max_end_beat (values, 0) - frame.pos / TPB
+
     local info = { created = false }
-    if not region or region:length ():samples () < samples_for_beats (max_end_beat (values, 0)) then
+    if not region or region:length ():samples () < samples_for_beats (rel_end) then
+        local had_region = region ~= nil
         local route = find_route (args.track_id)
         local why
-        mr, why, info, region = get_or_make_region (route, mt, max_end_beat (values, 4))
+        mr, why, info, region = get_or_make_region (route, mt, math.max (4, rel_end))
         if not mr or mr:isnil () then fail (why or "could not create midi region") end
+        if not had_region then frame = region_frame (region) end
     end
+    local src = to_source_frame (values, frame, args.track_id, "replace_midi_notes")
+    local lo_src = lo - frame.offset
+    local hi_src = hi and (hi - frame.offset) or nil
     local mm = region_model (mr)
     local removed = {}
     with_region_rollback (mt, region, info, function ()
@@ -1475,20 +1540,21 @@ function handlers.replace_midi_notes (args)
 
         for note in ARDOUR.LuaAPI.note_list (mm):iter () do
             local t = note:time ():to_ticks ()
-            if t >= lo and (hi == nil or t < hi) then removed[#removed + 1] = note end
+            if t >= lo_src and (hi_src == nil or t < hi_src) then removed[#removed + 1] = note end
         end
 
-        if #removed > 0 or #values > 0 then
+        if #removed > 0 or #src > 0 then
             local cmd = mm:new_note_diff_command ("Stem: replace notes")
             for _, n in ipairs (removed) do cmd:remove (n) end
-            for _, v in ipairs (values) do cmd:add (new_note (v)) end
+            for _, v in ipairs (src) do cmd:add (new_note (v)) end
             apply_note_diff (mm, cmd)
         end
     end)
 
-    local action_id = journal_note_edit ("replace notes", mt, region, mr, values, removed, info)
+    local action_id = journal_note_edit ("replace notes", mt, region, mr, src, removed, info)
     return { ok = true, removed = #removed, added = #values,
-             action_id = action_id, undoable = true }
+             action_id = action_id, undoable = true,
+             region_start_beat = frame.pos / TPB, positions_verified = frame.ok }
 end
 
 function handlers.get_midi_notes (args)
@@ -1497,20 +1563,20 @@ function handlers.get_midi_notes (args)
     local mt = track:to_midi_track ()
     if mt:isnil () then return { error = "not a midi track" } end
     local out = {}
+    local verified = true
     for r in mt:playlist ():region_list ():iter () do
         local mr = r:to_midiregion ()
         if not mr:isnil () then
             local mm = region_model (mr)
             if mm then
-                -- NOTE (unverified, flagged in BRIDGE_AUDIT.md): note:time() is
-                -- SOURCE-relative, and MidiRegion:model() is the source's model.
-                -- With one region starting at 0 with no start offset — which is
-                -- all Stem creates today — source beats == timeline beats. A
-                -- trimmed or moved region will report shifted beats.
+                -- note:time() is SOURCE-relative (verified live on 8.12, see
+                -- region_frame); report session-absolute beats.
+                local frame = region_frame (r)
+                if not frame.ok then verified = false end
                 for note in ARDOUR.LuaAPI.note_list (mm):iter () do
                     out[#out+1] = {
                         pitch        = note:note (),
-                        start_beat   = note:time ():to_ticks () / TPB,
+                        start_beat   = (note:time ():to_ticks () + frame.offset) / TPB,
                         length_beats = note:length ():to_ticks () / TPB,
                         velocity     = note:velocity (),
                         -- was missing: a read-modify-write through
@@ -1522,12 +1588,23 @@ function handlers.get_midi_notes (args)
             end
         end
     end
-    return { notes = out }
+    return { notes = out, positions_verified = verified }
 end
 
 function handlers.import_audio (args)
     if type (args.file_path) ~= "string" or args.file_path == "" then
         fail ("import_audio: file_path is required")
+    end
+    -- LIVE FIX: a missing file made Ardour import nothing and raise nothing,
+    -- and this handler answered ok/pending. Check the file is there and
+    -- readable first (io is open to editor scripts; read_file uses it too).
+    local readable = true
+    pcall (function ()
+        local f = io.open (args.file_path, "rb")
+        if f then f:close () else readable = false end
+    end)
+    if not readable then
+        fail ("import_audio: no readable file at " .. args.file_path)
     end
     local sr  = sample_rate ()
     local pos = math.floor ((tonumber (args.position_seconds) or 0) * sr)
@@ -1609,14 +1686,13 @@ function handlers.import_audio (args)
     end
 
     local route = created_route ()
-    -- UNVERIFIED: whether do_import has finished by the time it returns (Ardour
-    -- runs the import on a worker thread behind a progress dialog). If no
-    -- track exists yet the import may simply still be running. ArdourBridge
-    -- treats an empty track_id as a failure and records no action, so this
-    -- path journals nothing either (the two sequences stay aligned).
+    -- VERIFIED LIVE (8.12 and 9.8): do_import is synchronous; the new track
+    -- and its region exist when it returns. So no new track means Ardour
+    -- refused the file (unreadable, not audio, unsupported format): an error,
+    -- raised before anything is journaled, never "pending".
     if not route then
-        return { ok = true, imported = args.file_path, track_id = "",
-                 pending = true, undoable = false }
+        fail ("import_audio: Ardour did not import " .. args.file_path
+              .. " (no new track appeared; is it an audio file Ardour can read?)")
     end
     return {
         ok        = true,
@@ -1738,6 +1814,27 @@ local function journal_control (label, get_ctrl, prior, wanted, readback)
     })
 end
 
+-- Automation. AutomationControl::set_value returns WITHOUT doing anything,
+-- and without an error, while the control's automation state is Play
+-- (writable(), automation_control.cc:88-95 / :127 in 9.8; same in 8.12). In
+-- Touch and Latch, playback overrides the value whenever nobody is touching
+-- the control (AutomationList::automation_playback, automation_list.h:91).
+-- Before this check Stem answered "ok" and journaled a gain change Ardour
+-- had ignored. Off (Ardour's "Manual") and Write take the value.
+-- automation_state is bound on AutomationControl in both versions.
+local function refuse_if_automated (ctrl, what, track_id)
+    local ok, state = pcall (function () return ctrl:automation_state () end)
+    if not ok or type (state) ~= "number" or not (ARDOUR.AutoState) then return end
+    local A = ARDOUR.AutoState
+    local mode = (state == A.Play and "Play") or (state == A.Touch and "Touch")
+              or (state == A.Latch and "Latch") or nil
+    if mode then
+        fail (string.format ("the %s on %s follows its automation lane (mode: %s), so Ardour would "
+            .. "ignore or overwrite a fixed value; set that lane to Manual first, or edit "
+            .. "the automation itself", what, tostring (track_id), mode))
+    end
+end
+
 function handlers.set_track_gain (args)
     local track = find_track (args.track_id)
     if not track or track:isnil () then fail ("no such track: " .. tostring (args.track_id)) end
@@ -1745,6 +1842,7 @@ function handlers.set_track_gain (args)
     if not finite (db) then fail ("bad gain_db: " .. tostring (args.gain_db)) end
     local key   = object_key (track)
     local ctrl  = track:gain_control ()
+    refuse_if_automated (ctrl, "fader", args.track_id)
     local prior = ctrl:get_value ()
     local want  = ARDOUR.DSP.dB_to_coefficient (db)
     ctrl:set_value (want, PBD.GroupControlDisposition.NoGroup)
@@ -1761,6 +1859,7 @@ function handlers.set_track_mute (args)
     if not route or route:isnil () then fail ("no such track or bus: " .. tostring (args.track_id)) end
     local key   = object_key (route)
     local ctrl  = route:mute_control ()
+    refuse_if_automated (ctrl, "mute", args.track_id)
     local prior = ctrl:get_value ()
     local want  = args.muted and 1 or 0
     ctrl:set_value (want, PBD.GroupControlDisposition.NoGroup)

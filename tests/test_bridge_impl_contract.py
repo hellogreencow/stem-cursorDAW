@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from .luaharness import call_bridge, handler_source, requires_lua, strip_lua_comments
+from .luaharness import SAMPLE_WAV, call_bridge, handler_source, requires_lua, strip_lua_comments
 
 
 def _ardour_root() -> Path:
@@ -178,7 +178,7 @@ def test_bridge_runs_on_stock_ardour_9_without_the_fork(tmp_path):
     assert "apply_diff_command_as_commit" in notes_res.calls
 
     audio = call_bridge(tmp_path, "import_audio",
-                        {"file_path": "/tmp/x.wav"}, ardour="9")
+                        {"file_path": SAMPLE_WAV}, ardour="9")
     assert audio.result.get("ok") is True
     assert "do_import" in audio.calls
 
@@ -191,7 +191,7 @@ def test_bridge_still_prefers_the_fork_helpers_when_present(tmp_path):
     assert "fork:set_session_tempo=90" in tempo.calls
 
     audio = call_bridge(tmp_path, "import_audio",
-                        {"file_path": "/tmp/x.wav"}, fork=True)
+                        {"file_path": SAMPLE_WAV}, fork=True)
     assert audio.result.get("ok") is True
     assert "fork:import_audio_file" in audio.calls
 
@@ -231,7 +231,7 @@ def test_ardour_8_degrades_with_a_specific_parseable_reason(tmp_path):
                        ardour="8").result.get("ok") is True
     assert call_bridge(tmp_path, "add_marker", {"position_seconds": 1},
                        ardour="8").result.get("ok") is True
-    assert call_bridge(tmp_path, "import_audio", {"file_path": "/tmp/x.wav"},
+    assert call_bridge(tmp_path, "import_audio", {"file_path": SAMPLE_WAV},
                        ardour="8").result.get("ok") is True
 
 

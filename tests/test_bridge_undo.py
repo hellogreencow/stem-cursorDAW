@@ -23,7 +23,7 @@ Nothing here ran against a live Ardour.
 
 import pytest
 
-from .luaharness import FLUSH, RELOAD, call, requires_lua, run_script, user
+from .luaharness import FLUSH, RELOAD, SAMPLE_WAV, call, requires_lua, run_script, user
 
 pytestmark = requires_lua
 
@@ -81,8 +81,8 @@ MUTATIONS = {
                                           {"track_id": "Chords", "gain_db": -6.0}), {"rt_queue": True}),
     "set_track_mute": ([], call("set_track_mute", {"track_id": "Drums", "muted": True}), {}),
     "add_marker": ([], call("add_marker", {"position_seconds": 4, "name": "Drop"}), {}),
-    "import_audio_stock": ([], call("import_audio", {"file_path": "/tmp/x.wav"}), {}),
-    "import_audio_fork": ([], call("import_audio", {"file_path": "/tmp/x.wav"}), {"fork": True}),
+    "import_audio_stock": ([], call("import_audio", {"file_path": SAMPLE_WAV}), {}),
+    "import_audio_fork": ([], call("import_audio", {"file_path": SAMPLE_WAV}), {"fork": True}),
     "add_instrument_journaled": ([], call("add_instrument",
                                           {"track_id": "Chords", "journal": True}), {}),
     "fix_silent_instruments_journaled": ([], call("fix_silent_instruments",

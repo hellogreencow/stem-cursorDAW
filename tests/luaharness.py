@@ -31,6 +31,19 @@ MOCK_ARDOUR = TESTS_DIR / "lua" / "mock_ardour.lua"
 RUN_CALL = TESTS_DIR / "lua" / "run_call.lua"
 RUN_SCRIPT = TESTS_DIR / "lua" / "run_script.lua"
 
+# A real (tiny) file for import_audio tests. The bridge now checks the file
+# exists before asking Ardour to import it, as a missing file made live Ardour
+# import nothing while the bridge answered ok/pending.
+def _sample_wav():
+    import tempfile
+    path = Path(tempfile.gettempdir()) / "stem-test-sample.wav"
+    if not path.exists():
+        path.write_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt ")
+    return str(path)
+
+
+SAMPLE_WAV = _sample_wav()
+
 
 def lua_binary():
     for name in ("lua5.3", "lua5.4", "lua"):

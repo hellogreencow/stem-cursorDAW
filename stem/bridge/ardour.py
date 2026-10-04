@@ -247,6 +247,14 @@ class ArdourBridge(Bridge):
 
     def import_audio(self, track_id: str, file_path: str,
                      position_seconds: float = 0.0) -> str:
+        # Live Ardour imports nothing and raises nothing for a missing file
+        # (LIVE_ARDOUR.md); say so plainly before anything is sent. The
+        # bridge checks again on its side (Ardour may see another filesystem
+        # view only if HOME differs, which the mailbox already rules out).
+        if not file_path or not os.path.isfile(file_path):
+            raise FileNotFoundError(f"import_audio: no such audio file: {file_path!r}")
+        if not os.access(file_path, os.R_OK):
+            raise PermissionError(f"import_audio: cannot read {file_path!r}")
         file_path = self._audio_for_session_rate(file_path)
         result = self._mutate("import_audio", {
             "track_id": track_id, "file_path": file_path,

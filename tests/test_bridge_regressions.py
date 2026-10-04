@@ -30,7 +30,7 @@ import re
 
 import pytest
 
-from .luaharness import (
+from .luaharness import (SAMPLE_WAV,
     BRIDGE_IMPL,
     call_bridge,
     handler_source,
@@ -284,7 +284,7 @@ def test_bridge_never_encodes_json_with_lua_percent_q():
         ("insert_midi_notes", {"track_id": "nope", "notes": [{"pitch": 60, "start_beat": 0, "length_beats": 1}]}, {}),
         ("set_tempo", {"bpm": -1}, {}),
         ("set_tempo", {"bpm": 120}, {"no_editor": True}),
-        ("import_audio", {"file_path": "/tmp/x.wav"}, {"no_editor": True}),
+        ("import_audio", {"file_path": SAMPLE_WAV}, {"no_editor": True}),
         ("add_marker", {"position_seconds": 1}, {"no_editor": True}),
         # the Ardour 8 dead end
         ("insert_midi_notes", {"track_id": "Chords", "notes": [{"pitch": 60, "start_beat": 0, "length_beats": 1}]}, {"ardour": "8"}),

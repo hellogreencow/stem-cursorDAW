@@ -189,7 +189,13 @@ function Beats:to_ticks() return self.ticks end
 
 local tpos = {} ; tpos.__index = tpos
 function tpos:samples() return self.s end
-local function mktpos(s) return setmetatable({s=s},tpos) end
+-- timepos_t:beats() is bound in both (luabindings.cc:698 in 8.12, :737 in
+-- 9.8). A position made from samples converts at the mock's constant tempo.
+function tpos:beats()
+  if self.ticks then return mkbeats_ticks(self.ticks) end
+  return mkbeats_ticks(math.floor(self.s * BPM * 1920 / (60.0 * SR) + 0.5))
+end
+local function mktpos(s, ticks) return setmetatable({s=s, ticks=ticks},tpos) end
 local tcnt = {} ; tcnt.__index = tcnt
 function tcnt:samples() return self.s end
 -- domain: 0 = AudioTime, 1 = BeatTime (the values real 8.12 / 9.8 report for
@@ -319,12 +325,22 @@ local function mkmodel()
 end
 
 -- ---------- regions / playlist ----------
-local function mkregion(len_samples)
+-- pos_ticks / start_ticks: where the region sits on the timeline and how far
+-- into its source it starts (Region::position / Region::start, both bound,
+-- luabindings.cc:1627-1628 in 8.12, :1671-1672 in 9.8). The model's note
+-- times are SOURCE-relative, as in real Ardour: a note at source tick t plays
+-- at timeline tick pos_ticks - start_ticks + t. Measured live on 8.12: a
+-- hand-drawn region at b492 played Stem's "beat 0" note 0.26 beats late.
+local function ticks_to_samples(t) return math.floor(t * 60.0 * SR / (BPM * 1920) + 0.5) end
+local function mkregion(len_samples, pos_ticks, start_ticks)
   local r
   local mdl = mkmodel()
   r = {
     name=function() return "Stem Region" end,
-    position=function() return mktpos(0) end,
+    position=function() return mktpos(ticks_to_samples(r._pos), r._pos) end,
+    start=function() return mktpos(ticks_to_samples(r._start), r._start) end,
+    _pos = pos_ticks or 0,
+    _start = start_ticks or 0,
     -- MIDI regions keep their length in BEAT time. Measured in real Ardour
     -- 8.12 and 9.8: length():str() is "b<ticks>@b0" and set_length() with an
     -- AUDIO-time count is accepted without error and changes nothing. Only a
@@ -366,10 +382,21 @@ end
 -- AutomationControl::set_value: no history. RT_QUEUE models check_rt: the
 -- value lands on the next dispatch tick.
 PENDING_CONTROLS = {}
+-- AUTOMATION: AutomationControl::writable() is false while the control's
+-- automation state is Play (automation_control.cc:88 in 9.8), and set_value
+-- then returns without doing anything and without an error (:127). In Touch
+-- and Latch, playback overrides the value whenever the control is not being
+-- touched (AutomationList::automation_playback, automation_list.h:91).
+local AUTO = { Off=0, Write=1, Touch=2, Play=4, Latch=8 }
 local function mkcontrol(label, initial)
-  local c = { _v = initial }
+  local c = { _v = initial, _auto = AUTO.Off }
   c.get_value = function() return c._v end
+  c.automation_state = function() return c._auto end
   c.set_value = function(self, v, gcd)
+     if c._auto == AUTO.Play then
+       rec(label .. " set IGNORED (automation Play)")
+       return
+     end
      rec(label .. " set")
      if RT_QUEUE then PENDING_CONTROLS[#PENDING_CONTROLS+1] = { c = c, v = v }
      else c._v = v end
@@ -562,7 +589,16 @@ Editor = {
      rec("mouse_add_new_marker")
      add_location_mark(pos:samples())
   end,
-  do_import=function(self,...) rec("do_import") ROUTES[#ROUTES+1]=mkroute("imported.wav","audio") end,
+  -- Measured live (8.12 and 9.8): a missing file raises nothing from Lua and
+  -- creates no track (Ardour reports it in its own GUI log).
+  do_import=function(self, files, ...)
+      rec("do_import")
+      local path = files and files._items and files._items[1]
+      local f = path and io.open(path, "rb")
+      if not f then rec("do_import: no such file") return end
+      f:close()
+      ROUTES[#ROUTES+1]=mkroute("imported.wav","audio")
+  end,
 }
 Editor.add_location_mark = Editor.mouse_add_new_marker
 if NO_EDITOR then Editor = nil end
@@ -589,6 +625,7 @@ ARDOUR = {
   TrackMode={ Normal=0 },
   TransportRequestSource={ TRS_UI=0 },
   LocateTransportDisposition={ MustRoll=0, MustStop=1 },
+  AutoState=AUTO,
   LocationFlags={ IsMark=1 },
   SrcQuality={SrcBest=0}, MidiTrackNameSource={SMFFileAndTrackName=0},
   MidiTempoMapDisposition={SMFTempoIgnore=0},
@@ -642,7 +679,7 @@ end
 Evoral = { EventType={MIDI_EVENT=1} }
 PBD = { GroupControlDisposition={NoGroup=0} }
 Editing = { ImportDistinctFiles=0, ImportAsTrack=1 }
-C = { StringVector=function() return { push_back=function() end } end }
+C = { StringVector=function() local v = { _items = {} } v.push_back=function(self, x) v._items[#v._items+1] = x end return v end }
 
 -- ======================================================================
 -- USER edits: what a person does in Ardour's GUI, done the GUI's way
@@ -656,7 +693,8 @@ function USER.draw_region(a)
   local r = find(a.track)
   hist_begin("create region", "ARDOUR_BEGIN:")
   r._pl.to_stateful().clear_changes()
-  r._pl:add_region(mkregion(a.samples or 480000))
+  r._pl:add_region(mkregion(a.samples or 480000, beats_ticks(a.position_beats or 0),
+                            beats_ticks(a.start_beats or 0)))
   hist_add(stateful_diff(r._pl))
   hist_commit(nil, "ARDOUR_COMMIT")
 end
@@ -666,7 +704,9 @@ function USER.add_note(a)
   local region = r._pl.regions[1]
   local m = region._model
   local cmd = m:new_note_diff_command("add note")
-  cmd:add(mknote(a.channel or 0, mkbeats_ticks(beats_ticks(a.start_beat)),
+  -- the pencil clicks at a TIMELINE beat; the model stores source time
+  local src = beats_ticks(a.start_beat) - (region._pos - region._start)
+  cmd:add(mknote(a.channel or 0, mkbeats_ticks(src),
                  mkbeats_ticks(beats_ticks(a.length_beats or 1)), a.pitch, a.velocity or 100))
   local save = DIFF_APPLY_FAILS
   DIFF_APPLY_FAILS = false
@@ -676,9 +716,11 @@ end
 -- delete a note (by pitch/start)
 function USER.delete_note(a)
   local r = find(a.track)
-  local m = r._pl.regions[1]._model
+  local region = r._pl.regions[1]
+  local m = region._model
+  local src = beats_ticks(a.start_beat) - (region._pos - region._start)
   for _, n in ipairs(m.notes) do
-    if n:note() == a.pitch and n:time():to_ticks() == beats_ticks(a.start_beat) then
+    if n:note() == a.pitch and n:time():to_ticks() == src then
       local cmd = m:new_note_diff_command("delete note")
       cmd:remove(n)
       local save = DIFF_APPLY_FAILS
@@ -692,6 +734,8 @@ function USER.delete_note(a)
 end
 function USER.add_marker(a) add_location_mark(a.samples) end
 function USER.set_gain(a) find(a.track)._gain._v = a.value end
+-- the automation-mode button on the fader: "Off" (Manual), "Play", ...
+function USER.set_gain_automation(a) find(a.track)._gain._auto = AUTO[a.state] end
 function USER.set_mute(a) find(a.track)._mute._v = a.value end
 function USER.set_tempo(a) BPM = a.bpm end   -- tempo dialog without undo, as the snippet does
 function USER.resize_region(a)
@@ -750,7 +794,7 @@ function mock_state_json()
         if a.start ~= b.start then return a.start < b.start end
         if a.pitch ~= b.pitch then return a.pitch < b.pitch end
         return a.velocity < b.velocity end)
-      regions[#regions+1] = { length = g._len, notes = notes }
+      regions[#regions+1] = { length = g._len, notes = notes, pos = g._pos, start = g._start }
     end
     local inst = r:the_instrument()
     routes[#routes+1] = { name = r:name(), gain = r._gain._v, mute = r._mute._v,
