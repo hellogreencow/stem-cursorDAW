@@ -168,6 +168,64 @@ Each step ran through the tool registry (`ArdourBridge`, real mailbox). Every re
 5. The `undo` tool's check could not see region changes: an audio move undo said `restored: false` while
    Ardour had restored it. The undo scope now includes the tracks whose regions the action changed.
 
+## Automation curves, live (2026-10-04, second session)
+
+`write_automation` / `get_automation` were run through the tool registry (verification on) against
+Debian's 8.12 and 9.8, rebuilt the same way as above. Results were the same in both unless noted.
+
+**What the Lua API gave, measured before writing the handler:**
+- `route:gain_control():alist()` and `route:pan_azimuth_control():alist()` are live, with `size`, `events`,
+  `add`, `clear_list`, `get_state` and `memento_command`. `route:pannable()`, `route:panner()`,
+  `get_user_string` and `ARDOUR.value_as_string` are not bound, so pan direction is taken from Ardour's
+  source (the panners print `L<100*(1-v)> R<100*v>`: azimuth 0 = hard left), not from a reading.
+- The lists keep **audio time**. A point added at `timepos_t.from_ticks(16 beats)` reads back as
+  `a2257920000` = 384000 samples at 120 BPM.
+- `ControlList:clear(start, end)` is not a plain erase. On a 0 s / 8 s / 10 s list, `clear(1, 9 s)` left
+  3 points: guard points at the range ends, and the 8 s point moved to 9 s. A point added in the middle of
+  existing points also brings guard points with it (a user's one point became three). So the bridge never
+  calls `clear(range)` and never adds into the middle. It computes the lane it wants and rebuilds it:
+  `clear_list`, then `add` each point in time order. That adds exactly the points asked for.
+- Gain lanes interpolate Exponential (`interpolation() == 4`), pan Linear (1). Halfway through a
+  -90 dB -> 0 dB fade the fader sits at coefficient 0.159, which is the fader's own taper.
+
+**Runs (scripts in the task's live/ dir, `scen_auto*.py`):**
+- **Fade in over 4 bars** (`gain`, beat 0 at -90, beat 16 at 0): lane `0=0; 384000=1`, mode Play.
+  `verified`: `gain automation 3 -> 3 points` (two old points in range replaced, one after it kept).
+  After a locate to beat 8, the fader read 0.1587, the curve's value there.
+- **set_track_gain while the lane plays** is refused, and the message now points at `write_automation`.
+- **A dip at beats 8-10 to -6 dB** (`clear` = range): 5 points, `0.501187` at 192000 and 240000.
+  Undo: back to the 3 points, `restored: true`.
+- **Hats pan sweep -1 -> +1 over 16 beats**: lane `0=0; 384000=1`, mode Manual -> Play.
+- **The user drew on the lane, then Stem undo**: refused, `the lane has been edited since Stem wrote it`,
+  and the user's points stayed.
+- **Remove the curve** (no points, `clear` = all): lane empty, mode back to Manual, `set_track_gain`
+  works again. Undoing the removal brought back the points and Play.
+- **Ardour's own Ctrl-Z** (`Editor:undo(1)`) right after a Stem write restored the lane, because the
+  write is one MementoCommand on Ardour's history. Stem's undo then refused rather than act twice, and
+  `Editor:redo(1)` put Stem's curve back.
+- **At 90 BPM**, a fade at beats 16-32 landed at 512000 and 1024000 samples: points go through the tempo
+  map, not a fixed BPM.
+- **A whole loop flow on 9.8**: create a track, a 4-bar progression, duplicate it x3 to 16 bars, fade in
+  over 4 bars, drop the part out for bar 9. Every step verified.
+- `collected_undo_commands()` was false at the end of every run.
+
+**What the live run caught:**
+1. **The undo tool hid the reason for a refusal.** It said "unknown action_id, or nothing left". It now
+   passes on the bridge's words.
+2. **A refused undo jammed every later undo.** The bridge drops the refused entry from its journal, but
+   ArdourBridge kept the id on top. Every later undo then named an id the bridge no longer had, and was
+   refused. ArdourBridge now drops the id too, and the next undo reaches the action below it.
+3. **Regions were one beat longer than the music.** New regions were sized to the notes' end plus one beat.
+   A 4-bar progression made a 17-beat region, and duplicating it x3 put the copies on beats 17, 34 and 51,
+   so "loop this to 16 bars" drifted off the grid. Sizes now round up to the next bar line. Live on 9.8:
+   a 16-beat region, copies on 16, 32 and 48, and a note at 64.5 grew the last copy to beat 68.
+4. **Ardour 8.12 and 9.8 differ on tempo changes.** Set the tempo to 90 after a pan point at 192000
+   samples (beat 8 at 120). On **8.12** the point moved to 256000 and stayed on beat 8. On **9.8** it
+   stayed at 192000, which is beat 6 at the new tempo. So on 9.x, a curve written before a tempo change
+   keeps its time in seconds and slides off the bars. Not fixed: set the tempo first, or rewrite the curve.
+   On 8.12 a Stem undo after the tempo change refuses, because the lane no longer holds the samples Stem
+   wrote.
+
 ## Limits
 
 - Debian's builds, not the ardour.org binaries.
@@ -175,7 +233,10 @@ Each step ran through the tool registry (`ArdourBridge`, real mailbox). Every re
 - The engine dialog was clicked through with xdotool. On 8.12 the one empty MIDI region was drawn with the
   mouse, because 8.12 cannot create one from Lua.
 - The other "user edits" were made through Ardour's Lua API as real reversible commands, not with the GUI.
+- Automation was checked as lane contents and fader values, not by ear. Pan direction comes from Ardour's
+  source, because no binding reads the panner's L/R position.
 - **Not tested:**
+  - automation on audio tracks, buses, or a mono-output track with no panner
   - tempo maps with more than one tempo
   - the fork-only helpers
   - fix_silent_instruments

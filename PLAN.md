@@ -148,3 +148,7 @@ Phase 0/1 build lives in this repo (~/Desktop/stem), agent-first as planned:
 - ✅ (2026-10-04) Arrangement: `list_regions`, `move_region`, `duplicate_region`;
   note tools work across multi-region tracks; verified live on Ardour 8.12 and 9.8
   (LIVE_ARDOUR.md)
+- ✅ (2026-10-04) Automation curves: `write_automation` / `get_automation` for
+  volume and pan, placed by beat, one undo each. Stem-made MIDI regions are
+  sized to whole bars, so loops copy onto the bar grid. Verified live on 8.12
+  and 9.8 (LIVE_ARDOUR.md)

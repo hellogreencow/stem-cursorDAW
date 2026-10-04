@@ -70,7 +70,8 @@ def get_automation(args, ctx):
     "and last beat, and the lane is set to Play so it is heard. One undo "
     "restores the lane exactly. While the fader lane plays, set_track_gain is "
     "refused; change the curve here instead, or remove it (no points, "
-    "clear='all').",
+    "clear='all'). Set the tempo before writing curves: on Ardour 9 a later "
+    "tempo change leaves them where they were in seconds.",
     WriteAutomation, mutates=True)
 def write_automation(args, ctx):
     points = [{"beat": p.beat, "value": p.value} for p in args.points]
