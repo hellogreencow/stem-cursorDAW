@@ -16,6 +16,11 @@ class MidiNote:
     length_beats: float
     velocity: int = 100
     channel: int = 0
+    # Set only when a region stacked above cuts the note short in playback
+    # (Ardour sends the note-off where an opaque region above it starts).
+    # length_beats stays the stored length, so writing the note back as read
+    # leaves it unchanged.
+    audible_length_beats: Optional[float] = None
 
 
 @dataclass
@@ -107,7 +112,18 @@ class Bridge(ABC):
     def get_session_overview(self) -> SessionOverview: ...
 
     @abstractmethod
-    def get_midi_notes(self, track_id: str) -> list: ...
+    def get_midi_notes(self, track_id: str) -> list:
+        """The notes the track PLAYS, session-absolute. Where regions are
+        stacked, a note under an opaque region on a higher layer, or in a
+        muted region, is silent in Ardour and is not returned (see
+        get_hidden_midi_notes)."""
+
+    def get_hidden_midi_notes(self, track_id: str) -> list:
+        """Notes that sit in a region but do not play: buried under an opaque
+        region on a higher layer, or in a muted region. Each is a dict with
+        the MidiNote fields plus ``hidden_by`` (why) and ``region_beat``.
+        Bridges with no layering (the in-memory mock) have none."""
+        return []
 
     # ---- write (all return action_id) ----
     @abstractmethod

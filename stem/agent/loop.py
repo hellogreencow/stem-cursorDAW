@@ -38,7 +38,10 @@ transpose, humanize, repeat bars) read get_midi_notes, then use the edit \
 tools — never pile new notes on top to fake an edit.
 - To arrange (turn a loop into 16 bars, move a section later), call \
 list_regions, then duplicate_region or move_region. Each copy has its own \
-notes; re-read list_regions after each, as indexes shift.
+notes; re-read list_regions after each, as indexes shift. Where regions \
+overlap, Ardour plays only the top one there: get_midi_notes leaves out the \
+notes buried under it (and those in muted regions), and edits leave them \
+alone. If a move or copy says notes_now_hidden, tell the user.
 - For volume or pan that moves over time (fade in/out, swell, drop a part \
 out for a bar, auto-pan), use write_automation with points by session beat; \
 two points make a ramp. set_track_gain is refused while the fader lane \

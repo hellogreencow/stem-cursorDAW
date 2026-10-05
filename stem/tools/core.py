@@ -55,13 +55,46 @@ class TrackRef(BaseModel):
     track_id: str = Field(description="Track id from get_session_overview")
 
 
-@registry.register("get_midi_notes",
-                   "Read all MIDI notes on a track.", TrackRef)
+class NotesQuery(BaseModel):
+    track_id: str = Field(description="Track id from get_session_overview")
+    include_hidden: bool = Field(
+        default=False,
+        description="Also list notes that are in a region but do not play "
+                    "(buried under a region on a higher layer, or in a muted "
+                    "region), with why")
+
+
+def _note_out(n):
+    out = {"pitch": n.pitch, "start_beat": n.start_beat,
+           "length_beats": n.length_beats, "velocity": n.velocity}
+    if getattr(n, "audible_length_beats", None) is not None:
+        out["audible_length_beats"] = n.audible_length_beats
+    return out
+
+
+@registry.register(
+    "get_midi_notes",
+    "Read the MIDI notes a track plays. Where regions are stacked, Ardour "
+    "plays the top one: notes buried under it (or in a muted region) are "
+    "silent and left out; 'hidden' counts them, include_hidden lists them. "
+    "audible_length_beats: a region above cuts this note short.",
+    NotesQuery)
 def get_midi_notes(args, ctx):
     notes = ctx.bridge.get_midi_notes(args.track_id)
-    return {"notes": [{"pitch": n.pitch, "start_beat": n.start_beat,
-                       "length_beats": n.length_beats, "velocity": n.velocity}
-                      for n in notes]}
+    out = {"notes": [_note_out(n) for n in notes]}
+    hidden = ctx.bridge.get_hidden_midi_notes(args.track_id)
+    if hidden:
+        out["hidden"] = len(hidden)
+        if args.include_hidden:
+            out["hidden_notes"] = [
+                {k: h.get(k) for k in ("pitch", "start_beat", "length_beats",
+                                       "velocity", "hidden_by", "region_beat")}
+                for h in hidden]
+        else:
+            out["hidden_note"] = (f"{len(hidden)} note(s) on this track are in a region "
+                                  "but do not play (buried under a region on a higher "
+                                  "layer, or muted); edits leave them alone")
+    return out
 
 
 class MixerQuery(BaseModel):

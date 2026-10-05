@@ -1353,12 +1353,6 @@ end
 
 local ONE_TICK = 1   -- position read-back tolerance, ticks
 
-function handlers.get_regions (args)
-    local track = track_or_fail (args.track_id)
-    local out = {}
-    for i, e in ipairs (track_regions (track)) do out[#out + 1] = region_info (e.region, i - 1) end
-    return { track_id = args.track_id, regions = out }
-end
 
 -- move_region(track_id, region_index, to_beat): one reversible command
 -- (playlist-level region change, StatefulDiffCommand on the region), one
@@ -1670,19 +1664,29 @@ end
 
 local function midi_regions (mt)
     local out = {}
+    local order = 0
     for r in mt:playlist ():region_list ():iter () do
         local mr = r:to_midiregion ()
+        order = order + 1
         if not mr:isnil () then
             local okl, layer = pcall (function () return r:layer () end)
+            -- Region::muted / Region::opaque are bound in both (luabindings.cc
+            -- :1637-1638 in 8.12, :1681-1682 in 9.8). A region is opaque unless
+            -- the user made it transparent (Region::_opaque defaults to true).
+            local okm, muted = pcall (function () return r:muted () end)
+            local oko, opaque = pcall (function () return r:opaque () end)
             out[#out + 1] = { region = r, mr = mr, frame = region_frame (r),
-                              layer = (okl and type (layer) == "number") and layer or 0 }
+                              layer = (okl and type (layer) == "number") and layer or 0,
+                              muted = okm and muted == true,
+                              opaque = not (oko and opaque == false),
+                              order = order }
         end
     end
-    -- by position; regions stacked on the same spot: the top layer last, so
-    -- it is the one that receives notes (it is the one Ardour plays)
+    -- by position; regions stacked on the same spot: the top layer last
     table.sort (out, function (a, b)
         if a.frame.pos ~= b.frame.pos then return a.frame.pos < b.frame.pos end
-        return a.layer < b.layer
+        if a.layer ~= b.layer then return a.layer < b.layer end
+        return a.order < b.order
     end)
     return out
 end
@@ -1693,20 +1697,111 @@ local function frame_len_ticks (g)
     return math.floor (samples * tempo_bpm () * TPB / (60.0 * sample_rate ()) + 0.5)
 end
 
+-- ----------------------------------------------------------------------
+-- Which notes Ardour actually plays where MIDI regions overlap
+-- ----------------------------------------------------------------------
+-- MidiPlaylist::render (midi_playlist.cc:273 in 8.12, the same logic in 9.8)
+-- with Playlist::region_is_audible_at (playlist.cc:1913 / :1931):
+--   * muted regions are skipped: they play nothing and hide nothing;
+--   * with one region left, or every region above the bottom one
+--     transparent, or all of them on one layer, everything plays (MIDI adds);
+--   * otherwise the top region (highest layer) plays as-is, and a note of a
+--     lower region plays only if, at its note-on, no opaque unmuted region
+--     above it covers that point. A note-on under an opaque region is
+--     dropped, and so is its note-off: the whole note is silent, even the
+--     part that sticks out past the region above;
+--   * a lower note that is already sounding is cut (note-off) where an
+--     opaque region above it STARTS.
+-- Regions are opaque by default, so on a stock session a region stacked on
+-- top hides what is under it.
+local function region_covers (g, t)
+    return g.frame.pos <= t and t < g.frame.pos + frame_len_ticks (g)
+end
+
+local function audibility (regs)
+    local U = {}
+    for _, g in ipairs (regs) do
+        if not g.muted and g.frame.ok then U[#U + 1] = g end
+    end
+    -- RegionSortByLayer on a list (a stable sort), the playlist order breaking ties
+    table.sort (U, function (a, b)
+        if a.layer ~= b.layer then return a.layer < b.layer end
+        return a.order < b.order
+    end)
+    local rank = {}
+    for i, g in ipairs (U) do rank[g] = i end
+    local flat = #U <= 1
+    if not flat then
+        local all_transparent, no_layers = true, true
+        for i = 2, #U do
+            if U[i].opaque then all_transparent = false end
+            if U[i].layer ~= U[1].layer then no_layers = false end
+        end
+        flat = all_transparent or no_layers
+    end
+    return { U = U, rank = rank, flat = flat }
+end
+
+-- Is a note of region g, sounding over absolute ticks [t, e), heard?
+-- Returns heard, cut (the absolute tick an opaque region above cuts it off,
+-- or nil), and when not heard the region that hides it (or "muted").
+local function note_heard (A, g, t, e)
+    if g.muted then return false, nil, "muted" end
+    if not g.frame.ok or A.flat then return true end
+    local r = A.rank[g]
+    if not r then return true end
+    if r < #A.U then
+        for i = #A.U, r + 1, -1 do
+            local h = A.U[i]
+            if h.opaque and region_covers (h, t) then return false, nil, h end
+        end
+    end
+    local cut = nil
+    local g_end = g.frame.pos + frame_len_ticks (g)
+    for i = r + 1, #A.U do
+        local h = A.U[i]
+        local p = h.frame.pos
+        if h.opaque and p > t and p < e and p < g_end and (cut == nil or p < cut) then cut = p end
+    end
+    return true, cut
+end
+
+local function hidden_reason (by)
+    if by == "muted" then return "its region is muted" end
+    return string.format ("under the region at beat %s (layer %d)", tostring (by.frame.pos / TPB), by.layer)
+end
+
 local function ticks_to_samples (t)
     return math.ceil (t / TPB * (60.0 / tempo_bpm ()) * sample_rate ())
 end
 
--- index into regs for a note starting at absolute tick t (nil: before all)
+-- index into regs for a note starting at absolute tick t.
+-- Returns idx, or nil and why: "before" (it starts before every region) or
+-- "muted" (only muted regions cover it, or the region before it is muted).
+-- Among the regions that contain t, the note goes into the one Ardour plays
+-- there: the top unmuted one (highest layer). Before this, it went into the
+-- region that STARTED last, which can sit under an opaque region and then
+-- the note is silent (MidiPlaylist::render; see audibility above).
 local function region_index_for (regs, t)
-    local containing, before = nil, nil
+    local best, muted_cover, before, before_muted = nil, false, nil, false
     for i, g in ipairs (regs) do
         if g.frame.pos <= t then
-            before = i
-            if t < g.frame.pos + frame_len_ticks (g) then containing = i end
+            if region_covers (g, t) then
+                if g.muted then
+                    muted_cover = true
+                elseif best == nil or g.layer > regs[best].layer
+                       or (g.layer == regs[best].layer and g.order > regs[best].order) then
+                    best = i
+                end
+            end
+            if g.muted then before_muted = true else before, before_muted = i, false end
         end
     end
-    return containing or before
+    if best then return best end
+    if muted_cover then return nil, "muted" end
+    if before_muted then return nil, "muted" end
+    if before then return before end
+    return nil, "before"
 end
 
 local function fmt_beat (t) return tostring (t / TPB) end
@@ -1716,7 +1811,12 @@ local function fmt_beat (t) return tostring (t / TPB) end
 local function plan_groups (regs, values, track_id, what)
     local groups, order = {}, {}
     for i, v in ipairs (values) do
-        local idx = region_index_for (regs, v.start)
+        local idx, why = region_index_for (regs, v.start)
+        if not idx and why == "muted" then
+            fail (string.format ("%s: note %d at beat %s would land in a muted region on %s, "
+                .. "where Ardour plays nothing; unmute that region in Ardour first, or place "
+                .. "the note somewhere else", what, i, fmt_beat (v.start), tostring (track_id)))
+        end
         if not idx then
             fail (string.format ("%s: note %d starts at beat %s, before the MIDI region on %s "
                 .. "begins (beat %s); move or extend that region to the left in Ardour first",
@@ -1893,6 +1993,43 @@ local function summary (groups)
     return starts, verified
 end
 
+function handlers.get_regions (args)
+    local track = track_or_fail (args.track_id)
+    local out = {}
+    for i, e in ipairs (track_regions (track)) do out[#out + 1] = region_info (e.region, i - 1) end
+    -- layering, for MIDI: which region is on top, and how many of each
+    -- region's notes Ardour actually plays (see audibility)
+    local mt = track:to_midi_track ()
+    if not mt:isnil () then
+        local regs = midi_regions (mt)
+        local A = audibility (regs)
+        local by_key = {}
+        for _, g in ipairs (regs) do by_key[region_key (g.region)] = g end
+        for i, e in ipairs (track_regions (track)) do
+            local g = by_key[e.key]
+            if g then
+                local info = out[i]
+                info.layer, info.muted, info.opaque = g.layer, g.muted, g.opaque
+                local hidden = 0
+                local mm = region_model (g.mr)
+                if mm then
+                    for n in ARDOUR.LuaAPI.note_list (mm):iter () do
+                        local src = n:time ():to_ticks ()
+                        if in_frame (g.frame, src) then
+                            local abs = src + g.frame.offset
+                            if not note_heard (A, g, abs, abs + n:length ():to_ticks ()) then
+                                hidden = hidden + 1
+                            end
+                        end
+                    end
+                end
+                info.hidden_notes = hidden
+            end
+        end
+    end
+    return { track_id = args.track_id, regions = out }
+end
+
 function handlers.insert_midi_notes (args)
     -- validate everything first: nothing may change before the last check
     local mt     = midi_track_or_fail (args.track_id)
@@ -1978,7 +2115,14 @@ function handlers.replace_midi_notes (args)
     end
 
     -- what each region loses: its visible notes whose session start is in [lo, hi)
+    -- Only notes Ardour plays are removed: a note buried under an opaque
+    -- region (or in a muted one) is not in what get_midi_notes reports, so
+    -- the edit tools' keep-list never carries it; removing it here would
+    -- delete music the user cannot hear but gets back when they move or
+    -- remove the region on top.
     local removals, by_region = {}, {}
+    local A = audibility (regs)
+    local kept_hidden = 0
     for _, grp in ipairs (groups) do by_region[grp.g.region] = grp end
     for _, g in ipairs (regs) do
         local mm = region_model (g.mr)
@@ -1988,7 +2132,11 @@ function handlers.replace_midi_notes (args)
                 local t = note:time ():to_ticks ()
                 local abs = t + g.frame.offset
                 if abs >= lo and (hi == nil or abs < hi) and in_frame (g.frame, t) then
-                    list[#list + 1] = note
+                    if note_heard (A, g, abs, abs + note:length ():to_ticks ()) then
+                        list[#list + 1] = note
+                    else
+                        kept_hidden = kept_hidden + 1
+                    end
                 end
             end
         end
@@ -2060,45 +2208,72 @@ function handlers.replace_midi_notes (args)
     local action_id = journal_push ("replace notes", entry)
     local starts, verified = summary (groups)
     return { ok = true, removed = removed, added = #values - kept, unchanged = kept,
+             hidden_left = kept_hidden,
              action_id = action_id, undoable = true,
              region_start_beat = starts[1], regions_written = #groups,
              region_start_beats = starts, positions_verified = verified }
 end
 
+-- get_midi_notes(track_id, include_hidden = false)
+-- notes: what Ardour plays, session-absolute (see region_frame). A note that
+-- a region above cuts short carries audible_length_beats (its stored length
+-- is kept in length_beats, so a read-modify-write leaves it as it is).
+-- hidden: how many notes are in a region but not played, because an opaque
+-- region on a higher layer covers their start or their region is muted
+-- (see audibility). include_hidden lists them in hidden_notes, with why.
+-- Notes outside a trimmed region's window are neither: they are not in the
+-- region at all (in_frame).
 function handlers.get_midi_notes (args)
     local track = find_track (args.track_id)
     if not track or track:isnil () then return { error = "no such track" } end
     local mt = track:to_midi_track ()
     if mt:isnil () then return { error = "not a midi track" } end
-    local out = {}
+    local out, hidden_notes = {}, {}
+    local hidden = 0
     local verified = true
-    for r in mt:playlist ():region_list ():iter () do
-        local mr = r:to_midiregion ()
-        if not mr:isnil () then
-            local mm = region_model (mr)
-            if mm then
-                -- note:time() is SOURCE-relative (verified live on 8.12, see
-                -- region_frame); report session-absolute beats.
-                local frame = region_frame (r)
-                if not frame.ok then verified = false end
-                for note in ARDOUR.LuaAPI.note_list (mm):iter () do
-                  if in_frame (frame, note:time ():to_ticks ()) then
-                    out[#out+1] = {
-                        pitch        = note:note (),
-                        start_beat   = (note:time ():to_ticks () + frame.offset) / TPB,
-                        length_beats = note:length ():to_ticks () / TPB,
-                        velocity     = note:velocity (),
-                        -- was missing: a read-modify-write through
-                        -- replace_midi_notes reset every note to channel 0.
-                        -- Evoral::Note::channel is bound (luabindings.cc:1015 in 9.8).
-                        channel      = note:channel (),
-                    }
-                  end
+    local regs = midi_regions (mt)
+    local A = audibility (regs)
+    for _, g in ipairs (regs) do
+        local mm = region_model (g.mr)
+        if mm then
+            -- note:time() is SOURCE-relative (verified live on 8.12, see
+            -- region_frame); report session-absolute beats.
+            local frame = g.frame
+            if not frame.ok then verified = false end
+            for note in ARDOUR.LuaAPI.note_list (mm):iter () do
+              local src = note:time ():to_ticks ()
+              if in_frame (frame, src) then
+                local abs = src + frame.offset
+                local len = note:length ():to_ticks ()
+                local heard, cut, by = note_heard (A, g, abs, abs + len)
+                local n = {
+                    pitch        = note:note (),
+                    start_beat   = abs / TPB,
+                    length_beats = len / TPB,
+                    velocity     = note:velocity (),
+                    -- was missing: a read-modify-write through
+                    -- replace_midi_notes reset every note to channel 0.
+                    -- Evoral::Note::channel is bound (luabindings.cc:1015 in 9.8).
+                    channel      = note:channel (),
+                }
+                if heard then
+                    if cut then n.audible_length_beats = (cut - abs) / TPB end
+                    out[#out + 1] = n
+                else
+                    hidden = hidden + 1
+                    if args.include_hidden then
+                        n.hidden_by = hidden_reason (by)
+                        n.region_beat = frame.pos / TPB
+                        hidden_notes[#hidden_notes + 1] = n
+                    end
                 end
+              end
             end
         end
     end
-    return { notes = out, positions_verified = verified }
+    local res = { notes = out, hidden = hidden, positions_verified = verified }
+    if args.include_hidden then res.hidden_notes = hidden_notes end
+    return res
 end
 
 function handlers.import_audio (args)

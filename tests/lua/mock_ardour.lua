@@ -379,7 +379,24 @@ local function mkregion(len_samples, pos_ticks, start_ticks)
     rec("region:set_position")
     r._pos = tp.ticks or math.floor(tp.s * BPM * 1920 / (60.0 * SR) + 0.5)
   end
-  r.layer = function() return r._layer or 0 end
+  -- Layering, as Playlist::relayer does it (playlist.cc, the same in 8.12
+  -- and 9.8): regions are taken in layering-index order (the order they were
+  -- added; Lower to Bottom / Raise to Top move a region to either end) and
+  -- each goes on the layer just above the highest layer that already holds
+  -- a region it overlaps. A region is opaque unless made transparent
+  -- (Region::_opaque defaults to true) and unmuted unless muted.
+  r.layer = function()
+    if r._in_pl then r._in_pl._relayer() end
+    return r._layer or 0
+  end
+  r._opaque = true
+  r._muted = false
+  r.opaque = function() return r._opaque end
+  r.muted = function() return r._muted end
+  r.set_opaque = function(self, yn) r._opaque = yn and true or false end
+  r.set_muted = function(self, yn) r._muted = yn and true or false end
+  r.lower_to_bottom = function() if r._in_pl then r._in_pl._to_end(r, -1) end end
+  r.raise_to_top = function() if r._in_pl then r._in_pl._to_end(r, 1) end end
   r._clone = function(fork)
     local c = mkregion(r._len, r._pos, r._start)
     c._cloned = true
@@ -405,6 +422,7 @@ local function mkplaylist()
   -- Measured live (8.12 and 9.8): for a MIDI clone, the region that lands on
   -- the playlist is NOT the object passed in. The passed object keeps its old
   -- position and its id matches nothing on the playlist.
+  pl._li = 0
   pl.add_region = function(self, r, pos, times, auto_partition)
     if r._cloned then
       local placed = r._clone(true)
@@ -412,14 +430,48 @@ local function mkplaylist()
       r = placed
     end
     if pos ~= nil then r:set_position(pos) end
+    pl._li = pl._li + 1
+    r._li = pl._li
+    r._in_pl = pl
     pl.regions[#pl.regions+1] = r
+  end
+  local function len_ticks(r) return math.floor(r._len * BPM * 1920 / (60.0 * SR) + 0.5) end
+  pl._relayer = function()
+    local order = {}
+    for _, r in ipairs(pl.regions) do order[#order+1] = r end
+    table.sort(order, function(a, b) return (a._li or 0) < (b._li or 0) end)
+    local layers = {}
+    for _, r in ipairs(order) do
+      local a0, a1 = r._pos, r._pos + len_ticks(r)
+      local j = #layers
+      while j > 0 do
+        local overlap = false
+        for _, o in ipairs(layers[j]) do
+          if a0 < o._pos + len_ticks(o) and o._pos < a1 then overlap = true break end
+        end
+        if overlap then break end
+        j = j - 1
+      end
+      -- j = the highest layer (1-based) holding an overlapping region; go above it
+      local k = j + 1
+      layers[k] = layers[k] or {}
+      table.insert(layers[k], r)
+      r._layer = k - 1
+    end
+  end
+  pl._to_end = function(r, dir)
+    local lo, hi = 0, 0
+    for _, o in ipairs(pl.regions) do
+      lo = math.min(lo, o._li or 0); hi = math.max(hi, o._li or 0)
+    end
+    r._li = (dir < 0) and (lo - 1) or (hi + 1)
   end
   pl.remove_region = function(self, r)
      rec("playlist:remove_region")
-     for i, x in ipairs(pl.regions) do if x == r then table.remove(pl.regions, i) return end end
+     for i, x in ipairs(pl.regions) do if x == r then table.remove(pl.regions, i) r._in_pl = nil return end end
   end
   pl._get_state = function() local c = {} for i,v in ipairs(pl.regions) do c[i]=v end return c end
-  pl._set_state = function(s) local c = {} for i,v in ipairs(s) do c[i]=v end pl.regions = c end
+  pl._set_state = function(s) local c = {} for i,v in ipairs(s) do c[i]=v; v._in_pl = pl end pl.regions = c end
   return make_stateful(pl)
 end
 
@@ -876,6 +928,40 @@ function USER.resize_region(a)
   hist_commit(nil, "ARDOUR_COMMIT")
 end
 function USER.ctrl_z() editor_undo(1) end
+-- the user puts another region on the track (drawn, pasted or dragged in):
+-- it is added last, so Ardour layers it on top of anything it overlaps.
+-- notes = { {pitch, start_beat (session), length_beats}, ... }
+function USER.stack_region(a)
+  local r = find(a.track)
+  hist_begin("add region", "ARDOUR_BEGIN:")
+  r._pl.to_stateful().clear_changes()
+  local reg = mkregion(math.floor((a.length_beats or 4) * 60.0 * SR / BPM + 0.5), beats_ticks(a.position_beats or 0), 0)
+  for _, n in ipairs(a.notes or {}) do
+    reg._model.notes[#reg._model.notes+1] = mknote(0, mkbeats_ticks(beats_ticks(n[2]) - reg._pos),
+        mkbeats_ticks(beats_ticks(n[3] or 1)), n[1], 100)
+  end
+  r._pl:add_region(reg)
+  hist_add(stateful_diff(r._pl))
+  hist_commit(nil, "ARDOUR_COMMIT")
+end
+-- region context menu on the region starting at position_beats (the
+-- top-most one there when several do): Mute, Opaque, Lower to Bottom,
+-- Raise to Top
+local function region_at_beat(track, b)
+  local hit
+  for _, g in ipairs(find(track)._pl.regions) do
+    if g._pos == beats_ticks(b) and (hit == nil or g:layer() >= hit:layer()) then hit = g end
+  end
+  if not hit then error("no region starts at beat " .. tostring(b)) end
+  return hit
+end
+function USER.region_set(a)
+  local g = region_at_beat(a.track, a.position_beats)
+  if a.muted ~= nil then g:set_muted(a.muted) end
+  if a.opaque ~= nil then g:set_opaque(a.opaque) end
+  if a.lower_to_bottom then g:lower_to_bottom() end
+  if a.raise_to_top then g:raise_to_top() end
+end
 -- something else (a plugin GUI, another script) left a command open with
 -- work already in it
 function USER.open_dangling_command()
@@ -923,7 +1009,8 @@ function mock_state_json()
         if a.start ~= b.start then return a.start < b.start end
         if a.pitch ~= b.pitch then return a.pitch < b.pitch end
         return a.velocity < b.velocity end)
-      regions[#regions+1] = { length = g._len, notes = notes, pos = g._pos, start = g._start }
+      regions[#regions+1] = { length = g._len, notes = notes, pos = g._pos, start = g._start,
+                              layer = g:layer(), muted = g._muted, opaque = g._opaque }
     end
     local inst = r:the_instrument()
     local function lane(c) return { state = c._auto, points = c._al._points() } end

@@ -162,8 +162,18 @@ class ArdourBridge(Bridge):
         return [MidiNote(pitch=n["pitch"], start_beat=n["start_beat"],
                          length_beats=n["length_beats"],
                          velocity=n.get("velocity", 100),
-                         channel=n.get("channel", 0))
+                         channel=n.get("channel", 0),
+                         audible_length_beats=n.get("audible_length_beats"))
                 for n in r.get("notes", [])]
+
+    def get_hidden_midi_notes(self, track_id: str) -> list:
+        r = self._call("get_midi_notes", {"track_id": track_id,
+                                          "include_hidden": True})
+        if isinstance(r, dict) and r.get("error"):
+            raise RuntimeError(f"ardour bridge: {r['error']}")
+        hidden = r.get("hidden_notes") or []
+        # an empty Lua table encodes as {}: no hidden notes
+        return list(hidden) if isinstance(hidden, list) else []
 
     # ---- write ----
     def list_instruments(self) -> list:
