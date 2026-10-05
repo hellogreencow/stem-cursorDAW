@@ -117,6 +117,10 @@ and 9.x alike: fades, swells, drop-outs and auto-pan sweeps, placed by beat
 on Ardour's own fader and pan lanes. Set the tempo before you write curves:
 on 9.x a later tempo change leaves them where they were in seconds.
 
+Where MIDI regions overlap, Stem reads and edits what Ardour plays. The top
+opaque region wins, muted regions are silent, and notes buried under another
+region are reported as hidden and left alone by edits.
+
 `ping` reports the capabilities of whatever build you are on, so the agent can
 tell you what it cannot do before it promises it.
 

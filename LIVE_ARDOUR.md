@@ -226,6 +226,63 @@ Debian's 8.12 and 9.8, rebuilt the same way as above. Results were the same in b
    On 8.12 a Stem undo after the tempo change refuses, because the lane no longer holds the samples Stem
    wrote.
 
+## Stacked MIDI regions, live (2026-10-05)
+
+**Ardour's rule, from source.** `MidiPlaylist::render` (midi_playlist.cc:273 in 8.12, the same logic in 9.8)
+with `Playlist::region_is_audible_at` (playlist.cc:1913 / :1931):
+- Muted regions are skipped. They play nothing and hide nothing.
+- With one region left, or every region above the bottom one transparent, or all regions on one layer,
+  everything plays. MIDI adds up.
+- Otherwise the top region plays as-is. A note of a lower region plays only if no opaque, unmuted region
+  above it covers its note-on. A note-on under such a region is dropped, and its note-off with it. So the
+  whole note is silent, even the part that sticks out past the region above.
+- A lower note that is already sounding gets a note-off where an opaque region above it **starts**.
+- Regions are opaque by default (`Region::_opaque` starts true). `Region:layer/opaque/muted` are bound in
+  both versions. `region_is_audible_at` is not bound, so the bridge carries the rule itself (`audibility`,
+  `note_heard`).
+
+**Ground truth.** `Track:bounce_range(start, end, InterThreadInfo(), <null Processor>, false, name, false)`
+bounces a MIDI track without processing. `MidiTrack::export_stuff` reads `MidiPlaylist::rendered()`, the same
+buffer playback reads, so the new region's notes are what Ardour plays. Two details:
+- Passing Lua `nil` as the endpoint **crashed 9.8**: the GUI died silently, with nothing in the log.
+- A typed null from `track:nth_plugin(999)` works in both versions.
+
+**Runs** (`scen_layers*.py` in the task's live/ dir; 8.12 and 9.8 matched unless noted):
+- **Layout.** A 16-beat imported loop (36@0, 36@4, 60@6 for 4 beats, 36@8, 36@12). A 4-beat region is added
+  on top at beat 8 (72@8, 72@10). Layers came out 0 and 1.
+- **The bounce** was `36@0 36@4 60@6/2 36@12 72@8 72@10`. 36@8 is silent, and 60 is cut at 8.
+  - The old bridge read 36@8 and 60@6/4.
+  - The new `get_midi_notes` matched the bounce exactly: 60 has `audible_length_beats` 2 (its `length_beats`
+    stays 4), and `hidden: 1`.
+- **Lower to Bottom on the short region.** The loop now covers it, and Stem matched the bounce.
+  - Old bridge: `insert_midi_notes` 84@9 went into the short region, because it starts last. **84 was
+    missing from the bounce**: Stem said the note went in, but it was silent.
+  - New bridge: the note went into the loop, and the bounce had it.
+- **Clear beats 8-12** (`replace_midi_notes`, no notes) with the loop on top:
+  - The old bridge deleted the buried 72@8 and 72@10 as well.
+  - The new one removed only the loop's 36@8 and returned `hidden_left: 2`.
+  - Undo restored everything.
+- **Loop made transparent:** everything played, and Stem reported `hidden: 0`.
+- **Loop muted:** only the short region played, and Stem matched.
+  - An insert at beat 2, where only the muted loop is, was refused.
+  - An insert at beat 9 went into the short region and was heard.
+- **A note that starts under the region above and rings past its end** (48@11 for 3 beats, under a region
+  ending at 12) was entirely missing from the bounce, as the source says. Stem lists it as hidden.
+- **Stem's own copy and move:** `duplicate_region` at beat 2, onto the loop, then `move_region` of that copy
+  to 13. The bounce matched Stem after each. Through the tool registry, the copy reported
+  `notes_now_hidden: 1` and the move back clear reported `notes_now_audible: 1`.
+- `collected_undo_commands()` was false at the end of every run.
+
+**Ardour 9.8 drops the cut when the playlist has a third region.**
+- **Layout:** the same loop and the region on top at 8, plus any third region elsewhere on the track
+  (at 16 or 20, opaque or transparent).
+- **9.8** bounces `60@6/10`: the note never gets its note-off and rings to the end of the bounced range
+  (`60@6/22` over 28 beats).
+- **8.12** gives `60@6/2` in the same layout, and 9.8 does too once the third region is removed.
+- This looks like an Ardour 9.8 bug in the boundary note-off, not something Stem does. In that layout on 9.x,
+  Stem's `audible_length_beats` is shorter than what 9.8 renders. Not worked around, because the trigger is
+  only narrowed down this far.
+
 ## Limits
 
 - Debian's builds, not the ardour.org binaries.
@@ -242,5 +299,8 @@ Debian's 8.12 and 9.8, rebuilt the same way as above. Results were the same in b
   - fix_silent_instruments
   - repair_midi_region
   - delete_track
+  - stacked audio regions (only MIDI layering is modelled)
+  - layering after Ardour's own region drags in the GUI: the runs used `Playlist:add_region`,
+    `Region:lower_to_bottom`, `set_opaque` and `set_muted` from Lua, plus Stem's copy and move
 - The 9.8 crash was reproduced once, before the fix. After the fix, create_midi_track ran on 9.8 five
   times without a crash.

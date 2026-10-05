@@ -152,3 +152,6 @@ Phase 0/1 build lives in this repo (~/Desktop/stem), agent-first as planned:
   volume and pan, placed by beat, one undo each. Stem-made MIDI regions are
   sized to whole bars, so loops copy onto the bar grid. Verified live on 8.12
   and 9.8 (LIVE_ARDOUR.md)
+- ✅ (2026-10-05) Stacked MIDI regions: note reads and writes follow what Ardour
+  plays (top opaque region wins, muted regions are silent), checked against a
+  bounce of the track on 8.12 and 9.8 (LIVE_ARDOUR.md)
