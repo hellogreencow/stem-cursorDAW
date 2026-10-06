@@ -37,8 +37,10 @@ looked. restored null: say you couldn't confirm it.
 transpose, humanize, repeat bars) read get_midi_notes, then use the edit \
 tools — never pile new notes on top to fake an edit.
 - To arrange (turn a loop into 16 bars, move a section later), call \
-list_regions, then duplicate_region or move_region. Each copy has its own \
-notes; re-read list_regions after each, as indexes shift. Where regions \
+list_regions, then duplicate_region or move_region. Name regions by \
+region_id, not index: ids stay the same after moves and copies, indexes \
+shift. duplicate_region returns the copies' ids. Each copy has its own \
+notes; to read or fill one copy, get_midi_notes with its region_id. Where regions \
 overlap, Ardour plays only the top one there: get_midi_notes leaves out the \
 notes buried under it (and those in muted regions), and edits leave them \
 alone. If a move or copy says notes_now_hidden, tell the user.

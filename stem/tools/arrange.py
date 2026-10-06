@@ -2,16 +2,19 @@
 
 This is the "arrange this loop into a full track structure" layer from
 PLAN.md (``duplicate_region`` / ``move_region``). A region is addressed by
-its index in ``list_regions`` (0 = the earliest on the timeline), because
-that is what the agent just read; indexes shift after a move or a copy, so
-read the list again before the next region edit.
+its ``region_id`` from ``list_regions``: Ardour's own id for the region,
+which stays the same through moves, copies and undo. Indexes (0 = the
+earliest on the timeline) still work, but they shift whenever a move or a
+copy changes the order, so a later "move the second copy" could hit the
+wrong region; when both are given, the id wins. A copy's id comes back
+from duplicate_region, so the next edit needs no re-read.
 
 All beats are session-absolute, the same frame as get_midi_notes. Each
 mutation is one undoable action.
 """
 from typing import Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from .core import registry
 
@@ -20,15 +23,34 @@ class TrackOnly(BaseModel):
     track_id: str = Field(description="Track id from get_session_overview")
 
 
-class MoveRegion(BaseModel):
+_REGION_ID = ("region_id from list_regions (or from duplicate_region's "
+              "copy_region_ids). Stays the same after moves and copies; "
+              "prefer it over region_index")
+_REGION_INDEX = ("Index from list_regions (0 = earliest). Shifts after a "
+                 "move or copy; ignored when region_id is given")
+
+
+class RegionRef(BaseModel):
     track_id: str = Field(description="Track id from get_session_overview")
-    region_index: int = Field(ge=0, description="Index from list_regions (0 = earliest)")
+    region_id: Optional[str] = Field(default=None, description=_REGION_ID)
+    region_index: Optional[int] = Field(default=None, ge=0, description=_REGION_INDEX)
+
+    @model_validator(mode="after")
+    def _one_region(self):
+        if self.region_id is None and self.region_index is None:
+            raise ValueError("give region_id (from list_regions) or region_index")
+        if self.region_id is not None:
+            self.region_id = str(self.region_id).strip()
+            if not self.region_id:
+                raise ValueError("region_id is empty")
+        return self
+
+
+class MoveRegion(RegionRef):
     to_beat: float = Field(ge=0, description="Session beat the region should start on")
 
 
-class DuplicateRegion(BaseModel):
-    track_id: str = Field(description="Track id from get_session_overview")
-    region_index: int = Field(ge=0, description="Index from list_regions (0 = earliest)")
+class DuplicateRegion(RegionRef):
     times: int = Field(default=1, ge=1, le=64,
                        description="How many copies, placed end to end")
     at_beat: Optional[float] = Field(
@@ -78,9 +100,10 @@ def _with_layering(ctx, track_id, before, out):
 
 @registry.register(
     "list_regions",
-    "List a track's regions in timeline order: index, position_beat, "
-    "length_beats, end_beat, kind and how many MIDI notes each shows. Use the "
-    "index with move_region and duplicate_region. For MIDI: layer (higher "
+    "List a track's regions in timeline order: region_id, index, "
+    "position_beat, length_beats, end_beat, kind and how many MIDI notes each "
+    "shows. Pass region_id to move_region and duplicate_region: it stays the "
+    "same after moves and copies, where index shifts. For MIDI: layer (higher "
     "plays on top where regions overlap), muted, opaque and hidden_notes "
     "(notes in it that do not play).",
     TrackOnly)
@@ -94,12 +117,14 @@ def list_regions(args, ctx):
 @registry.register(
     "move_region",
     "Move one region (and the notes in it) so it starts on to_beat. Undoable. "
-    "Region indexes can change afterwards; call list_regions again.",
+    "Name it by region_id. Other regions' indexes can change afterwards; "
+    "their ids do not.",
     MoveRegion, mutates=True)
 def move_region(args, ctx):
     before = _hidden_total(ctx, args.track_id)
     result, err = _bridge_call(ctx.bridge.move_region, args.track_id,
-                               args.region_index, args.to_beat)
+                               args.region_index, args.to_beat,
+                               region_id=args.region_id)
     if err:
         return {"error": err}
     out = {k: v for k, v in result.items() if v is not None and k != "ok"}
@@ -110,13 +135,14 @@ def move_region(args, ctx):
     "duplicate_region",
     "Copy one region end to end, `times` times — e.g. a 4-bar loop times=3 "
     "fills 16 bars. One undo removes every copy. Each MIDI copy has its own "
-    "notes, so a fill can go into just one of them.",
+    "notes, so a fill can go into just one of them. Returns copy_region_ids "
+    "(timeline order), so the next edit can name a copy straight away.",
     DuplicateRegion, mutates=True)
 def duplicate_region(args, ctx):
     before = _hidden_total(ctx, args.track_id)
     result, err = _bridge_call(ctx.bridge.duplicate_region, args.track_id,
                                args.region_index, times=args.times,
-                               at_beat=args.at_beat)
+                               at_beat=args.at_beat, region_id=args.region_id)
     if err:
         return {"error": err}
     out = {k: v for k, v in result.items() if v is not None and k != "ok"}

@@ -62,6 +62,11 @@ class NotesQuery(BaseModel):
         description="Also list notes that are in a region but do not play "
                     "(buried under a region on a higher layer, or in a muted "
                     "region), with why")
+    region_id: Optional[str] = Field(
+        default=None,
+        description="Only the notes in this region (region_id from "
+                    "list_regions or duplicate_region), e.g. to read one copy "
+                    "of a loop before adding a fill to it")
 
 
 def _note_out(n):
@@ -77,18 +82,41 @@ def _note_out(n):
     "Read the MIDI notes a track plays. Where regions are stacked, Ardour "
     "plays the top one: notes buried under it (or in a muted region) are "
     "silent and left out; 'hidden' counts them, include_hidden lists them. "
-    "audible_length_beats: a region above cuts this note short.",
+    "audible_length_beats: a region above cuts this note short. region_id "
+    "limits the read to one region (one copy of a loop).",
     NotesQuery)
 def get_midi_notes(args, ctx):
     notes = ctx.bridge.get_midi_notes(args.track_id)
-    out = {"notes": [_note_out(n) for n in notes]}
     hidden = ctx.bridge.get_hidden_midi_notes(args.track_id)
+    if args.region_id is not None:
+        rid = str(args.region_id).strip()
+        try:
+            regions = ctx.bridge.get_regions(args.track_id)
+        except NotImplementedError:
+            return {"error": "this bridge cannot name regions; read without region_id"}
+        match = [g for g in regions if str(g.get("region_id")) == rid]
+        if not match:
+            return {"error": f"no region with id {rid} on that track (it was removed "
+                             "or undone, or it is on another track); call list_regions"}
+        if any(getattr(n, "region_id", None) is None for n in notes):
+            return {"error": "this bridge does not say which region a note is in; "
+                             "read without region_id"}
+        g = match[0]
+        notes = [n for n in notes if n.region_id == rid]
+        hidden = [h for h in hidden if str(h.get("region_id")) == rid]
+        out = {"region": {k: g.get(k) for k in ("region_id", "index", "position_beat",
+                                                 "end_beat") if g.get(k) is not None},
+               "notes": [_note_out(n) for n in notes]}
+    else:
+        out = {"notes": [_note_out(n) for n in notes]}
     if hidden:
         out["hidden"] = len(hidden)
         if args.include_hidden:
             out["hidden_notes"] = [
                 {k: h.get(k) for k in ("pitch", "start_beat", "length_beats",
-                                       "velocity", "hidden_by", "region_beat")}
+                                       "velocity", "hidden_by", "region_beat",
+                                       "region_id")
+                 if h.get(k) is not None}
                 for h in hidden]
         else:
             out["hidden_note"] = (f"{len(hidden)} note(s) on this track are in a region "

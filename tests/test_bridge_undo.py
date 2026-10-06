@@ -430,6 +430,9 @@ def test_contract_4_note_shape_and_channel_round_trip(tmp_path):
             {"pitch": 71, "start_beat": 2.0, "length_beats": 1.0}]}),   # defaults: vel 100, ch 0
         call("get_midi_notes", {"track_id": "Chords"})])
     got = sorted(steps[-1].result["notes"], key=lambda n: n["pitch"])
+    # every note also names the region it sits in (both in the one region here)
+    rids = {n.pop("region_id") for n in got}
+    assert len(rids) == 1 and None not in rids
     assert got == [
         {"pitch": 70, "start_beat": 1.25, "length_beats": 0.75, "velocity": 33, "channel": 9},
         {"pitch": 71, "start_beat": 2.0, "length_beats": 1.0, "velocity": 100, "channel": 0},

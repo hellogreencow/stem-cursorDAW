@@ -163,7 +163,8 @@ class ArdourBridge(Bridge):
                          length_beats=n["length_beats"],
                          velocity=n.get("velocity", 100),
                          channel=n.get("channel", 0),
-                         audible_length_beats=n.get("audible_length_beats"))
+                         audible_length_beats=n.get("audible_length_beats"),
+                         region_id=n.get("region_id"))
                 for n in r.get("notes", [])]
 
     def get_hidden_midi_notes(self, track_id: str) -> list:
@@ -296,23 +297,36 @@ class ArdourBridge(Bridge):
             raise RuntimeError(f"ardour bridge: {result['error']}")
         return list(result.get("regions", []))
 
-    def move_region(self, track_id: str, region_index: int,
-                    to_beat: float) -> dict:
-        r = self._mutate("move_region", {"track_id": track_id,
-                                         "region_index": region_index,
-                                         "to_beat": to_beat})
+    @staticmethod
+    def _region_args(track_id, region_index, region_id) -> dict:
+        args = {"track_id": track_id}
+        if region_id is not None:
+            args["region_id"] = str(region_id)
+        if region_index is not None:
+            args["region_index"] = region_index
+        return args
+
+    def move_region(self, track_id: str, region_index: Optional[int],
+                    to_beat: float, region_id: Optional[str] = None) -> dict:
+        args = self._region_args(track_id, region_index, region_id)
+        args["to_beat"] = to_beat
+        r = self._mutate("move_region", args)
         out = dict(r)
         out["action_id"] = self._record_action(r)
         return out
 
-    def duplicate_region(self, track_id: str, region_index: int,
-                         times: int = 1, at_beat: Optional[float] = None) -> dict:
-        args = {"track_id": track_id, "region_index": region_index,
-                "times": times}
+    def duplicate_region(self, track_id: str, region_index: Optional[int],
+                         times: int = 1, at_beat: Optional[float] = None,
+                         region_id: Optional[str] = None) -> dict:
+        args = self._region_args(track_id, region_index, region_id)
+        args["times"] = times
         if at_beat is not None:
             args["at_beat"] = at_beat
         r = self._mutate("duplicate_region", args)
         out = dict(r)
+        # an empty Lua table encodes as {}
+        if not isinstance(out.get("copy_region_ids", []), list):
+            out["copy_region_ids"] = []
         out["action_id"] = self._record_action(r)
         return out
 

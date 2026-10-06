@@ -6,6 +6,7 @@ including per-action undo.
 """
 import uuid
 import copy
+import dataclasses
 from typing import Optional
 
 from .base import (Bridge, MidiNote, TrackInfo, SessionOverview,
@@ -46,6 +47,9 @@ class MockBridge(Bridge):
         # Lanes a track never had automation on are not stored.
         self.automation: dict = {}
         self._undo_stack: list = []     # (action_id, snapshot)
+        # Region ids only ever count up (an undo never hands an id out
+        # again), like Ardour's PBD::ID.
+        self._region_serial = 0
 
     def connected(self) -> bool:
         return True
@@ -98,7 +102,11 @@ class MockBridge(Bridge):
     def get_midi_notes(self, track_id: str) -> list:
         if track_id not in self.tracks:
             raise KeyError(f"no such track: {track_id}")
-        return list(self.notes.get(track_id, []))
+        notes = self.notes.get(track_id, [])
+        if not notes:
+            return []
+        return [dataclasses.replace(n, region_id=self._region_id_of(track_id, n))
+                for n in notes]
 
     # ---- write ----
     def list_instruments(self) -> list:
@@ -250,8 +258,14 @@ class MockBridge(Bridge):
             if not notes:
                 return []
             end = max(n.start_beat + n.length_beats for n in notes)
-            regs = [{"start": 0.0, "length": float(max(4.0, end) + 1.0)}]
+            # the implicit region's id is fixed, so it is the same id
+            # whenever it is materialised (also after an undo)
+            regs = [{"start": 0.0, "length": float(max(4.0, end) + 1.0),
+                     "id": f"{track_id}/r0"}]
             self.regions[track_id] = regs
+        for reg in regs:
+            if not reg.get("id"):      # state saved before regions had ids
+                reg["id"] = self._new_region_id(track_id)
         regs.sort(key=lambda r: r["start"])
         last = regs[-1]
         tail = [n.start_beat + n.length_beats for n in notes
@@ -260,19 +274,40 @@ class MockBridge(Bridge):
             last["length"] = max(tail) - last["start"] + 1.0
         return regs
 
-    def _check_region(self, track_id: str, region_index: int) -> dict:
+    def _check_region(self, track_id: str, region_index: Optional[int],
+                      region_id: Optional[str] = None) -> tuple:
+        """(region dict, its index now). region_id wins over region_index."""
         if track_id not in self.tracks:
             raise KeyError(f"no such track: {track_id}")
         if self.tracks[track_id].kind != "midi":
             raise ValueError("MockBridge models regions on MIDI tracks only")
         regs = self._midi_regions(track_id)
+        if region_id is not None:
+            for i, reg in enumerate(regs):
+                if reg.get("id") == str(region_id):
+                    return reg, i
+            raise ValueError(f"no region with id {region_id} on that track (it was "
+                             "removed or undone, or it is on another track); "
+                             "call list_regions")
         if not regs:
             raise ValueError("that track has no regions")
+        if region_index is None:
+            raise ValueError("give region_id (from list_regions) or region_index")
         if not isinstance(region_index, int) or region_index < 0 \
                 or region_index >= len(regs):
             raise ValueError(f"no region {region_index} on that track "
                              f"(it has {len(regs)}: 0-{len(regs) - 1})")
-        return regs[region_index]
+        return regs[region_index], region_index
+
+    def _new_region_id(self, track_id: str) -> str:
+        self._region_serial += 1
+        return f"{track_id}/c{self._region_serial}"
+
+    def _region_id_of(self, track_id: str, n: MidiNote) -> Optional[str]:
+        for reg in self._midi_regions(track_id):
+            if self._in_region(n, reg):
+                return reg.get("id")
+        return None
 
     @staticmethod
     def _in_region(n: MidiNote, reg: dict) -> bool:
@@ -286,7 +321,8 @@ class MockBridge(Bridge):
         out = []
         for i, reg in enumerate(self._midi_regions(track_id)):
             out.append({
-                "index": i, "kind": "midi", "name": f"region-{i}",
+                "index": i, "region_id": reg.get("id"), "kind": "midi",
+                "name": f"region-{i}",
                 "position_beat": reg["start"], "length_beats": reg["length"],
                 "end_beat": reg["start"] + reg["length"],
                 "midi_notes": sum(1 for n in self.notes.get(track_id, [])
@@ -294,13 +330,12 @@ class MockBridge(Bridge):
             })
         return out
 
-    def move_region(self, track_id: str, region_index: int,
-                    to_beat: float) -> dict:
-        reg = self._check_region(track_id, region_index)
+    def move_region(self, track_id: str, region_index: Optional[int],
+                    to_beat: float, region_id: Optional[str] = None) -> dict:
+        reg, index_before = self._check_region(track_id, region_index, region_id)
         if to_beat < 0:
             raise ValueError(f"bad to_beat {to_beat}")
         action_id = self._checkpoint()
-        reg = self._midi_regions(track_id)[region_index]
         delta = to_beat - reg["start"]
         moved = [n for n in self.notes[track_id] if self._in_region(n, reg)]
         rest = [n for n in self.notes[track_id] if not self._in_region(n, reg)]
@@ -309,21 +344,24 @@ class MockBridge(Bridge):
                      n.channel) for n in moved]
         from_beat = reg["start"]
         reg["start"] = float(to_beat)
+        regs = self._midi_regions(track_id)
         return {"action_id": action_id, "moved": True, "from_beat": from_beat,
-                "to_beat": float(to_beat)}
+                "to_beat": float(to_beat), "region_id": reg.get("id"),
+                "region_index_before": index_before,
+                "region_index_now": next(i for i, g in enumerate(regs) if g is reg)}
 
-    def duplicate_region(self, track_id: str, region_index: int,
-                         times: int = 1, at_beat: Optional[float] = None) -> dict:
-        reg = self._check_region(track_id, region_index)
+    def duplicate_region(self, track_id: str, region_index: Optional[int],
+                         times: int = 1, at_beat: Optional[float] = None,
+                         region_id: Optional[str] = None) -> dict:
+        reg, _ = self._check_region(track_id, region_index, region_id)
         if not isinstance(times, int) or not 1 <= times <= 64:
             raise ValueError(f"times must be a whole number 1-64, got {times}")
         if at_beat is not None and at_beat < 0:
             raise ValueError(f"bad at_beat {at_beat}")
         action_id = self._checkpoint()
-        reg = self._midi_regions(track_id)[region_index]
         start = reg["start"] + reg["length"] if at_beat is None else float(at_beat)
         source = [n for n in self.notes[track_id] if self._in_region(n, reg)]
-        starts = []
+        starts, ids = [], []
         for k in range(times):
             at = start + k * reg["length"]
             starts.append(at)
@@ -331,9 +369,13 @@ class MockBridge(Bridge):
             self.notes[track_id].extend(
                 MidiNote(n.pitch, n.start_beat + delta, n.length_beats,
                          n.velocity, n.channel) for n in source)
-            self.regions[track_id].append({"start": at, "length": reg["length"]})
+            new_id = self._new_region_id(track_id)
+            ids.append(new_id)
+            self.regions[track_id].append({"start": at, "length": reg["length"],
+                                           "id": new_id})
         self.regions[track_id].sort(key=lambda r: r["start"])
         return {"action_id": action_id, "copies": times,
+                "region_id": reg.get("id"), "copy_region_ids": ids,
                 "copy_start_beats": starts,
                 "end_beat": start + times * reg["length"]}
 

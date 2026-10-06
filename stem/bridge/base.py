@@ -21,6 +21,10 @@ class MidiNote:
     # length_beats stays the stored length, so writing the note back as read
     # leaves it unchanged.
     audible_length_beats: Optional[float] = None
+    # Which region the note sits in (the id list_regions reports; stable
+    # through moves and copies). Not part of the note's value: two notes
+    # that differ only in region_id are the same note.
+    region_id: Optional[str] = field(default=None, compare=False)
 
 
 @dataclass
@@ -191,24 +195,29 @@ class Bridge(ABC):
     # ---- arrangement (concrete defaults; bridges that can, override) ----
     def get_regions(self, track_id: str) -> list:
         """The track's regions in timeline order. Each is a dict: index (0 =
-        earliest; what move_region / duplicate_region take), kind ("midi" |
+        earliest), region_id (stable through moves, copies and undo; what
+        move_region / duplicate_region take, or the index), kind ("midi" |
         "audio"), position_beat, length_beats, end_beat, midi_notes. Beats
         are session-absolute, the same frame as get_midi_notes."""
         raise NotImplementedError("this bridge cannot list regions")
 
-    def move_region(self, track_id: str, region_index: int,
-                    to_beat: float) -> dict:
-        """Move one region (and so its notes) to start at to_beat. Returns a
-        dict carrying action_id, from_beat and to_beat."""
+    def move_region(self, track_id: str, region_index: Optional[int],
+                    to_beat: float, region_id: Optional[str] = None) -> dict:
+        """Move one region (and so its notes) to start at to_beat. The region
+        is named by region_id (stable; wins when both are given) or by
+        region_index. Returns a dict carrying action_id, region_id,
+        from_beat and to_beat."""
         raise NotImplementedError("this bridge cannot move regions")
 
-    def duplicate_region(self, track_id: str, region_index: int,
-                         times: int = 1, at_beat: Optional[float] = None) -> dict:
+    def duplicate_region(self, track_id: str, region_index: Optional[int],
+                         times: int = 1, at_beat: Optional[float] = None,
+                         region_id: Optional[str] = None) -> dict:
         """Copy one region ``times`` times, end to end, starting at at_beat
         (default: right where the region ends). MIDI copies are independent:
         editing one copy's notes leaves the others alone. Returns a dict
-        carrying action_id, copies and copy_start_beats. ONE undoable action
-        whatever ``times`` is."""
+        carrying action_id, copies, copy_start_beats and copy_region_ids
+        (the copies' ids, in timeline order). ONE undoable action whatever
+        ``times`` is."""
         raise NotImplementedError("this bridge cannot duplicate regions")
 
     # ---- automation (concrete defaults; bridges that can, override) ----

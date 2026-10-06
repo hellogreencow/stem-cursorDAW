@@ -1296,6 +1296,7 @@ local function region_info (r, index)
     end
     return {
         index            = index,
+        region_id        = region_key (r),
         name             = r:name (),
         kind             = midi and "midi" or "audio",
         position_beat    = pos_beat,
@@ -1327,6 +1328,29 @@ local function region_at_index (track, index, what)
         fail (string.format ("%s: no region %d on that track (it has %d: 0-%d)", what, idx, #regs, #regs - 1))
     end
     return entry.region, idx
+end
+
+-- A region named by region_id (stable) or region_index (its place in
+-- list_regions). Indexes shift whenever a move or a copy changes the
+-- timeline order; the id is Ardour's own PBD::ID of the region
+-- (Stateful::id), which a move, a copy elsewhere and Ardour's own undo/redo
+-- leave alone (checked live, LIVE_ARDOUR.md). When both are given the id
+-- wins: it names exactly the region the caller read, and a stale index is
+-- the very case the id is for. The index it has now comes back too.
+local function region_ref (track, args, what)
+    local rid = args.region_id
+    if rid ~= nil and rid ~= "" then
+        rid = tostring (rid)
+        for i, e in ipairs (track_regions (track)) do
+            if e.key == rid then return e.region, i - 1 end
+        end
+        fail (string.format ("%s: no region with id %s on that track (it was removed or undone, "
+            .. "or it is on another track); call list_regions", what, rid))
+    end
+    if args.region_index == nil then
+        fail (what .. ": give region_id (from list_regions) or region_index")
+    end
+    return region_at_index (track, args.region_index, what)
 end
 
 -- A position for Region::set_position / Playlist::add_region in the region's
@@ -1364,13 +1388,13 @@ function handlers.move_region (args)
     if not finite (to_beat) or to_beat < 0 then
         fail ("move_region: bad to_beat " .. tostring (args.to_beat))
     end
-    local region, idx = region_at_index (track, args.region_index, "move_region")
+    local region, idx = region_ref (track, args, "move_region")
     assert_no_open_command ()
     local key = region_key (region)
     local from_ticks = region_pos_ticks (region)
     local to_ticks = beats_to_ticks (to_beat)
     if to_ticks == from_ticks then
-        return { ok = true, moved = false, undoable = true, from_beat = from_ticks / TPB,
+        return { ok = true, moved = false, undoable = true, region_id = key, from_beat = from_ticks / TPB,
                  to_beat = to_beat, action_id = journal_noop ("move region (already there)") }
     end
     local function move_to (r, ticks, label)
@@ -1400,8 +1424,11 @@ function handlers.move_region (args)
             move_to (find_region_by_key (track, key), from_ticks, "Stem: undo move region")
         end,
     })
-    return { ok = true, moved = true, action_id = action_id, undoable = true,
-             region = region_info (region, nil), from_beat = from_ticks / TPB, to_beat = landed / TPB }
+    local now_index
+    for i, e in ipairs (track_regions (track)) do if e.key == key then now_index = i - 1 end end
+    return { ok = true, moved = true, action_id = action_id, undoable = true, region_id = key,
+             region_index_before = idx, region_index_now = now_index,
+             region = region_info (region, now_index), from_beat = from_ticks / TPB, to_beat = landed / TPB }
 end
 
 -- duplicate_region(track_id, region_index, times = 1, at_beat = nil)
@@ -1428,7 +1455,7 @@ function handlers.duplicate_region (args)
         fail (string.format ("duplicate_region: times must be a whole number 1-%d, got %s",
             MAX_COPIES, tostring (args.times)))
     end
-    local region, idx = region_at_index (track, args.region_index, "duplicate_region")
+    local region, idx = region_ref (track, args, "duplicate_region")
     local at_ticks
     local len_ticks
     do
@@ -1505,9 +1532,13 @@ function handlers.duplicate_region (args)
         end,
         inverse = function () remove_copies ("Stem: undo duplicate region") end,
     })
-    local placed = {}
-    for _, c in ipairs (copies) do placed[#placed + 1] = c.pos / TPB end
+    local placed, ids = {}, {}
+    for _, c in ipairs (copies) do
+        placed[#placed + 1] = c.pos / TPB
+        ids[#ids + 1] = c.key
+    end
     return { ok = true, action_id = action_id, undoable = true, copies = #copies,
+             region_id = region_key (region), copy_region_ids = ids,
              copy_start_beats = placed, end_beat = (at_ticks + times * len_ticks) / TPB }
 end
 
@@ -2221,6 +2252,8 @@ end
 -- hidden: how many notes are in a region but not played, because an opaque
 -- region on a higher layer covers their start or their region is muted
 -- (see audibility). include_hidden lists them in hidden_notes, with why.
+-- Every note carries region_id: the region it sits in (region_key, the id
+-- list_regions reports), so a caller can read one copy of a loop.
 -- Notes outside a trimmed region's window are neither: they are not in the
 -- region at all (in_frame).
 function handlers.get_midi_notes (args)
@@ -2235,6 +2268,7 @@ function handlers.get_midi_notes (args)
     local A = audibility (regs)
     for _, g in ipairs (regs) do
         local mm = region_model (g.mr)
+        local g_key = region_key (g.region)
         if mm then
             -- note:time() is SOURCE-relative (verified live on 8.12, see
             -- region_frame); report session-absolute beats.
@@ -2255,6 +2289,7 @@ function handlers.get_midi_notes (args)
                     -- replace_midi_notes reset every note to channel 0.
                     -- Evoral::Note::channel is bound (luabindings.cc:1015 in 9.8).
                     channel      = note:channel (),
+                    region_id    = g_key,
                 }
                 if heard then
                     if cut then n.audible_length_beats = (cut - abs) / TPB end
