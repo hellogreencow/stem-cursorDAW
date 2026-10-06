@@ -110,12 +110,15 @@ exactly this. Everything else on 8.x works.
 
 Moving and copying regions (`list_regions`, `move_region`, `duplicate_region`)
 works on 8.x and 9.x alike: copying a region needs no `MidiTimeAxisView`, so on
-8.x one hand-drawn region is enough to build a whole arrangement.
+8.x one hand-drawn region is enough to build a whole arrangement. Regions are
+named by Ardour's own region id, which stays the same through moves, copies and
+undo, so "move the second copy" still means that copy after the order changes.
 
 Volume and pan automation (`write_automation`, `get_automation`) works on 8.x
 and 9.x alike: fades, swells, drop-outs and auto-pan sweeps, placed by beat
 on Ardour's own fader and pan lanes. Set the tempo before you write curves:
-on 9.x a later tempo change leaves them where they were in seconds.
+on 9.x a later tempo change leaves them where they were in seconds. They work
+on audio tracks and buses too, and -1 is left: checked against exported audio.
 
 Where MIDI regions overlap, Stem reads and edits what Ardour plays. The top
 opaque region wins, muted regions are silent, and notes buried under another

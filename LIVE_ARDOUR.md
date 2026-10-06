@@ -283,6 +283,62 @@ buffer playback reads, so the new region's notes are what Ardour plays. Two deta
   Stem's `audible_length_beats` is shorter than what 9.8 renders. Not worked around, because the trigger is
   only narrowed down this far.
 
+## Stable region ids, live (2026-10-06)
+
+**What a region id is.** `region_key` = `Region:to_stateful():id():to_s()`, Ardour's own `PBD::ID`. In both
+versions `list_regions`' ids were exactly the ids read straight off the playlist, and the session file
+(`Session:save_state`) carries every one of them as `id="…"`.
+
+**Runs** (`scen_ids.py` and `scen_ids_ardour_undo.py` in the task's live/ dir; 8.12 and 9.8 gave the same
+results). A 4-beat imported MIDI loop (36@0, 38@2), copied 3 times by id through the tool registry:
+- The copies came back as `copy_region_ids` at beats 4, 8 and 12, matching the playlist.
+- **The index hazard is real.** Moving copy 1 to beat 20 moved it from index 1 to index 3. The copy at beat 12
+  went from index 3 to index 2, and index 3 then named copy 1. By id, the next move took the beat-12 copy
+  (`region_index_before: 2`), and the playlist showed every region where it was sent.
+- `get_midi_notes` with a copy's id read only that copy (36@8, 38@10). A fill note at 11.5 went into it, and
+  the read then showed the three notes.
+- Stem's undo of a move: same id, back at its beat.
+- **Ardour's own undo/redo** (`Editor:undo(1)` / `Editor:redo(1)`; `Session:undo` is not bound in either):
+  - Undo of a Stem move put the region back with the same id, and redo moved it again.
+  - Undo of a Stem copy removed the copies. Redo brought them back **with the same ids**, and a
+    `move_region` by one of those ids then worked.
+- `collected_undo_commands()` was false at the end of every run.
+- Not checked: closing and reopening the session. The ids are in the saved file, which is where Ardour reads
+  them from on load.
+
+## Pan direction and automation on audio tracks and buses, live (2026-10-06)
+
+**Ground truth: an export.** `Session:simple_export()` (bound in 8.12 and 9.8) with `set_folder`,
+`set_name`, `set_range(0, samples)` (plain numbers, not timepos), `check_outputs`, `run_export`. Its
+default preset writes 16-bit 44.1 kHz stereo WAV and **normalises the peak**, so the exports say nothing
+about absolute level. They do show L/R balance and level changes over time, compared by RMS per quarter
+of the range. The source was a 4-second 1 kHz mono sine, imported as an audio track (a 1-in/2-out panner),
+with every other route muted. 8.12 and 9.8 matched to 0.1 dB.
+
+- **Pan direction, measured:** -1 is left. A flat -1 curve gave L -3.0 dB and R -87 dB (the noise floor).
+  Centre gave L = R. A -1 -> +1 sweep over 8 beats gave (L, R) by quarter (-3.3, -15.3), (-4.8, -7.9),
+  (-7.9, -4.8), (-15.3, -3.3).
+- **Gain automation on an audio track:** a -40 -> 0 dB ramp rose -31.0, -19.6, -11.6, -5.4 dB by quarter.
+- **A bus.** An audio bus was made with `Session:new_audio_route(2, 2, <route group>, 1, name, AudioBus, -1)`
+  (on 8.12 `ARDOUR.RouteGroup()` cannot be called, so the group is `nil`), and the track's outputs were
+  connected to its inputs. A 0 -> -40 dB fade on the bus fell -5.4, -11.5, -19.5, -30.9. Pan -1 on the bus
+  (its panner is 2-in/2-out) put the centred track entirely on the left.
+
+**Found and fixed:**
+1. **Bus curves were checked against nothing.** Buses are not in the overview's track list, so verification
+   never read their lanes. A bus fade that played verified as "nothing measurable changed", and its undo
+   said `restored: false` with the "session did not come back" warning, although the lane came back. The
+   system prompt tells the agent to report both as failures. Now each scoped id's lanes are read when the
+   bridge knows the id. After the fix, live: `changed: true`, then `restored: true`.
+2. **Undo left the value the curve had driven.** Stem's undo restored the lane's points and mode, but not the
+   control's value. After undoing "pan the bus hard left", the lane was empty and Manual, but the bus still
+   played hard left (the export was left-only). Undo now also puts the value back when the lane was Manual
+   before. Live after the fix: the export after the undo was centred again (L = R).
+3. **Removing a curve leaves the control where the curve had it at the playhead.** That is Ardour's own
+   behaviour. After removing a -1 -> +1 sweep with the playhead at 0, the track stayed hard left. Stem keeps
+   it, but now says so: the result carries `value_now` (live: -1, then 0 after a flat centre curve was
+   removed) and a `value_note` for the agent.
+
 ## Limits
 
 - Debian's builds, not the ardour.org binaries.
@@ -290,10 +346,11 @@ buffer playback reads, so the new region's notes are what Ardour plays. Two deta
 - The engine dialog was clicked through with xdotool. On 8.12 the one empty MIDI region was drawn with the
   mouse, because 8.12 cannot create one from Lua.
 - The other "user edits" were made through Ardour's Lua API as real reversible commands, not with the GUI.
-- Automation was checked as lane contents and fader values, not by ear. Pan direction comes from Ardour's
-  source, because no binding reads the panner's L/R position.
+- Automation was checked as lane contents and fader values, and since 2026-10-06 against exported audio
+  (pan direction, fades on an audio track and a bus). Nothing was listened to.
 - **Not tested:**
-  - automation on audio tracks, buses, or a mono-output track with no panner
+  - automation on a mono-output track with no panner, or on a stereo audio track (only a mono one was used)
+  - reopening a session to check the region ids survive a reload
   - tempo maps with more than one tempo
   - the fork-only helpers
   - fix_silent_instruments

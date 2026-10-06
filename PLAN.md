@@ -155,3 +155,8 @@ Phase 0/1 build lives in this repo (~/Desktop/stem), agent-first as planned:
 - ✅ (2026-10-05) Stacked MIDI regions: note reads and writes follow what Ardour
   plays (top opaque region wins, muted regions are silent), checked against a
   bounce of the track on 8.12 and 9.8 (LIVE_ARDOUR.md)
+- ✅ (2026-10-06) Stable region ids: `list_regions` gives each region Ardour's
+  own id; move/copy/note reads take it, and copies return theirs. Ids held
+  through moves, copies, Stem's undo and Ardour's own undo/redo on 8.12 and 9.8.
+  Pan direction and automation on audio tracks and buses measured from exported
+  audio; two bus/undo bugs found and fixed (LIVE_ARDOUR.md)
