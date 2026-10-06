@@ -415,15 +415,41 @@ class MockBridge(Bridge):
             beats = {round(b, 6) for b, _ in new}
             kept = [(b, v) for b, v in old if round(b, 6) not in beats]
         lane["points"] = sorted(kept + new)
+        value_now = None
         if not new and clear == "all":
             lane["mode"] = "manual"
+            # like Ardour: the control stays where the old curve had it at
+            # the playhead
+            track = self.tracks[track_id]
+            if old and previous_mode != "manual":
+                at = self._lane_value(old, self.playhead * self.tempo / 60.0)
+                if parameter == "gain":
+                    track.gain_db = at
+                else:
+                    track.pan = at
+            value_now = track.gain_db if parameter == "gain" else track.pan
         elif play:
             lane["mode"] = "play"
         self.automation.setdefault(track_id, {})[parameter] = lane
-        return {"action_id": action_id, "parameter": parameter,
-                "points_written": len(new),
-                "points_removed": len(old) - len(kept),
-                "mode": lane["mode"], "previous_mode": previous_mode}
+        out = {"action_id": action_id, "parameter": parameter,
+               "points_written": len(new),
+               "points_removed": len(old) - len(kept),
+               "mode": lane["mode"], "previous_mode": previous_mode}
+        if value_now is not None:
+            out["value_now"] = value_now
+        return out
+
+    @staticmethod
+    def _lane_value(points: list, beat: float) -> float:
+        """A lane's value at a beat: held before the first point and after
+        the last, a straight line in between."""
+        pts = sorted(points)
+        if beat <= pts[0][0]:
+            return pts[0][1]
+        for (b0, v0), (b1, v1) in zip(pts, pts[1:]):
+            if b0 <= beat <= b1:
+                return v0 if b1 == b0 else v0 + (v1 - v0) * (beat - b0) / (b1 - b0)
+        return pts[-1][1]
 
     # ---- transport ----
     def transport_play(self) -> None:

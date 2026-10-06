@@ -80,4 +80,14 @@ def write_automation(args, ctx):
                                play=args.play)
     if err:
         return {"error": err}
-    return {k: v for k, v in result.items() if v is not None and k != "ok"}
+    out = {k: v for k, v in result.items() if v is not None and k != "ok"}
+    if out.get("value_now") is not None and out.get("points_written") == 0:
+        v = out["value_now"]
+        where = (f"{v:.1f} dB" if args.parameter == "gain" else
+                 "centre" if abs(v) < 0.005 else
+                 f"{abs(v) * 100:.0f}% {'left' if v < 0 else 'right'}")
+        out["value_note"] = (
+            f"the curve is gone and the {args.parameter} stays where it had it "
+            f"at the playhead: {where}. To put it somewhere else, write a flat "
+            "curve there (or set_track_gain for volume).")
+    return out

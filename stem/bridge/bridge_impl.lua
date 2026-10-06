@@ -2782,6 +2782,13 @@ function handlers.write_automation (args)
     local key = object_key (route)
     local prior = lane_events (al)
     local prior_state = ctrl:automation_state ()
+    -- the control's own value, which playing a curve moves. LIVE FIX
+    -- (2026-10-06, 8.12 and 9.8): undo put the lane's points and mode back
+    -- but left the value where the curve had driven it, so after undoing
+    -- "pan the bus hard left" the bus still played hard left (the exported
+    -- mix was left-only) while verification said restored.
+    local okp, prior_value = pcall (function () return ctrl:get_value () end)
+    if not okp or not finite (prior_value) then prior_value = nil end
 
     local kept = {}
     if clear == "range" then
@@ -2829,14 +2836,29 @@ function handlers.write_automation (args)
             local c = automation_control (r, parameter)
             rewrite_lane (c:alist (), prior, "Stem: undo " .. label)
             if c:automation_state () ~= prior_state then c:set_automation_state (prior_state) end
+            -- under Play the restored curve drives the value again; in
+            -- Manual (Off) nothing would, so put it back as it was
+            if prior_value ~= nil and prior_state == ARDOUR.AutoState.Off then
+                c:set_value (prior_value, PBD.GroupControlDisposition.NoGroup)
+            end
         end,
     })
+    -- A removed curve leaves the control where the curve had it at the
+    -- playhead (live 2026-10-06, both versions: after removing a -1 -> +1 pan
+    -- sweep with the playhead at 0 the track stayed hard left, and the next
+    -- export was left-only). Say where it is now, so it is not a surprise.
+    local value_now
+    if #new == 0 then
+        local okv, cv = pcall (function () return ctrl:get_value () end)
+        if okv and finite (cv) then value_now = from_control (parameter, cv) end
+    end
     return {
         ok = true, action_id = action_id, undoable = true, parameter = parameter,
         points_written = #new, points_removed = #prior - #kept,
         lane_points = #written,
         mode = auto_mode_name (ctrl:automation_state ()),
         previous_mode = auto_mode_name (prior_state),
+        value_now = value_now,
     }
 end
 

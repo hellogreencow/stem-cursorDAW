@@ -900,6 +900,9 @@ function USER.delete_note(a)
 end
 function USER.add_marker(a) add_location_mark(a.samples) end
 function USER.set_gain(a) find(a.track)._gain._v = a.value end
+-- the transport plays over a lane in Play: Ardour moves the control's value
+-- to the curve's (no command; this is what playback does)
+function USER.playback_drives(a) find(a.track)["_" .. a.parameter]._v = a.value end
 -- drag the first region to a new beat (a region move, as its own command)
 function USER.move_region(a)
   local region = find(a.track)._pl.regions[1]
@@ -1014,7 +1017,7 @@ function mock_state_json()
     end
     local inst = r:the_instrument()
     local function lane(c) return { state = c._auto, points = c._al._points() } end
-    routes[#routes+1] = { name = r:name(), gain = r._gain._v, mute = r._mute._v,
+    routes[#routes+1] = { name = r:name(), gain = r._gain._v, pan = r._pan._v, mute = r._mute._v,
                           gain_auto = lane(r._gain), pan_auto = lane(r._pan),
                           instrument = (not inst:isnil()) and inst._uri or "", regions = regions }
   end

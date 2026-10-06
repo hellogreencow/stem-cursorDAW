@@ -127,17 +127,29 @@ def fingerprint(bridge, track_ids=None) -> dict:
     # automation lanes of the tracks in scope: a written curve changes no
     # note, region or fader value, and without this a write_automation that
     # landed would verify as "nothing measurable changed"
+    #
+    # LIVE FIX (2026-10-06, 8.12 and 9.8): buses are not in the overview's
+    # track list, so a bus's lanes were never read. A fade written on a bus
+    # (it played: the export faded) verified as "nothing measurable changed",
+    # and undoing it said restored: false although the lane came back, which
+    # tells the agent to stop and alarm the user. So the lanes of every id in
+    # scope are read; an id the bridge does not know is skipped as before.
     get_automation = getattr(bridge, "get_automation", None)
     for track_id in (track_ids or []):
-        if track_id not in fp["tracks"] or get_automation is None:
+        if get_automation is None:
             continue
+        known = track_id in fp["tracks"]
         try:
             auto = get_automation(track_id)
         except NotImplementedError:
             continue
         except Exception as e:
+            if not known:
+                continue                          # unknown id: nothing to read
             fp["partial"] = True
             fp["unreadable"].append(f"automation on {track_id}: {e}")
+            continue
+        if not isinstance(auto, dict) or (not known and auto.get("error")):
             continue
         lanes = {}
         for name, lane in sorted((auto or {}).items()):
