@@ -171,6 +171,11 @@ def _mock_env(home, profile):
         env["STEM_MOCK_DIFF_APPLY_FAILS"] = "1"
     if "add_fails_after" in profile:
         env["STEM_MOCK_ADD_FAILS_AFTER"] = str(profile["add_fails_after"])
+    if profile.get("tempo_changes"):
+        # [(beat, bpm), ...] after the first tempo
+        env["STEM_MOCK_TEMPO_CHANGES"] = ",".join(f"{b}:{v}" for b, v in profile["tempo_changes"])
+    if profile.get("lanes_follow_tempo"):
+        env["STEM_MOCK_LANES_FOLLOW_TEMPO"] = "1"
     return env
 
 

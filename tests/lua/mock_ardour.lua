@@ -67,6 +67,17 @@ local RT_QUEUE       = env("STEM_MOCK_RT_QUEUE") == "1"
 local SET_TEMPO_FAILS= env("STEM_MOCK_SET_TEMPO_FAILS") == "1"
 DIFF_APPLY_FAILS     = env("STEM_MOCK_DIFF_APPLY_FAILS") == "1"
 local ADD_FAILS_AFTER = tonumber(os.getenv("STEM_MOCK_ADD_FAILS_AFTER") or "")
+-- STEM_MOCK_TEMPO_CHANGES "beat:bpm[,beat:bpm...]": tempo changes after the
+-- first tempo (BPM, from beat 0). Positions convert through the whole map,
+-- the way timepos_t does in Ardour.
+TEMPO_CHANGES = {}
+for b, v in string.gmatch(os.getenv("STEM_MOCK_TEMPO_CHANGES") or "", "([%d%.]+):([%d%.]+)") do
+  TEMPO_CHANGES[#TEMPO_CHANGES+1] = { t = math.floor(tonumber(b) * 1920 + 0.5), bpm = tonumber(v) }
+end
+-- STEM_MOCK_LANES_FOLLOW_TEMPO "1": a tempo write moves automation points so
+-- they keep their beat, as 8.12 did live. Unset: they keep their sample, as
+-- 9.8 did live (LIVE_ARDOUR.md, 2026-10-04).
+local LANES_FOLLOW_TEMPO = env("STEM_MOCK_LANES_FOLLOW_TEMPO") == "1"
 
 EDITOR_HAS_MIDI_TAV = (ARDOUR_MAJOR == "9")
 
@@ -186,27 +197,68 @@ local function stateful_diff(obj)
 end
 
 -- ---------- Temporal ----------
+-- the tempo map: BPM from 0, then each of TEMPO_CHANGES (constant segments)
+local function segments()
+  local segs = { { t = 0, bpm = BPM } }
+  local ch = {}
+  for _, c in ipairs(TEMPO_CHANGES) do ch[#ch+1] = c end
+  table.sort(ch, function(a, b) return a.t < b.t end)
+  for _, c in ipairs(ch) do if c.t > 0 then segs[#segs+1] = c end end
+  return segs
+end
+-- ticks -> samples (session-absolute), exact through the map
+function map_t2s(ticks)
+  local segs, sec = segments(), 0.0
+  for i, g in ipairs(segs) do
+    local nxt = segs[i+1]
+    local hi = (nxt and nxt.t < ticks) and nxt.t or ticks
+    if hi > g.t then sec = sec + (hi - g.t) / 1920 * 60.0 / g.bpm end
+    if not nxt or ticks <= nxt.t then break end
+  end
+  return math.floor(sec * SR + 0.5)
+end
+function map_s2t(s)
+  local segs, t = segments(), 0.0
+  for i, g in ipairs(segs) do
+    local nxt = segs[i+1]
+    local seg_s0 = map_t2s(g.t)
+    local seg_s1 = nxt and map_t2s(nxt.t) or math.huge
+    if s <= seg_s1 or not nxt then
+      return math.floor(g.t + (s - seg_s0) / SR * g.bpm / 60.0 * 1920 + 0.5)
+    end
+  end
+  return 0
+end
+
 local Beats = {}
 Beats.__index = Beats
 local function mkbeats_ticks(t) return setmetatable({ticks=t}, Beats) end
 function Beats:to_ticks() return self.ticks end
 
 local tpos = {} ; tpos.__index = tpos
-function tpos:samples() return self.s end
 -- timepos_t:beats() is bound in both (luabindings.cc:698 in 8.12, :737 in
--- 9.8). A position made from samples converts at the mock's constant tempo.
+-- 9.8). A position made from samples converts through the mock's tempo map.
 function tpos:beats()
   if self.ticks then return mkbeats_ticks(self.ticks) end
-  return mkbeats_ticks(math.floor(self.s * BPM * 1920 / (60.0 * SR) + 0.5))
+  return mkbeats_ticks(map_s2t(self.s))
 end
+-- a beat-time position's sample is where the map puts it NOW
+function tpos:samples() if self.ticks then return map_t2s(self.ticks) end return self.s end
 local function mktpos(s, ticks) return setmetatable({s=s, ticks=ticks},tpos) end
 local tcnt = {} ; tcnt.__index = tcnt
-function tcnt:samples() return self.s end
+function tcnt:samples()
+  if self.ticks and self.pos_ticks then return map_t2s(self.pos_ticks + self.ticks) - map_t2s(self.pos_ticks) end
+  return self.s
+end
 -- domain: 0 = AudioTime, 1 = BeatTime (the values real 8.12 / 9.8 report for
 -- Temporal.TimeDomain.AudioTime / .BeatTime)
 function tcnt:time_domain() return self.domain or 0 end
--- timecnt_t:beats() (luabindings.cc:773 in 9.8): at the mock's constant tempo
-function tcnt:beats() return mkbeats_ticks(math.floor(self.s * BPM * 1920 / (60.0 * SR) + 0.5)) end
+-- timecnt_t:beats() (luabindings.cc:773 in 9.8): through the map, from its position
+function tcnt:beats()
+  if self.ticks then return mkbeats_ticks(self.ticks) end
+  local p = self.pos_s or 0
+  return mkbeats_ticks(map_s2t(p + self.s) - map_s2t(p))
+end
 function tcnt:str() return (self.domain == 1 and "b" or "a") .. tostring(self.ticks or self.s) end
 local function mktcnt(s, domain, ticks) return setmetatable({s=s, domain=domain, ticks=ticks},tcnt) end
 
@@ -235,6 +287,20 @@ local function mk_tempomap(get_bpm, set_bpm)
   }
 end
 
+-- a change to the tempo map; with LANES_FOLLOW_TEMPO every automation point
+-- keeps its beat (8.12), otherwise its sample (9.8)
+function retime(fn)
+  if not LANES_FOLLOW_TEMPO or not ROUTES then fn() return end
+  local saved = {}
+  for _, r in ipairs(ROUTES) do
+    for _, c in ipairs({ r._gain, r._pan }) do
+      for _, e in ipairs(c._al._ev) do saved[#saved+1] = { e = e, t = map_s2t(e.s) } end
+    end
+  end
+  fn()
+  for _, x in ipairs(saved) do x.e.s = map_t2s(x.t) end
+end
+
 local live_map = mk_tempomap(function() return BPM end, function(v) BPM = v end)
 local WRITE_COPY = nil
 local function tempo_now() return BPM end
@@ -249,14 +315,18 @@ Temporal = {
       -- a beat-time position (timepos_t::from_ticks, bound in both)
       from_ticks = function(ticks)
           assert(math.type(ticks) == "integer", "timepos_t.from_ticks(int64): got " .. tostring(ticks))
-          return mktpos(math.floor(ticks * SR * 60.0 / (BPM * 1920) + 0.5), ticks)
+          return mktpos(map_t2s(ticks), ticks)
       end,
     }, {__call=function(_,s) return mktpos(s) end}),
   timecnt_t = setmetatable({
       -- a beat-time count (bound in both 8.12 and 9.8)
       from_ticks = function(ticks, pos)
           assert(math.type(ticks) == "integer", "timecnt_t.from_ticks(int64): got " .. tostring(ticks))
-          return mktcnt(math.floor(ticks * SR * 60.0 / (BPM * 1920) + 0.5), 1, ticks)
+          local p = 0
+          if pos then p = pos.ticks or map_s2t(pos.s) end
+          local c = mktcnt(map_t2s(p + ticks) - map_t2s(p), 1, ticks)
+          c.pos_ticks = p
+          return c
       end,
     }, {__call=function(_,s) return mktcnt(s, 0) end}),
   TimeDomain = { AudioTime = 0, BeatTime = 1 },
@@ -271,7 +341,7 @@ Temporal = {
     end,
     update = function(tm)
         rec("TempoMap.update")
-        if WRITE_COPY then BPM = WRITE_COPY.bpm end
+        if WRITE_COPY then local v = WRITE_COPY.bpm retime(function() BPM = v end) end
         WRITE_COPY = nil
     end,
     abort_update = function() rec("TempoMap.abort_update") WRITE_COPY = nil end,
@@ -343,10 +413,14 @@ end
 -- times are SOURCE-relative, as in real Ardour: a note at source tick t plays
 -- at timeline tick pos_ticks - start_ticks + t. Measured live on 8.12: a
 -- hand-drawn region at b492 played Stem's "beat 0" note 0.26 beats late.
-local function ticks_to_samples(t) return math.floor(t * 60.0 * SR / (BPM * 1920) + 0.5) end
-local function mkregion(len_samples, pos_ticks, start_ticks)
+local function ticks_to_samples(t) return map_t2s(t) end
+-- len_samples: the region's length in samples at its position (converted to
+-- beats once, through the map); len_ticks, when given, is the length itself.
+local function mkregion(len_samples, pos_ticks, start_ticks, len_ticks)
   local r
   local mdl = mkmodel()
+  pos_ticks = pos_ticks or 0
+  if not len_ticks then len_ticks = map_s2t(map_t2s(pos_ticks) + len_samples) - pos_ticks end
   r = {
     name=function() return "Stem Region" end,
     position=function() return mktpos(ticks_to_samples(r._pos), r._pos) end,
@@ -357,27 +431,35 @@ local function mkregion(len_samples, pos_ticks, start_ticks)
     -- 8.12 and 9.8: length():str() is "b<ticks>@b0" and set_length() with an
     -- AUDIO-time count is accepted without error and changes nothing. Only a
     -- beat-time count (timecnt_t.from_ticks) resizes the region.
-    length=function() return mktcnt(r._len, 1) end,
+    -- The length is kept in ticks (_lt); its samples are where the map puts
+    -- the region's end now.
+    length=function()
+        local c = mktcnt(map_t2s(r._pos + r._lt) - map_t2s(r._pos), 1, r._lt)
+        c.pos_ticks = r._pos
+        return c
+    end,
     set_length=function(self,c)
         if (c.domain or 0) ~= 1 then
             rec("region:set_length IGNORED (audio-time count on a beat-time region)="..tostring(c.s))
             return
         end
-        rec("region:set_length="..tostring(c.s)) r._len=c.s
+        r._lt = c.ticks
+        rec("region:set_length="..tostring(r.length():samples()))
     end,
     to_midiregion=function() return r end,
     isnil=function() return false end,
     model=function() return mdl end,
     midi_source=function() return { model=function() return mdl end } end,
-    _len = len_samples,
+    _lt = len_ticks,
     _model = mdl,
   }
-  r._get_state = function() return { len = r._len, pos = r._pos } end
-  r._set_state = function(s) r._len = s.len; r._pos = s.pos end
+  r._len_samples = function() return map_t2s(r._pos + r._lt) - map_t2s(r._pos) end
+  r._get_state = function() return { lt = r._lt, pos = r._pos } end
+  r._set_state = function(s) r._lt = s.lt; r._pos = s.pos end
   -- Region::set_position (bound in both). Beat-time positions keep ticks.
   r.set_position = function(self, tp)
     rec("region:set_position")
-    r._pos = tp.ticks or math.floor(tp.s * BPM * 1920 / (60.0 * SR) + 0.5)
+    r._pos = tp.ticks or map_s2t(tp.s)
   end
   -- Layering, as Playlist::relayer does it (playlist.cc, the same in 8.12
   -- and 9.8): regions are taken in layering-index order (the order they were
@@ -398,7 +480,7 @@ local function mkregion(len_samples, pos_ticks, start_ticks)
   r.lower_to_bottom = function() if r._in_pl then r._in_pl._to_end(r, -1) end end
   r.raise_to_top = function() if r._in_pl then r._in_pl._to_end(r, 1) end end
   r._clone = function(fork)
-    local c = mkregion(r._len, r._pos, r._start)
+    local c = mkregion(nil, r._pos, r._start, r._lt)
     c._cloned = true
     if fork then
       for _, n in ipairs(r._model.notes) do
@@ -412,6 +494,28 @@ local function mkregion(len_samples, pos_ticks, start_ticks)
     end
     return c
   end
+  return make_stateful(r)
+end
+
+function mkaudioregion(pos_samples, len_samples)
+  local r
+  r = {
+    _audio = true, _ps = pos_samples, _ls = len_samples,
+    name=function() return "loop" end,
+    position=function() return mktpos(r._ps) end,
+    start=function() return mktpos(0) end,
+    length=function() local c = mktcnt(r._ls, 0) c.pos_s = r._ps return c end,
+    set_length=function(self, c) r._ls = c:samples() end,
+    to_midiregion=function() return nilptr() end,
+    isnil=function() return false end,
+    layer=function() return 0 end,
+    opaque=function() return true end,
+    muted=function() return false end,
+  }
+  r.set_position = function(self, tp) rec("region:set_position") r._ps = tp:samples() end
+  r._get_state = function() return { ps = r._ps, ls = r._ls } end
+  r._set_state = function(s) r._ps = s.ps; r._ls = s.ls end
+  r._clone = function(fork) local c = mkaudioregion(r._ps, r._ls) c._cloned = true return c end
   return make_stateful(r)
 end
 
@@ -435,7 +539,7 @@ local function mkplaylist()
     r._in_pl = pl
     pl.regions[#pl.regions+1] = r
   end
-  local function len_ticks(r) return math.floor(r._len * BPM * 1920 / (60.0 * SR) + 0.5) end
+  local function len_ticks(r) return r._lt end
   pl._relayer = function()
     local order = {}
     for _, r in ipairs(pl.regions) do order[#order+1] = r end
@@ -817,7 +921,7 @@ if HAVE_FORK then
   ARDOUR.LuaAPI.ensure_midi_region = function(sess, mt, beats)
       rec("fork:ensure_midi_region")
       local pl = mt:playlist()
-      local r = mkregion(math.ceil(beats * (60.0/BPM) * SR))
+      local r = mkregion(nil, 0, 0, math.floor(beats * 1920 + 0.5))
       hist_begin("create MIDI region", "ARDOUR_BEGIN:")
       pl.to_stateful().clear_changes()
       pl:add_region(r)
@@ -829,7 +933,7 @@ if HAVE_FORK then
       rec("fork:set_session_tempo="..bpm)
       local before = BPM
       hist_begin("Set Tempo", "ARDOUR_BEGIN:")
-      BPM = bpm
+      retime(function() BPM = bpm end)
       hist_commit({ name = "TempoCommand",
                     undo = function() BPM = before end,
                     redo = function() BPM = bpm end }, "ARDOUR_COMMIT")
@@ -921,12 +1025,30 @@ function USER.draw_automation(a)
   c._al._user_add(a.samples, a.value)
 end
 function USER.set_mute(a) find(a.track)._mute._v = a.value end
-function USER.set_tempo(a) BPM = a.bpm end   -- tempo dialog without undo, as the snippet does
+function USER.set_tempo(a) retime(function() BPM = a.bpm end) end   -- tempo dialog without undo, as the snippet does
+function USER.add_audio_track(a) ROUTES[#ROUTES+1] = mkroute(a.name, "audio") end
+-- a tempo change later in the song (the tempo marker a user adds in the ruler)
+function USER.add_tempo(a)
+  retime(function()
+    TEMPO_CHANGES[#TEMPO_CHANGES+1] = { t = beats_ticks(a.beat), bpm = a.bpm }
+  end)
+end
+-- an audio region (a dropped-in loop): kept in AUDIO time, position and
+-- length in samples, as Ardour keeps audio regions
+function USER.add_audio_region(a)
+  local r = find(a.track)
+  hist_begin("add region", "ARDOUR_BEGIN:")
+  r._pl.to_stateful().clear_changes()
+  local pos = a.position_samples or map_t2s(beats_ticks(a.position_beats or 0))
+  r._pl:add_region(mkaudioregion(pos, a.length_samples))
+  hist_add(stateful_diff(r._pl))
+  hist_commit(nil, "ARDOUR_COMMIT")
+end
 function USER.resize_region(a)
   local region = find(a.track)._pl.regions[1]
   hist_begin("trim region", "ARDOUR_BEGIN:")
   region.to_stateful().clear_changes()
-  region._len = a.samples
+  region._lt = map_s2t(map_t2s(region._pos) + a.samples) - region._pos
   hist_add(stateful_diff(region))
   hist_commit(nil, "ARDOUR_COMMIT")
 end
@@ -938,7 +1060,7 @@ function USER.stack_region(a)
   local r = find(a.track)
   hist_begin("add region", "ARDOUR_BEGIN:")
   r._pl.to_stateful().clear_changes()
-  local reg = mkregion(math.floor((a.length_beats or 4) * 60.0 * SR / BPM + 0.5), beats_ticks(a.position_beats or 0), 0)
+  local reg = mkregion(nil, beats_ticks(a.position_beats or 0), 0, beats_ticks(a.length_beats or 4))
   for _, n in ipairs(a.notes or {}) do
     reg._model.notes[#reg._model.notes+1] = mknote(0, mkbeats_ticks(beats_ticks(n[2]) - reg._pos),
         mkbeats_ticks(beats_ticks(n[3] or 1)), n[1], 100)
@@ -1003,6 +1125,10 @@ function mock_state_json()
     local regions = {}
     for _, g in ipairs(r._pl.regions) do
       local notes = {}
+      if g._audio then
+        regions[#regions+1] = { audio = true, pos_samples = g._ps, length_samples = g._ls }
+        goto next_region
+      end
       for _, n in ipairs(g._model.notes) do
         notes[#notes+1] = { pitch = n:note(), start = n:time():to_ticks(),
                             length = n:length():to_ticks(), velocity = n:velocity(),
@@ -1012,8 +1138,9 @@ function mock_state_json()
         if a.start ~= b.start then return a.start < b.start end
         if a.pitch ~= b.pitch then return a.pitch < b.pitch end
         return a.velocity < b.velocity end)
-      regions[#regions+1] = { length = g._len, notes = notes, pos = g._pos, start = g._start,
+      regions[#regions+1] = { length = g._len_samples(), length_ticks = g._lt, notes = notes, pos = g._pos, start = g._start,
                               layer = g:layer(), muted = g._muted, opaque = g._opaque }
+      ::next_region::
     end
     local inst = r:the_instrument()
     local function lane(c) return { state = c._auto, points = c._al._points() } end

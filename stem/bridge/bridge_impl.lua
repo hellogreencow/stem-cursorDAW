@@ -505,6 +505,30 @@ local function beats_to_ticks (b)
     return math.floor (b * TPB + 0.5)
 end
 
+-- ----------------------------------------------------------------------
+-- beats <-> samples through Ardour's tempo map
+-- ----------------------------------------------------------------------
+-- Positions are session-absolute. timepos_t converts with the session's
+-- whole tempo map (timepos_t.from_ticks(..):samples() and
+-- timepos_t(samples):beats(), bound in 8.12 and 9.8), so a song with a tempo
+-- change gets the right sample for every beat. The old code multiplied by
+-- the tempo at the session start, which is only right before the first
+-- tempo change. The constant-tempo formula stays as the fallback for a build
+-- where those calls fail.
+local function tick_to_sample (ticks)
+    local t = math.floor (ticks + 0.5)
+    local ok, v = pcall (function () return Temporal.timepos_t.from_ticks (to_int (t)):samples () end)
+    if ok and type (v) == "number" then return v end
+    return math.floor (t / TPB * (60.0 / tempo_bpm ()) * sample_rate () + 0.5)
+end
+
+local function sample_to_tick (samples)
+    local x = math.floor (samples + 0.5)
+    local ok, v = pcall (function () return Temporal.timepos_t (to_int (x)):beats ():to_ticks () end)
+    if ok and type (v) == "number" then return v end
+    return math.floor (x * tempo_bpm () * TPB / (60.0 * sample_rate ()) + 0.5)
+end
+
 local function ticks_to_beats_obj (t)
     local whole = math.floor (t / TPB)
     return Temporal.Beats (to_int (whole), to_int (t - whole * TPB))
@@ -685,8 +709,24 @@ local function bar_ceil_beats (beats)
     return math.max (BEATS_PER_BAR, math.ceil (beats / BEATS_PER_BAR - 1e-9) * BEATS_PER_BAR)
 end
 
-local function samples_for_beats (beats)
-    return math.ceil (bar_ceil_beats (beats) * (60.0 / tempo_bpm ()) * sample_rate ())
+-- a region length that ends on a bar line, in ticks
+local function bar_ticks_for_beats (beats)
+    return beats_to_ticks (bar_ceil_beats (beats))
+end
+
+-- A region's length in ticks. MIDI regions keep their length in beat time
+-- (live 8.12 and 9.8: region:length():str() reads "b9600@b0"), so this is
+-- exact for them; anything else is converted through the tempo map at the
+-- region's own position.
+local function region_len_ticks (region)
+    local ok, t = pcall (function () return region:length ():beats ():to_ticks () end)
+    local beat_domain = false
+    pcall (function ()
+        beat_domain = region:length ():time_domain () == Temporal.TimeDomain.BeatTime
+    end)
+    if ok and type (t) == "number" and beat_domain then return t end
+    local pos = region:position ():samples ()
+    return sample_to_tick (pos + region:length ():samples ()) - sample_to_tick (pos)
 end
 
 -- A length for region:set_length in the REGION'S OWN time domain.
@@ -697,40 +737,42 @@ end
 -- accepted without error and silently does nothing on such a region, so
 -- "growing" the region to fit notes past its end left it at its old length and
 -- those notes were written outside it: invisible and inaudible. A beat-time
--- count (Temporal.timecnt_t.from_ticks, bound in both) is honoured. Samples
--- convert to ticks at the session tempo, the same constant-tempo assumption
--- samples_for_beats makes.
-local function length_for_region (region, samples)
+-- count (Temporal.timecnt_t.from_ticks, bound in both) is honoured.
+--
+-- Lengths are asked for in ticks. They used to be samples converted at the
+-- tempo of the session start, and the read-back compared samples, so on a
+-- song with a tempo change before the region's end the region grew to the
+-- wrong length, or the check refused a resize that had worked.
+local function length_for_region (region, ticks)
     local beat_domain = false
     pcall (function ()
         beat_domain = region:length ():time_domain () == Temporal.TimeDomain.BeatTime
     end)
     if beat_domain then
-        local ticks = math.floor (samples * tempo_bpm () * TPB / (60.0 * sample_rate ()) + 0.5)
         return Temporal.timecnt_t.from_ticks (to_int (ticks), region:position ())
     end
-    return Temporal.timecnt_t (samples)
+    local p = sample_to_tick (region:position ():samples ())
+    return Temporal.timecnt_t (to_int (tick_to_sample (p + ticks) - tick_to_sample (p)))
 end
 
 -- Grow (or shrink back) a region as its own reversible command (region length
 -- is a Stateful property; StatefulDiffCommand is Ardour's record for it).
--- Returns the old length and the length actually reached, both in samples.
+-- Returns the old length and the length actually reached, both in ticks.
 -- A set_length that does not take is an error, never a silent no-op: the
 -- transaction then rolls back and the caller writes nothing.
-local function extend_region (region, samples, label)
-    local old = region:length ():samples ()
-    local tolerance = math.ceil (sample_rate () * 60.0 / (tempo_bpm () * TPB)) + 1  -- one tick
+local function extend_region (region, ticks, label)
+    local old = region_len_ticks (region)
     in_transaction (label, function (tx)
         tx.before (region)
-        region:set_length (length_for_region (region, samples))
-        local now = region:length ():samples ()
-        if math.abs (now - samples) > tolerance then
-            error (string.format ("Ardour did not resize the MIDI region (asked for %d samples, "
-                .. "it is still %d)", samples, now), 0)
+        region:set_length (length_for_region (region, ticks))
+        local now = region_len_ticks (region)
+        if math.abs (now - ticks) > 1 then
+            error (string.format ("Ardour did not resize the MIDI region (asked for %s beats, "
+                .. "it is still %s)", tostring (ticks / TPB), tostring (now / TPB)), 0)
         end
         tx.after (region)
     end)
-    return old, region:length ():samples ()
+    return old, region_len_ticks (region)
 end
 
 local function remove_region_reversibly (mt, region, label)
@@ -1275,8 +1317,9 @@ local function track_regions (track)
     return out
 end
 
+-- a session-absolute sample position as a beat
 local function samples_to_beats (s)
-    return s * tempo_bpm () / (60.0 * sample_rate ())
+    return sample_to_tick (s) / TPB
 end
 
 local function region_info (r, index)
@@ -1284,7 +1327,7 @@ local function region_info (r, index)
     local midi = is_midi_region (r)
     local pos_beat = frame.ok and (frame.pos / TPB) or samples_to_beats (r:position ():samples ())
     local len_beats
-    if frame.len then len_beats = frame.len / TPB else len_beats = samples_to_beats (r:length ():samples ()) end
+    if frame.len then len_beats = frame.len / TPB else len_beats = region_len_ticks (r) / TPB end
     local notes = 0
     if midi then
         local mm = region_model (r:to_midiregion ())
@@ -1355,17 +1398,16 @@ end
 
 -- A position for Region::set_position / Playlist::add_region in the region's
 -- own time domain: beat time for MIDI (as Ardour keeps them, LIVE_ARDOUR.md),
--- audio time (samples at the session tempo) for audio.
+-- audio time for audio (the sample the tempo map puts that beat on).
 local function timepos_for (r, ticks)
     if is_midi_region (r) then return Temporal.timepos_t.from_ticks (to_int (ticks)) end
-    local samples = math.floor (ticks / TPB * (60.0 / tempo_bpm ()) * sample_rate () + 0.5)
-    return Temporal.timepos_t (to_int (samples))
+    return Temporal.timepos_t (to_int (tick_to_sample (ticks)))
 end
 
 local function region_pos_ticks (r)
     local f = region_frame (r)
     if f.ok then return f.pos end
-    return math.floor (samples_to_beats (r:position ():samples ()) * TPB + 0.5)
+    return sample_to_tick (r:position ():samples ())
 end
 
 local function find_region_by_key (track, key)
@@ -1457,19 +1499,35 @@ function handlers.duplicate_region (args)
     end
     local region, idx = region_ref (track, args, "duplicate_region")
     local at_ticks
-    local len_ticks
-    do
-        local f = region_frame (region)
-        len_ticks = f.len or math.floor (samples_to_beats (region:length ():samples ()) * TPB + 0.5)
-    end
+    local len_ticks = region_len_ticks (region)
     if len_ticks <= 0 then fail ("duplicate_region: the region has no length") end
+    local midi = is_midi_region (region)
+    local len_samples = region:length ():samples ()
     if args.at_beat ~= nil then
         local at = tonumber (args.at_beat)
         if not finite (at) or at < 0 then fail ("duplicate_region: bad at_beat " .. tostring (args.at_beat)) end
         at_ticks = beats_to_ticks (at)
-    else
+    elseif midi then
         at_ticks = region_pos_ticks (region) + len_ticks
+    else
+        at_ticks = sample_to_tick (region:position ():samples () + len_samples)
     end
+    -- Where copy k goes. MIDI regions keep beat time, so copies sit a
+    -- region-length in beats apart. An audio region keeps its length in
+    -- samples, so its copies go end to end in samples: across a tempo change
+    -- the same audio spans a different number of beats, and spacing by beats
+    -- would leave gaps or overlaps.
+    local targets = {}
+    local at_sample = tick_to_sample (at_ticks)
+    for k = 0, times - 1 do
+        if midi then
+            targets[k + 1] = { ticks = at_ticks + k * len_ticks }
+        else
+            local smp = at_sample + k * len_samples
+            targets[k + 1] = { ticks = sample_to_tick (smp), samples = smp }
+        end
+    end
+    local end_ticks = midi and (at_ticks + times * len_ticks) or sample_to_tick (at_sample + times * len_samples)
     assert_no_open_command ()
 
     local pl = track:playlist ()
@@ -1480,7 +1538,9 @@ function handlers.duplicate_region (args)
         for k = 0, times - 1 do
             local copy = ARDOUR.RegionFactory.clone_region (region, true, true)
             if not copy or copy:isnil () then error ("Ardour did not copy the region", 0) end
-            pl:add_region (copy, timepos_for (copy, at_ticks + k * len_ticks), 1, false)
+            local tg = targets[k + 1]
+            local pos = tg.samples and Temporal.timepos_t (to_int (tg.samples)) or timepos_for (copy, tg.ticks)
+            pl:add_region (copy, pos, 1, false)
         end
         tx.after (pl)
     end)
@@ -1506,7 +1566,7 @@ function handlers.duplicate_region (args)
     local bad = (#copies ~= times) and string.format ("%d copies appeared, %d were asked for", #copies, times) or nil
     if not bad then
         for k, c in ipairs (copies) do
-            local want = at_ticks + (k - 1) * len_ticks
+            local want = targets[k].ticks
             if math.abs (c.pos - want) > ONE_TICK + 1 then
                 bad = string.format ("copy %d is at beat %s instead of %s", k, tostring (c.pos / TPB),
                                      tostring (want / TPB))
@@ -1539,7 +1599,7 @@ function handlers.duplicate_region (args)
     end
     return { ok = true, action_id = action_id, undoable = true, copies = #copies,
              region_id = region_key (region), copy_region_ids = ids,
-             copy_start_beats = placed, end_beat = (at_ticks + times * len_ticks) / TPB }
+             copy_start_beats = placed, end_beat = end_ticks / TPB }
 end
 
 function handlers.repair_midi_region (args)
@@ -1559,11 +1619,11 @@ function handlers.repair_midi_region (args)
                     if finish > max_beat then max_beat = finish end
                 end
             end
-            local samples = samples_for_beats (max_beat)
-            if region:length ():samples () < samples then
+            local want = bar_ticks_for_beats (max_beat)
+            if region_len_ticks (region) < want then
                 -- was a bare set_length: invisible to Ardour's undo. Now a
                 -- StatefulDiffCommand in a named command, like a GUI trim.
-                local old, reached = extend_region (region, samples, "Stem: repair MIDI region")
+                local old, reached = extend_region (region, want, "Stem: repair MIDI region")
                 undo_steps[#undo_steps + 1] = { region = region, old = old, new = reached }
                 repaired = repaired + 1
             end
@@ -1574,7 +1634,7 @@ function handlers.repair_midi_region (args)
         out.action_id = journal_push ("repair MIDI regions (" .. repaired .. ")", {
             check = function ()
                 for _, s in ipairs (undo_steps) do
-                    if s.region:length ():samples () ~= s.new then
+                    if math.abs (region_len_ticks (s.region) - s.new) > 1 then
                         return false, "a repaired region has been resized since"
                     end
                 end
@@ -1609,13 +1669,13 @@ end
 -- existing region is extend_region's StatefulDiffCommand. The returned info
 -- says what was done so the caller's journal entry can reverse it.
 local function get_or_make_region (route, mt, beats_needed)
-    local required_samples = samples_for_beats (beats_needed)
-    local info = { created = false, old_len = nil, new_len = nil }
+    local required_ticks = bar_ticks_for_beats (beats_needed)
+    local info = { created = false, old_len = nil, new_len = nil }   -- lengths in ticks
 
     local region, mr = first_midi_region (mt)
     if region then
-        if region:length ():samples () < required_samples then
-            info.old_len, info.new_len = extend_region (region, required_samples, "Stem: extend MIDI region")
+        if region_len_ticks (region) < required_ticks then
+            info.old_len, info.new_len = extend_region (region, required_ticks, "Stem: extend MIDI region")
         end
         return mr, nil, info, region
     end
@@ -1650,7 +1710,9 @@ local function get_or_make_region (route, mt, beats_needed)
     if not mtav then
         return nil, "to_midi_time_axis_view returned nil (not a MIDI track view?)"
     end
-    mtav:add_region (Temporal.timepos_t (0), Temporal.timecnt_t (required_samples), true)
+    -- the region starts at 0, so its length in samples is where the tempo
+    -- map puts its last beat
+    mtav:add_region (Temporal.timepos_t (0), Temporal.timecnt_t (to_int (tick_to_sample (required_ticks))), true)
 
     local r3, mr3 = first_midi_region (mt)
     if r3 then
@@ -1724,8 +1786,7 @@ end
 
 local function frame_len_ticks (g)
     if g.frame.len then return g.frame.len end
-    local samples = g.region:length ():samples ()
-    return math.floor (samples * tempo_bpm () * TPB / (60.0 * sample_rate ()) + 0.5)
+    return region_len_ticks (g.region)
 end
 
 -- ----------------------------------------------------------------------
@@ -1800,10 +1861,6 @@ end
 local function hidden_reason (by)
     if by == "muted" then return "its region is muted" end
     return string.format ("under the region at beat %s (layer %d)", tostring (by.frame.pos / TPB), by.layer)
-end
-
-local function ticks_to_samples (t)
-    return math.ceil (t / TPB * (60.0 / tempo_bpm ()) * sample_rate ())
 end
 
 -- index into regs for a note starting at absolute tick t.
@@ -1886,7 +1943,7 @@ local function plan_groups (regs, values, track_id, what)
             end
         end
         grp.src = to_source_frame (grp.values, g.frame, track_id, what)
-        grp.grow_samples = new_len and ticks_to_samples (new_len) or nil
+        grp.grow_ticks = new_len
         out[#out + 1] = grp
     end
     return out
@@ -1910,7 +1967,7 @@ local function note_edit_entry (label, mt, region, mr, added, removed, info)
                         .. "changed or deleted since; not undoing over your edit", missing, #added)
                 end
             end
-            if info.old_len and region:length ():samples () ~= info.new_len then
+            if info.old_len and math.abs (region_len_ticks (region) - info.new_len) > 1 then
                 return false, "the region has been resized since Stem grew it"
             end
             if info.created and #removed == 0 then
@@ -1965,8 +2022,8 @@ local function apply_groups (label, mt, groups, removals)
         for _, grp in ipairs (groups) do
             local g = grp.g
             local info = grp.info or { created = false }
-            if grp.grow_samples and g.region:length ():samples () < grp.grow_samples then
-                info.old_len, info.new_len = extend_region (g.region, grp.grow_samples,
+            if grp.grow_ticks and region_len_ticks (g.region) < grp.grow_ticks then
+                info.old_len, info.new_len = extend_region (g.region, grp.grow_ticks,
                                                             "Stem: extend MIDI region")
             end
             local entry_removed = (removals and removals[g]) or {}
@@ -2229,7 +2286,7 @@ function handlers.replace_midi_notes (args)
     local live = {}
     for _, grp in ipairs (groups) do
         if #grp.src > 0 or (removals[grp.g] and #removals[grp.g] > 0) then
-            if #grp.src == 0 then grp.grow_samples = nil end
+            if #grp.src == 0 then grp.grow_ticks = nil end
             live[#live + 1] = grp
         end
     end
@@ -2424,6 +2481,9 @@ function handlers.import_audio (args)
     }
 end
 
+-- defined with the automation code below
+local snapshot_timeline, realign_timeline
+
 function handlers.set_tempo (args)
     local bpm = tonumber (args.bpm)
     if not finite (bpm) or bpm <= 0 then fail ("bad bpm: " .. tostring (args.bpm)) end
@@ -2442,6 +2502,8 @@ function handlers.set_tempo (args)
               .. "could not be undone; not changing it")
     end
     assert_no_open_command ()
+    -- where every curve point and audio region sits in beats, before the change
+    local before = snapshot_timeline ()
 
     local function write_fork (value)
         local ok, rv = pcall (function ()
@@ -2492,6 +2554,7 @@ function handlers.set_tempo (args)
     end
 
     local set_to = tempo_bpm ()
+    local kept = realign_timeline (before)
     local action_id = journal_push ("set tempo " .. prior .. " -> " .. bpm, {
         check = function ()
             local now = tempo_bpm ()
@@ -2503,13 +2566,17 @@ function handlers.set_tempo (args)
         end,
         inverse = function ()
             if near (tempo_bpm (), prior) then return end
-            if via == "fork" and write_fork (prior) then return end
-            write_stock (prior)
+            local snap = snapshot_timeline ()
+            if not (via == "fork" and write_fork (prior)) then write_stock (prior) end
+            realign_timeline (snap)
         end,
     })
     return { ok = true, bpm = bpm, via = via, previous_bpm = prior,
              action_id = action_id, undoable = true,
-             on_ardour_undo_stack = (via == "fork") }
+             on_ardour_undo_stack = (via == "fork"),
+             automation_kept_on_beat = kept.moved,
+             automation_followed_by_ardour = kept.followed,
+             audio_regions_off_beat = kept.regions_off_beat }
 end
 
 -- Controllable writes are never on Ardour's undo stack (see UNDO above), so
@@ -2688,6 +2755,107 @@ local function same_events (a, b)
     return true
 end
 
+-- the list holds exactly these events (nothing on Ardour's history)
+local function fill_lane (al, events)
+    al:clear_list ()
+    for _, e in ipairs (events) do
+        al:add (Temporal.timepos_t (to_int (e.s)), e.v, false, false)
+    end
+end
+
+-- ----------------------------------------------------------------------
+-- keeping the timeline on its beats through a tempo change
+-- ----------------------------------------------------------------------
+-- LIVE (2026-10-04, LIVE_ARDOUR.md): set the tempo to 90 after a pan point at
+-- beat 8 of a 120 BPM session. Ardour 8.12 moved the point to stay on beat 8;
+-- Ardour 9.8 left it at the same sample, which is beat 6 at the new tempo. So
+-- on 9.x every curve written before "slow it down to 90" slid off its bars:
+-- a fade over bars 1-4 became a fade over bars 1-3.
+--
+-- set_tempo now reads every gain and pan lane in beats before the change,
+-- and after it puts back on its beats any lane Ardour left where it was. A
+-- lane Ardour moved itself (8.12) is left alone, and so is one that changed
+-- in some other way. The lane rewrite is not a command on Ardour's history,
+-- like the stock tempo write it goes with (see set_tempo).
+--
+-- Audio regions keep their position in time, as Ardour keeps them. They are
+-- not moved; the ones whose beat changed are reported, so the agent can say
+-- so or move them on purpose.
+local function events_on_ticks (a, ticks)
+    if #a ~= #ticks then return false end
+    for i = 1, #a do
+        if math.abs (sample_to_tick (a[i].s) - ticks[i].t) > 1
+           or math.abs (a[i].v - ticks[i].v) > 1e-9 then return false end
+    end
+    return true
+end
+
+local function with_ticks (events)
+    local out = {}
+    for i, e in ipairs (events) do out[i] = { s = e.s, v = e.v, t = sample_to_tick (e.s) } end
+    return out
+end
+
+local function events_at_ticks (tev)
+    local out = {}
+    for i, e in ipairs (tev) do out[i] = { s = tick_to_sample (e.t), v = e.v } end
+    return out
+end
+
+snapshot_timeline = function ()
+    local snap = { lanes = {}, regions = {} }
+    for r in Session:get_routes ():iter () do
+        for _, p in ipairs ({ "gain", "pan" }) do
+            local ok, c = pcall (automation_control, r, p)
+            if ok then
+                local ev = lane_events (c:alist ())
+                if #ev > 0 then
+                    snap.lanes[#snap.lanes + 1] = { key = object_key (r), name = r:name (),
+                                                    parameter = p, events = with_ticks (ev) }
+                end
+            end
+        end
+        local tr = r:to_track ()
+        if not tr:isnil () and tr:to_midi_track ():isnil () then
+            pcall (function ()
+                for g in tr:playlist ():region_list ():iter () do
+                    snap.regions[#snap.regions + 1] = { track = r:name (), region = g, key = region_key (g),
+                        t = sample_to_tick (g:position ():samples ()) }
+                end
+            end)
+        end
+    end
+    return snap
+end
+
+realign_timeline = function (snap)
+    local moved, followed = {}, 0
+    for _, L in ipairs (snap.lanes) do
+        local r = route_by_key (L.key)
+        local ok, c = false, nil
+        if r then ok, c = pcall (automation_control, r, L.parameter) end
+        if ok then
+            local al = c:alist ()
+            local now = lane_events (al)
+            if events_on_ticks (now, L.events) then
+                followed = followed + 1                 -- Ardour moved it (8.12)
+            elseif same_events (now, L.events) then
+                fill_lane (al, events_at_ticks (L.events))
+                moved[#moved + 1] = { track = L.name, parameter = L.parameter, points = #L.events }
+            end
+        end
+    end
+    local off = {}
+    for _, g in ipairs (snap.regions) do
+        local okp, t = pcall (function () return sample_to_tick (g.region:position ():samples ()) end)
+        if okp and math.abs (t - g.t) > 1 then
+            off[#off + 1] = { track = g.track, region_id = g.key,
+                              was_beat = g.t / TPB, now_beat = t / TPB }
+        end
+    end
+    return { moved = moved, followed = followed, regions_off_beat = off }
+end
+
 local function lane_points (parameter, events)
     local pts = {}
     for _, e in ipairs (events) do
@@ -2718,13 +2886,6 @@ end
 
 -- replace the list's contents with events, as ONE reversible command in
 -- Ardour's history (MementoCommand: the list's XML before and after)
-local function fill_lane (al, events)
-    al:clear_list ()
-    for _, e in ipairs (events) do
-        al:add (Temporal.timepos_t (to_int (e.s)), e.v, false, false)
-    end
-end
-
 local function rewrite_lane (al, events, name)
     local before_events = lane_events (al)
     local before = al:get_state ()
@@ -2820,13 +2981,20 @@ function handlers.write_automation (args)
     if want_state ~= prior_state then ctrl:set_automation_state (want_state) end
 
     local written = lane_events (al)
+    -- The same points in beats. After a tempo change the lane holds them at
+    -- other samples (moved by Ardour on 8.12, by set_tempo on 9.x), and that
+    -- is still exactly Stem's curve. LIVE (2026-10-04, 8.12): undo after a
+    -- tempo change refused, because the lane no longer held the samples Stem
+    -- had written. The prior points go back on their beats for the same reason.
+    local written_t, prior_t = with_ticks (written), with_ticks (prior)
     local action_id = journal_push (label, {
         check = function ()
             local r = route_by_key (key)
             if not r then return false, "that track is gone" end
             local ok, c = pcall (automation_control, r, parameter)
             if not ok then return false, tostring (c) end
-            if not same_events (lane_events (c:alist ()), written) then
+            local now = lane_events (c:alist ())
+            if not same_events (now, written) and not events_on_ticks (now, written_t) then
                 return false, "the lane has been edited since Stem wrote it; not undoing over your change"
             end
             return true
@@ -2834,7 +3002,9 @@ function handlers.write_automation (args)
         inverse = function ()
             local r = route_by_key (key)
             local c = automation_control (r, parameter)
-            rewrite_lane (c:alist (), prior, "Stem: undo " .. label)
+            local back = prior
+            if not same_events (lane_events (c:alist ()), written) then back = events_at_ticks (prior_t) end
+            rewrite_lane (c:alist (), back, "Stem: undo " .. label)
             if c:automation_state () ~= prior_state then c:set_automation_state (prior_state) end
             -- under Play the restored curve drives the value again; in
             -- Manual (Off) nothing would, so put it back as it was
