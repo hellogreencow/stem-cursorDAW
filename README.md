@@ -116,9 +116,16 @@ undo, so "move the second copy" still means that copy after the order changes.
 
 Volume and pan automation (`write_automation`, `get_automation`) works on 8.x
 and 9.x alike: fades, swells, drop-outs and auto-pan sweeps, placed by beat
-on Ardour's own fader and pan lanes. Set the tempo before you write curves:
-on 9.x a later tempo change leaves them where they were in seconds. They work
-on audio tracks and buses too, and -1 is left: checked against exported audio.
+on Ardour's own fader and pan lanes. They work on audio tracks and buses too,
+and -1 is left: checked against exported audio.
+
+Tempo changes keep the music on its beats. `set_tempo` puts every volume and
+pan curve back on its beats where Ardour leaves it in seconds (gain lanes on
+8.x and 9.x, pan lanes on 9.x), and undo puts them back again. Notes, regions
+and copies convert through Ardour's tempo map, so a song that changes tempo
+part-way gets the right sample for every beat. Audio regions keep their time
+in seconds, as Ardour keeps them, and `set_tempo` lists the ones that now
+start on another beat.
 
 Where MIDI regions overlap, Stem reads and edits what Ardour plays. The top
 opaque region wins, muted regions are silent, and notes buried under another

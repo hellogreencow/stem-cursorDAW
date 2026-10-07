@@ -160,3 +160,8 @@ Phase 0/1 build lives in this repo (~/Desktop/stem), agent-first as planned:
   through moves, copies, Stem's undo and Ardour's own undo/redo on 8.12 and 9.8.
   Pan direction and automation on audio tracks and buses measured from exported
   audio; two bus/undo bugs found and fixed (LIVE_ARDOUR.md)
+- ✅ (2026-10-07) Tempo changes: beats and samples convert through Ardour's tempo
+  map everywhere (notes, region sizes, moves, copies), and `set_tempo` keeps
+  volume/pan curves on their beats and lists audio regions that kept their
+  time. A failed read-back check now takes back the change it was checking.
+  Verified live on 8.12 and 9.8 (LIVE_ARDOUR.md)

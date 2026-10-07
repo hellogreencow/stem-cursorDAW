@@ -339,6 +339,66 @@ with every other route muted. 8.12 and 9.8 matched to 0.1 dB.
    it, but now says so: the result carries `value_now` (live: -1, then 0 after a flat centre curve was
    removed) and a `value_note` for the agent.
 
+## Tempo changes, live (2026-10-07)
+
+**What a tempo change does to each thing, measured** (Stem's old bridge, 4e35044, writing the tempo
+the stock way, `TempoMap.write_copy` / `set_tempo` / `update`):
+
+| | 8.12 | 9.8 |
+|---|---|---|
+| MIDI regions and notes | keep their beats | keep their beats |
+| audio regions | keep their samples (beat 4 at 120 is beat 3 at 90) | same |
+| gain lane points | keep their samples | keep their samples |
+| pan lane points | **keep their beats** (192000 -> 256000 at 90) | keep their samples |
+
+So the 2026-10-04 note ("8.12 moved the point") was about a pan lane. Gain lanes slide off their bars
+on both versions, and pan lanes do on 9.8. A fade over bars 1-4 written at 120 ended on beat 12 after
+"set the tempo to 90".
+
+**What the old bridge got wrong past a tempo change** (a user tempo change to 60 at beat 8, so beat 12 is
+sample 384000; the old bridge converted at the first tempo, which puts beat 12 at 288000):
+- `insert_midi_notes` at beat 12 on a 4-beat region: `Ardour did not resize the MIDI region (asked for
+  384000 samples, it is still 576000)`. The resize had worked (16 beats is 576000 samples under that map);
+  the check compared it with the constant-tempo number. And the region was **left at 16 beats** after the
+  error, with no note in it.
+- `move_region` of an audio region to beat 12: `Ardour did not move the region (asked for beat 12.0, it is
+  at beat 10.0)`, and the region was left at beat 10.
+- `duplicate_region x2` of a 2-second audio region at beat 4: `copy 2 is at beat 10.0 instead of 12.0`,
+  copies removed. The bridge spaced the copies 4 beats apart, but after the change 2 seconds is 2 beats.
+- On 8.12, after the user changed the tempo, Stem's undo of a pan curve refused ("the lane has been
+  edited since"), because Ardour had moved the points.
+
+**After** (`scen_tempo.py`, `scen_tempo3.py` in the task's live/ dir; 8.12 and 9.8 gave the same results
+unless noted):
+- **set_tempo 90 with a fade and a pan sweep written at 120:** every gain and pan point is on the beat it
+  was written on (read back from Ardour as `when:beats()`). The result says what Stem moved
+  (`automation_kept_on_beat`: gain on 8.12; gain and pan on 9.8) and what Ardour had already moved
+  (`automation_followed_by_ardour`: the pan lanes on 8.12). Undoing the tempo put every point back on the
+  same beats at 120, and the tempo back to 120.
+- `audio_regions_off_beat` listed every audio region with its old and new beat (4 -> 3). They are not
+  moved: audio is not stretched, so keeping its time is the honest default, and the agent tells the user.
+- **Past a tempo change at beat 8:** a note at beat 12 went in, the region grew to exactly 16 beats, and a
+  bounce of the track (what Ardour plays) was `36@0/1 38@2/1 72@12/1`. Undo put the region back to 4
+  beats. An audio region moved to beat 12 landed on sample 384000. Two copies of the 2-second region at
+  beat 4 landed on 192000 and 288000 (beats 8 and 10), end to end.
+- The same with the tempo-change marker still in the map when set_tempo ran: the fade's last point went
+  from 576000 to 640000 samples (8 beats at 90 plus 8 at 60) and back to 576000 on undo.
+- **Undo of a curve after the user changed the tempo** in Ardour (to 100): on 8.12 the pan curve's undo now
+  goes through, and both lanes came back empty. 9.8 the same.
+- `collected_undo_commands()` was false at the end of every run.
+
+**A failed check left its change behind.** `in_transaction` undid only the diffs it had recorded, and a
+read-back check that fails comes between the change and its diff. So "Ardour did not resize the region"
+left the region resized, and "did not move" left it moved. Now the open object's changes are taken as a
+diff on the spot and undone. Checked live with a test copy of the bridge whose resize and move checks
+always fail (`scen_rollback.py`): before, the region was left at 8 beats and then at beat 8; after, it
+was back at 4 beats at beat 0 both times, with no open command, on 8.12 and 9.8.
+
+**Not covered:** a tempo change the user makes in Ardour after Stem wrote a curve still slides gain lanes
+(and pan on 9.x) off their beats; Stem only corrects the changes it makes itself. Plugin-parameter, mute
+and send lanes are not realigned. Ramped tempos were not tried. There is no Lua way to list the tempo
+map's points (`TempoMap:tempos` is not bound), so the overview still reports the tempo at the start.
+
 ## Limits
 
 - Debian's builds, not the ardour.org binaries.
@@ -351,7 +411,7 @@ with every other route muted. 8.12 and 9.8 matched to 0.1 dB.
 - **Not tested:**
   - automation on a mono-output track with no panner, or on a stereo audio track (only a mono one was used)
   - reopening a session to check the region ids survive a reload
-  - tempo maps with more than one tempo
+  - ramped tempos (one constant tempo change was tested, 2026-10-07)
   - the fork-only helpers
   - fix_silent_instruments
   - repair_midi_region
