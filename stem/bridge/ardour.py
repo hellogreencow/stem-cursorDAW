@@ -240,6 +240,11 @@ class ArdourBridge(Bridge):
 
     def set_tempo(self, bpm: float) -> str:
         r = self._mutate("set_tempo", {"bpm": bpm})
+        # curves kept on their beats and audio regions now off them; the tool
+        # reports these (an empty Lua table encodes as {})
+        self.last_set_tempo = {k: (v if isinstance(v, list) else [])
+                               for k, v in (r or {}).items()
+                               if k in ("automation_kept_on_beat", "audio_regions_off_beat")}
         return self._record_action(r)
 
     def set_track_gain(self, track_id: str, gain_db: float) -> str:

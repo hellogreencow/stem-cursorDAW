@@ -14,7 +14,11 @@ tempo map: 120 bpm from beat 0, 60 bpm from beat 8, 48 kHz. So a beat is
 """
 import pytest
 
+from stem.agent.loop import ToolContext
+from stem.tools.core import registry
+
 from .luaharness import call, requires_lua, run_script, user
+from .test_ardour_bridge_replace import RecordingBridge
 
 BEAT = 24000
 SLOW = [(8, 60)]
@@ -231,3 +235,59 @@ def test_one_tempo_still_gives_the_same_samples(tmp_path):
     ])
     region = steps[1].state["routes"][0]["regions"][0]
     assert region["length"] == 12 * BEAT and region["length_ticks"] == 12 * 1920
+
+
+@requires_lua
+@pytest.mark.parametrize("ardour", ["8", "9"])
+def test_a_resize_that_lands_wrong_is_taken_back(tmp_path, ardour):
+    """Live 2026-10-07 (old bridge, past a tempo change): "Ardour did not
+    resize the MIDI region", and the region was left grown to 16 beats with
+    no note in it. A failed check now undoes the change it was checking."""
+    steps, _ = run_script(tmp_path, [
+        user("draw_region", track="Chords", samples=4 * BEAT),
+        call("insert_midi_notes", {"track_id": "Chords", "notes": [note(60, 9.0)]}),
+    ], ardour=ardour, resize_wrong=True)
+    ins = steps[1]
+    assert ins.error and "did not resize" in ins.error, ins.response
+    region = ins.state["routes"][0]["regions"][0]
+    assert region["length_ticks"] == 4 * 1920
+    assert region["notes"] == []
+    assert clean(ins)
+    assert ins.state["journal_depth"] == 0
+
+
+@requires_lua
+def test_a_move_that_lands_wrong_is_taken_back(tmp_path):
+    steps, _ = run_script(tmp_path, [
+        user("draw_region", track="Chords", samples=4 * BEAT),
+        call("move_region", {"track_id": "Chords", "region_index": 0, "to_beat": 8.0}),
+    ], move_wrong=True)
+    mv = steps[1]
+    assert mv.error and "did not move" in mv.error, mv.response
+    assert mv.state["routes"][0]["regions"][0]["pos"] == 0
+    assert clean(mv)
+
+
+def test_the_set_tempo_tool_passes_on_what_moved_and_what_did_not():
+    answer = {"ok": True, "action_id": "stem-3", "bpm": 90,
+              "automation_kept_on_beat": [{"track": "Pad", "parameter": "gain", "points": 2}],
+              "automation_followed_by_ardour": 0,
+              "audio_regions_off_beat": [{"track": "Loop", "region_id": "377",
+                                          "was_beat": 4, "now_beat": 3}]}
+    ctx = ToolContext(bridge=RecordingBridge({"set_tempo": answer}))
+    out = registry.execute("set_tempo", {"bpm": 90}, ctx)
+    assert out["action_id"] == "stem-3"
+    assert out["curves_kept_on_beat"] == ["gain on Pad"]
+    assert out["audio_regions_off_beat"][0]["now_beat"] == 3
+    assert "seconds" in out["audio_note"]
+
+
+def test_the_set_tempo_tool_stays_quiet_when_nothing_moved():
+    # an empty Lua table arrives as {}
+    answer = {"ok": True, "action_id": "stem-1", "automation_kept_on_beat": {},
+              "audio_regions_off_beat": {}}
+    ctx = ToolContext(bridge=RecordingBridge({"set_tempo": answer}))
+    out = registry.execute("set_tempo", {"bpm": 100}, ctx)
+    assert out["action_id"] == "stem-1" and out["bpm"] == 100
+    for key in ("curves_kept_on_beat", "audio_regions_off_beat", "audio_note"):
+        assert key not in out

@@ -78,6 +78,12 @@ end
 -- they keep their beat, as 8.12 did live. Unset: they keep their sample, as
 -- 9.8 did live (LIVE_ARDOUR.md, 2026-10-04).
 local LANES_FOLLOW_TEMPO = env("STEM_MOCK_LANES_FOLLOW_TEMPO") == "1"
+-- STEM_MOCK_RESIZE_WRONG / STEM_MOCK_MOVE_WRONG "1": Ardour takes a resize or
+-- a move but lands a beat away from what was asked (what the constant-tempo
+-- bridge met live past a tempo change), so the bridge's read-back check fails
+-- after the change was made.
+local RESIZE_WRONG = env("STEM_MOCK_RESIZE_WRONG") == "1"
+local MOVE_WRONG = env("STEM_MOCK_MOVE_WRONG") == "1"
 
 EDITOR_HAS_MIDI_TAV = (ARDOUR_MAJOR == "9")
 
@@ -443,7 +449,7 @@ local function mkregion(len_samples, pos_ticks, start_ticks, len_ticks)
             rec("region:set_length IGNORED (audio-time count on a beat-time region)="..tostring(c.s))
             return
         end
-        r._lt = c.ticks
+        r._lt = c.ticks + (RESIZE_WRONG and 1920 or 0)
         rec("region:set_length="..tostring(r.length():samples()))
     end,
     to_midiregion=function() return r end,
@@ -459,7 +465,7 @@ local function mkregion(len_samples, pos_ticks, start_ticks, len_ticks)
   -- Region::set_position (bound in both). Beat-time positions keep ticks.
   r.set_position = function(self, tp)
     rec("region:set_position")
-    r._pos = tp.ticks or map_s2t(tp.s)
+    r._pos = (tp.ticks or map_s2t(tp.s)) + (MOVE_WRONG and 1920 or 0)
   end
   -- Layering, as Playlist::relayer does it (playlist.cc, the same in 8.12
   -- and 9.8): regions are taken in layering-index order (the order they were

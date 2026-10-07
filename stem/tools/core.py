@@ -296,10 +296,27 @@ class SetTempo(BaseModel):
     bpm: float = Field(gt=20, lt=400)
 
 
-@registry.register("set_tempo", "Set session tempo in BPM (undoable).",
+@registry.register("set_tempo",
+                   "Set session tempo in BPM (undoable). Notes, MIDI regions and "
+                   "volume/pan curves keep their beats. Audio regions keep their "
+                   "time in seconds, as Ardour keeps them; the result lists any "
+                   "that now start on another beat.",
                    SetTempo, mutates=True)
 def set_tempo(args, ctx):
-    return {"action_id": ctx.bridge.set_tempo(args.bpm), "bpm": args.bpm}
+    out = {"action_id": ctx.bridge.set_tempo(args.bpm), "bpm": args.bpm}
+    # what the live bridge reports about the timeline (ArdourBridge keeps it)
+    detail = getattr(ctx.bridge, "last_set_tempo", None) or {}
+    kept = detail.get("automation_kept_on_beat") or []
+    if isinstance(kept, list) and kept:
+        out["curves_kept_on_beat"] = [f"{k.get('parameter')} on {k.get('track')}" for k in kept]
+    off = detail.get("audio_regions_off_beat") or []
+    if isinstance(off, list) and off:
+        out["audio_regions_off_beat"] = off
+        out["audio_note"] = (
+            f"{len(off)} audio region(s) kept their time in seconds, so they now "
+            "start on another beat (was_beat -> now_beat). Audio is not stretched. "
+            "Tell the user; move_region puts one back on its bar if they want.")
+    return out
 
 
 class SetGain(BaseModel):

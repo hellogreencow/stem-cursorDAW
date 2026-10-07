@@ -176,6 +176,10 @@ def _mock_env(home, profile):
         env["STEM_MOCK_TEMPO_CHANGES"] = ",".join(f"{b}:{v}" for b, v in profile["tempo_changes"])
     if profile.get("lanes_follow_tempo"):
         env["STEM_MOCK_LANES_FOLLOW_TEMPO"] = "1"
+    if profile.get("resize_wrong"):
+        env["STEM_MOCK_RESIZE_WRONG"] = "1"
+    if profile.get("move_wrong"):
+        env["STEM_MOCK_MOVE_WRONG"] = "1"
     return env
 
 

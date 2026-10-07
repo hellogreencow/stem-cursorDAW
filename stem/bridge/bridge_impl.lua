@@ -469,17 +469,37 @@ end
 -- If fn throws, every diff already recorded is undone (StatefulDiffCommand:undo
 -- is bound, luabindings.cc:542 / :578) and the command is aborted, so a
 -- failure leaves neither an open command nor a half-applied change.
+--
+-- LIVE FIX (2026-10-07, 8.12 and 9.8): a check that fails between before()
+-- and after() (the region did not land where it was sent, the resize did not
+-- take) had no diff recorded yet, so nothing was undone: insert_midi_notes
+-- reported "Ardour did not resize the MIDI region" and left the region grown
+-- to 16 beats with no note in it. Such an object's changes are now taken as a
+-- diff on the spot and undone too.
 local function in_transaction (name, fn)
     local diffs = {}
+    local open = {}
     local tx = {}
-    function tx.before (obj) obj:to_stateful ():clear_changes () end
+    function tx.before (obj)
+        obj:to_stateful ():clear_changes ()
+        open[#open + 1] = obj
+    end
     function tx.after (obj)
         diffs[#diffs + 1] = Session:add_stateful_diff_command (obj:to_statefuldestructible ())
+        for i = #open, 1, -1 do
+            if open[i] == obj then table.remove (open, i) break end
+        end
     end
     assert_no_open_command ()
     Session:begin_reversible_command (name)
     local ok, err = pcall (fn, tx)
     if not ok then
+        for i = #open, 1, -1 do
+            local obj = open[i]
+            pcall (function ()
+                diffs[#diffs + 1] = Session:add_stateful_diff_command (obj:to_statefuldestructible ())
+            end)
+        end
         for i = #diffs, 1, -1 do
             local d = diffs[i]
             pcall (function () d:undo () end)
@@ -768,7 +788,7 @@ local function extend_region (region, ticks, label)
         local now = region_len_ticks (region)
         if math.abs (now - ticks) > 1 then
             error (string.format ("Ardour did not resize the MIDI region (asked for %s beats, "
-                .. "it is still %s)", tostring (ticks / TPB), tostring (now / TPB)), 0)
+                .. "it is %s)", tostring (ticks / TPB), tostring (now / TPB)), 0)
         end
         tx.after (region)
     end)
