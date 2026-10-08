@@ -280,8 +280,8 @@ buffer playback reads, so the new region's notes are what Ardour plays. Two deta
   (`60@6/22` over 28 beats).
 - **8.12** gives `60@6/2` in the same layout, and 9.8 does too once the third region is removed.
 - This looks like an Ardour 9.8 bug in the boundary note-off, not something Stem does. In that layout on 9.x,
-  Stem's `audible_length_beats` is shorter than what 9.8 renders. Not worked around, because the trigger is
-  only narrowed down this far.
+  Stem's `audible_length_beats` is shorter than what 9.8 renders. Traced and worked around on 2026-10-08
+  (next section but two, "Ardour 9.8 lost note-off").
 
 ## Stable region ids, live (2026-10-06)
 
@@ -399,6 +399,68 @@ was back at 4 beats at beat 0 both times, with no open command, on 8.12 and 9.8.
 and send lanes are not realigned. Ramped tempos were not tried. There is no Lua way to list the tempo
 map's points (`TempoMap:tempos` is not bound), so the overview still reports the tempo at the start.
 
+## Ardour 9.8 lost note-off: cause and workaround, live (2026-10-08)
+
+**Cause, read in Ardour's source** (tags 8.12, 9.7, 9.8 and master on GitHub):
+- 9.8 added a poly-pressure pass to `MidiStateTracker::resolve_state` (`midi_state_tracker.cc:491`). Its test
+  is inverted (`if (poly_pressure[chn][k] & 0x80)`): it writes an event for every key that has *no*
+  pressure state, with data byte 0x80. That is 2032 invalid events per call. 9.7 has no such pass, and
+  upstream fixed the test on 2026-09-11 (commit `c2fe477`, "fix typo in poly_pressure state resolution"),
+  after 9.8, the newest release.
+- `MidiPlaylist::render` processes regions top layer first (a stable sort by layer, playlist order breaking
+  ties) and calls `resolve_state` for every lower region at the start of each opaque region above it. The
+  region whose note is cut writes its note-off after the junk that any region processed before it wrote at
+  the same instant.
+- `RTMidiBuffer::read` stops the rest of the process cycle at the first event `MidiBuffer::push_back`
+  refuses (`rt_midibuffer.cc:428`), and `push_back` refuses invalid events. So a note-off behind the junk is
+  never played. The sort of simultaneous events is not a strict ordering (events on different channels
+  compare equal), so where the note-off lands varies with the list.
+
+**Runs** (`scen_noteoff.py` in the task's live/ dir). Imported MIDI files (opaque regions): a 16-beat loop with
+60@6 for 4 beats, a 4-beat region on top at 8, and others as listed. Bounced as before.
+
+| layout | 8.12 | 9.8 |
+|---|---|---|
+| loop + top at 8 | 60@6/2 | 60@6/2 |
+| + third at 20 (after the loop in playlist order) | 60@6/2 | **60@6/18** (rings to the end) |
+| loop at 4, top at 12, third at 0 (before the loop) | 60@10/2 | 60@10/2 |
+| + regions at 20 and 28 | 60@6/2 | 60@6/2 |
+| third at 20, note ends one tick before 8 | 60@6/1.99948 | 60@6/1.99948 |
+| third at 20, note ends exactly on 8 | 60@6/2 | **60@6/18** |
+
+The third-region-before-the-loop run rules out "three regions overflow a buffer": what matters is a region
+processed between the loop and the region on top. With two such regions it played right, which fits the
+unstable sort. A note ending exactly on the cut still rings: its own note-off is under the region above, so
+the boundary resolves it, behind the junk.
+
+**What Stem does now** (`ardour_98` / `may_ring_on` in `bridge_impl.lua`):
+- On 9.8 (`ARDOUR.revision` starting `9.8`; live it reads `9.8.0~ds-1`, and `8.12.0~ds-1` on 8.12), a note cut
+  by an opaque region above, with another unmuted region processed between them, is marked `may_ring_on` with
+  `ring_safe_length_beats` (one tick before the cut). `get_midi_notes` adds `ringing_warning`;
+  `list_regions` gives `ringing_notes` per region. It says "may": the two-region case above played right.
+- Any change that leaves a new note at risk (a copy, a move, an insert) returns `notes_may_ring_on` and the
+  warning, from the read-back check every mutation already does.
+- `end_ringing_notes(track_id)` ends each such note one tick before its cut. One undo.
+
+**Runs through the tools** (`scen_ringing.py`; the bridge at 4072eef):
+- 9.8: the live layout read as `60@6, audible 2, may_ring_on`, `ringing 1`, the loop with `ringing_notes 1`.
+  Bounce 60@6/18. `end_ringing_notes` changed 1 note (verified), the bounce was 60@6/1.99948 and the warning
+  went away. Stem's undo restored length 4 (`restored: true`), and the bounce rang again.
+- 9.8: with the loop and a user region at 20, Stem's `duplicate_region` of that region onto beat 8 returned
+  `notes_may_ring_on: [60@6]` and the warning; the bounce rang (60@6/18).
+- 8.12: same layouts, no flag, no warning, bounce 60@6/2, `end_ringing_notes` a no-op.
+- **Regions Stem draws on 9.x are transparent.** `MidiTimeAxisView::add_region` makes a region opaque only if
+  the session option `draw-opaque-midi-regions` is on, and it is off by default (read live: `false` on both).
+  A Stem-made loop read `opaque=false`. Everything plays where transparent regions overlap, so a beat built
+  only from Stem's own regions never hits this bug; imported, recorded or made-opaque regions can.
+
+## Region ids across save and reopen, live (2026-10-08)
+
+`scen_reopen.py`: after the runs above, `save_session`, then Ardour was killed and the session opened again
+(both versions). `list_regions` gave exactly the same `region_id`s for all three tracks, matching the
+playlist and the `id="…"` in the session file. `duplicate_region` with an id read before the reopen copied
+the right region (to beat 32), and 9.8 still flagged the ringing note.
+
 ## Limits
 
 - Debian's builds, not the ardour.org binaries.
@@ -410,7 +472,6 @@ map's points (`TempoMap:tempos` is not bound), so the overview still reports the
   (pan direction, fades on an audio track and a bus). Nothing was listened to.
 - **Not tested:**
   - automation on a mono-output track with no panner, or on a stereo audio track (only a mono one was used)
-  - reopening a session to check the region ids survive a reload
   - ramped tempos (one constant tempo change was tested, 2026-10-07)
   - the fork-only helpers
   - fix_silent_instruments
@@ -419,5 +480,9 @@ map's points (`TempoMap:tempos` is not bound), so the overview still reports the
   - stacked audio regions (only MIDI layering is modelled)
   - layering after Ardour's own region drags in the GUI: the runs used `Playlist:add_region`,
     `Region:lower_to_bottom`, `set_opaque` and `set_muted` from Lua, plus Stem's copy and move
+- The 9.8 lost note-off was checked by bounce (the same buffer playback reads), not by listening, and only
+  with notes on MIDI channel 1 and layouts of up to four regions. Whether a flagged note actually rings
+  depends on an unstable sort, so Stem warns rather than predicts. Events within one process cycle after
+  such a boundary can also be dropped on 9.8 (the read stops there); that was not measured.
 - The 9.8 crash was reproduced once, before the fix. After the fix, create_midi_track ran on 9.8 five
   times without a crash.

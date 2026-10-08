@@ -129,7 +129,13 @@ start on another beat.
 
 Where MIDI regions overlap, Stem reads and edits what Ardour plays. The top
 opaque region wins, muted regions are silent, and notes buried under another
-region are reported as hidden and left alone by edits.
+region are reported as hidden and left alone by edits. Region ids also survive
+saving and reopening the session.
+
+Ardour 9.8 has a bug (fixed upstream after 9.8) that can leave a note ringing
+when a region on top cuts it off. On 9.8 Stem marks those notes, warns after any
+edit that causes one, and `end_ringing_notes` ends them just before the cut,
+which sounds the same and plays right.
 
 `ping` reports the capabilities of whatever build you are on, so the agent can
 tell you what it cannot do before it promises it.

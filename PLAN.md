@@ -165,3 +165,8 @@ Phase 0/1 build lives in this repo (~/Desktop/stem), agent-first as planned:
   volume/pan curves on their beats and lists audio regions that kept their
   time. A failed read-back check now takes back the change it was checking.
   Verified live on 8.12 and 9.8 (LIVE_ARDOUR.md)
+- ✅ (2026-10-08) Ardour 9.8 lost note-off traced to a 9.8 bug (fixed upstream after
+  9.8): Stem flags notes 9.8 may leave ringing, warns after any change that
+  causes one, and `end_ringing_notes` fixes them without changing the sound.
+  Region ids confirmed across save and reopen. Verified live on 8.12 and 9.8
+  (LIVE_ARDOUR.md)
