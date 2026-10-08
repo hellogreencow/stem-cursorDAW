@@ -52,6 +52,37 @@ def scope_from_input(raw_input) -> list:
     return [t for t in ids if not (t in seen or seen.add(t))]
 
 
+# Ardour 9.8 drops some cut note-offs (bridge_impl.lua, ardour_98)
+RINGING_WARNING = (
+    "Ardour 9.8 bug: {n} note(s) here (may_ring_on) are cut where a region "
+    "above starts, and 9.8 can drop that note-off, so the note keeps ringing "
+    "until it is played again or playback stops. Fixed in Ardour after 9.8. "
+    "end_ringing_notes ends each one just before the cut: it sounds the same, "
+    "plays right on 9.8, and is one undo.")
+
+
+def _ringing(notes) -> list:
+    """(start, pitch) of the notes Ardour 9.8 may leave ringing."""
+    return sorted((round(float(n.start_beat), 6), int(n.pitch))
+                  for n in notes if getattr(n, "may_ring_on", None))
+
+
+def ringing_added(before: Optional[dict], after: Optional[dict]) -> list:
+    """Notes a mutation left at risk of ringing on (Ardour 9.8) that were
+    not at risk before it."""
+    if not before or not after:
+        return []
+    out = []
+    b_all, a_all = before.get("ringing", {}), after.get("ringing", {})
+    for track_id in sorted(a_all):
+        had = set(map(tuple, b_all.get(track_id, [])))
+        for start, pitch in a_all[track_id]:
+            if (start, pitch) not in had:
+                out.append({"track_id": track_id, "pitch": pitch,
+                            "start_beat": start})
+    return out
+
+
 def _note_digest(notes) -> dict:
     """Order-independent digest of a track's notes."""
     rows = sorted(
@@ -103,7 +134,11 @@ def fingerprint(bridge, track_ids=None) -> dict:
         if fp["tracks"][track_id].get("kind") != "midi":
             continue
         try:
-            fp["notes"][track_id] = _note_digest(bridge.get_midi_notes(track_id))
+            notes = bridge.get_midi_notes(track_id)
+            fp["notes"][track_id] = _note_digest(notes)
+            ringing = _ringing(notes)
+            if ringing:
+                fp.setdefault("ringing", {})[track_id] = ringing
         except Exception as e:
             fp["partial"] = True
             fp["unreadable"].append(f"notes on {track_id}: {e}")

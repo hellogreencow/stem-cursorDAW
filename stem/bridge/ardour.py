@@ -164,7 +164,9 @@ class ArdourBridge(Bridge):
                          velocity=n.get("velocity", 100),
                          channel=n.get("channel", 0),
                          audible_length_beats=n.get("audible_length_beats"),
-                         region_id=n.get("region_id"))
+                         region_id=n.get("region_id"),
+                         may_ring_on=True if n.get("may_ring_on") else None,
+                         ring_safe_length_beats=n.get("ring_safe_length_beats"))
                 for n in r.get("notes", [])]
 
     def get_hidden_midi_notes(self, track_id: str) -> list:

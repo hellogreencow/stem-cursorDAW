@@ -8,7 +8,8 @@ from typing import List, Optional
 from pydantic import BaseModel, Field
 
 from .registry import ToolRegistry
-from .verification import diff, fingerprint, journal_for, verification_enabled
+from .verification import (RINGING_WARNING, diff, fingerprint, journal_for,
+                           verification_enabled)
 from ..bridge.base import MidiNote
 from ..theory import (
     Scale, ScaleType, Chord, ChordType, ChordProgression,
@@ -74,7 +75,13 @@ def _note_out(n):
            "length_beats": n.length_beats, "velocity": n.velocity}
     if getattr(n, "audible_length_beats", None) is not None:
         out["audible_length_beats"] = n.audible_length_beats
+    if getattr(n, "may_ring_on", None):
+        out["may_ring_on"] = True
+        if getattr(n, "ring_safe_length_beats", None) is not None:
+            out["ring_safe_length_beats"] = n.ring_safe_length_beats
     return out
+
+
 
 
 @registry.register(
@@ -83,7 +90,8 @@ def _note_out(n):
     "plays the top one: notes buried under it (or in a muted region) are "
     "silent and left out; 'hidden' counts them, include_hidden lists them. "
     "audible_length_beats: a region above cuts this note short. region_id "
-    "limits the read to one region (one copy of a loop).",
+    "limits the read to one region (one copy of a loop). may_ring_on (Ardour "
+    "9.8 only): that cut may fail and the note ring on; see ringing_warning.",
     NotesQuery)
 def get_midi_notes(args, ctx):
     notes = ctx.bridge.get_midi_notes(args.track_id)
@@ -109,6 +117,10 @@ def get_midi_notes(args, ctx):
                "notes": [_note_out(n) for n in notes]}
     else:
         out = {"notes": [_note_out(n) for n in notes]}
+    ringing = sum(1 for n in notes if getattr(n, "may_ring_on", None))
+    if ringing:
+        out["ringing"] = ringing
+        out["ringing_warning"] = RINGING_WARNING.format(n=ringing)
     if hidden:
         out["hidden"] = len(hidden)
         if args.include_hidden:

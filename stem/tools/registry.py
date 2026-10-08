@@ -16,7 +16,8 @@ from typing import Callable, Type
 from pydantic import BaseModel
 
 from .verification import (
-    diff, fingerprint, journal_for, scope_from_input, verification_enabled,
+    RINGING_WARNING, diff, fingerprint, journal_for, ringing_added,
+    scope_from_input, verification_enabled,
 )
 
 NO_ACTION_ID_WARNING = "mutating tool returned no action_id"
@@ -141,6 +142,13 @@ class ToolRegistry:
                 "could not verify: the session could not be read back "
                 + "; ".join(after.get("unreadable", []) or
                             before.get("unreadable", [])))
+
+        # Ardour 9.8: notes this change left cut by a region above, whose
+        # note-off 9.8 may drop (bridge_impl.lua, ardour_98)
+        ringing = ringing_added(before, after)
+        if ringing:
+            result["notes_may_ring_on"] = ringing
+            result["ringing_warning"] = RINGING_WARNING.format(n=len(ringing))
 
         if action_id:
             result["undo"] = {"available": True, "action_id": action_id}

@@ -297,6 +297,40 @@ def edit_midi_notes(args, ctx):
     return out
 
 
+# ============ end_ringing_notes ============
+
+class EndRinging(BaseModel):
+    track_id: str = Field(description="Track id from get_session_overview")
+
+
+@registry.register(
+    "end_ringing_notes",
+    "Ardour 9.8 only: a note cut where a region above starts can ring on "
+    "(get_midi_notes marks it may_ring_on). This ends each such note one tick "
+    "before the cut, so it sounds the same and plays right on 9.8. One "
+    "undoable step; nothing to do on other versions.",
+    EndRinging, mutates=True)
+def end_ringing_notes(args, ctx):
+    current, err = _read_track(ctx, args.track_id)
+    if err:
+        return {"error": err}
+    new_by_index = {}
+    for i, n in enumerate(current):
+        safe = getattr(n, "ring_safe_length_beats", None)
+        if getattr(n, "may_ring_on", None) and safe and safe < n.length_beats:
+            new_by_index[i] = _clone(n, length_beats=safe)
+    if not new_by_index:
+        return {"noop": True, "track_id": args.track_id,
+                "note": "no note on this track is at risk of ringing on"}
+    out = _apply(ctx, args.track_id, current, new_by_index)
+    out["track_id"] = args.track_id
+    out["ended"] = [{"pitch": current[i].pitch,
+                     "start_beat": current[i].start_beat,
+                     "length_beats": n.length_beats}
+                    for i, n in sorted(new_by_index.items())]
+    return out
+
+
 # ============ quantize ============
 
 class QuantizeArgs(BeatRange):

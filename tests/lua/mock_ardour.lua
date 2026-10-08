@@ -32,6 +32,7 @@
 --
 --   STEM_MOCK_ARDOUR     "8" | "9"  (default "9")
 --                        8 = no MidiTimeAxisView binding, as in real 8.12
+--   STEM_MOCK_REVISION   string     ARDOUR.revision (default "9.8.0~ds-1" / "8.12.0~ds-1")
 --   STEM_MOCK_FORK       "1"        expose the three ardour-ai fork helpers
 --   STEM_MOCK_NO_EDITOR  "1"        no global Editor (session-script context)
 --   STEM_MOCK_BPM        number     what the tempo map reports (default 120)
@@ -527,7 +528,19 @@ end
 
 local function mkplaylist()
   local pl = { regions = {} }
-  pl.region_list = function() return mklist(pl.regions) end
+  -- Ardour keeps a playlist's regions sorted by position (RegionSortByPosition
+  -- in Playlist::add_region_internal, and re-sorted when one moves); live on
+  -- 8.12 and 9.8 region_list() came back in timeline order. Equal positions
+  -- keep the order they were added in.
+  pl.region_list = function()
+    local idx, sorted = {}, {}
+    for i, r in ipairs(pl.regions) do idx[r] = i; sorted[i] = r end
+    table.sort(sorted, function(a, b)
+      if a._pos ~= b._pos then return a._pos < b._pos end
+      return idx[a] < idx[b]
+    end)
+    return mklist(sorted)
+  end
   -- Playlist::add_region (region, timepos_t const&, float times, bool auto_partition)
   -- Measured live (8.12 and 9.8): for a MIDI clone, the region that lands on
   -- the playlist is NOT the object passed in. The passed object keeps its old
@@ -880,6 +893,9 @@ if NO_EDITOR then Editor = nil end
 local AUDIBLE = { ["http://gareus.org/oss/lv2/gmsynth"] = true,
                   ["https://community.ardour.org/node/7596"] = true }
 ARDOUR = {
+  -- ARDOUR.revision as the Debian packages report it (live: "8.12.0~ds-1",
+  -- "9.8.0~ds-1"); STEM_MOCK_REVISION overrides it
+  revision = env("STEM_MOCK_REVISION") or (ARDOUR_MAJOR == "9" and "9.8.0~ds-1" or "8.12.0~ds-1"),
   DSP = { accurate_coefficient_to_dB=function(c)
               if c <= 0 then return -math.huge end
               return 20 * math.log(c, 10) end,

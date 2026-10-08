@@ -1868,14 +1868,52 @@ local function note_heard (A, g, t, e)
             if h.opaque and region_covers (h, t) then return false, nil, h end
         end
     end
-    local cut = nil
+    local cut, cutter = nil, nil
     local g_end = g.frame.pos + frame_len_ticks (g)
     for i = r + 1, #A.U do
         local h = A.U[i]
         local p = h.frame.pos
-        if h.opaque and p > t and p < e and p < g_end and (cut == nil or p < cut) then cut = p end
+        if h.opaque and p > t and p < e and p < g_end and (cut == nil or p < cut) then
+            cut, cutter = p, h
+        end
     end
-    return true, cut
+    return true, cut, nil, cutter
+end
+
+-- Ardour 9.8 can lose the note-off of a cut note, so the note rings on.
+-- Found live (2026-10-05) and traced to the source (2026-10-08):
+--   * 9.8 added a poly-pressure pass to MidiStateTracker::resolve_state
+--     (midi_state_tracker.cc:491) with its test inverted: it writes a
+--     poly-pressure event for every key that has NO pressure state, with
+--     data byte 0x80 -- 2032 invalid events per call.
+--   * MidiPlaylist::render calls resolve_state for each lower region at
+--     every start of an opaque region above it, processing regions top
+--     layer first (the stable layer sort, playlist order breaking ties).
+--     The region whose note is cut writes its note-off there AFTER the
+--     junk any region processed before it wrote at the same instant.
+--   * RTMidiBuffer::read stops the rest of the cycle at the first event
+--     MidiBuffer::push_back refuses (rt_midibuffer.cc:428), and push_back
+--     refuses an invalid event. So a note-off queued behind the junk is
+--     never played. The sort of simultaneous events is not a strict
+--     ordering, so whether it lands behind the junk varies: live, a loop
+--     with one other region processed between it and the region above
+--     rang on, one with two such regions did not.
+-- 8.12 has no such pass; 9.7 neither; upstream fixed the test on
+-- 2026-09-11 (Ardour commit c2fe477), after the 9.8 release. Ending the
+-- note one tick before the cut (end_ringing_notes) avoids it: its own
+-- note-off then comes before the junk (live, both versions).
+local function ardour_98 ()
+    local ok, rev = pcall (function () return tostring (ARDOUR.revision) end)
+    if not ok or type (rev) ~= "string" then return false end
+    return rev == "9.8" or rev:match ("^9%.8[^%d]") ~= nil
+end
+
+-- A note of region g cut by region `cutter` is at risk on 9.8 when some
+-- other unmuted region is processed between them (see above).
+local function may_ring_on (A, g, cutter)
+    if not cutter then return false end
+    local r, j = A.rank[g], A.rank[cutter]
+    return r ~= nil and j ~= nil and j - r >= 2
 end
 
 local function hidden_reason (by)
@@ -2111,6 +2149,7 @@ function handlers.get_regions (args)
     if not mt:isnil () then
         local regs = midi_regions (mt)
         local A = audibility (regs)
+        local ring98 = ardour_98 ()
         local by_key = {}
         for _, g in ipairs (regs) do by_key[region_key (g.region)] = g end
         for i, e in ipairs (track_regions (track)) do
@@ -2118,20 +2157,25 @@ function handlers.get_regions (args)
             if g then
                 local info = out[i]
                 info.layer, info.muted, info.opaque = g.layer, g.muted, g.opaque
-                local hidden = 0
+                local hidden, ringing = 0, 0
                 local mm = region_model (g.mr)
                 if mm then
                     for n in ARDOUR.LuaAPI.note_list (mm):iter () do
                         local src = n:time ():to_ticks ()
                         if in_frame (g.frame, src) then
                             local abs = src + g.frame.offset
-                            if not note_heard (A, g, abs, abs + n:length ():to_ticks ()) then
+                            local heard, _, _, cutter = note_heard (A, g, abs, abs + n:length ():to_ticks ())
+                            if not heard then
                                 hidden = hidden + 1
+                            elseif ring98 and may_ring_on (A, g, cutter) then
+                                ringing = ringing + 1
                             end
                         end
                     end
                 end
                 info.hidden_notes = hidden
+                -- notes Ardour 9.8 may leave ringing (see ardour_98); 0 elsewhere
+                info.ringing_notes = ringing
             end
         end
     end
@@ -2333,6 +2377,9 @@ end
 -- list_regions reports), so a caller can read one copy of a loop.
 -- Notes outside a trimmed region's window are neither: they are not in the
 -- region at all (in_frame).
+-- On Ardour 9.8 a cut note that 9.8 may leave ringing (see ardour_98)
+-- carries may_ring_on, ring_cut_beat and ring_safe_length_beats (its length
+-- ending one tick before the cut); ringing counts them (0 on other versions).
 function handlers.get_midi_notes (args)
     local track = find_track (args.track_id)
     if not track or track:isnil () then return { error = "no such track" } end
@@ -2343,6 +2390,7 @@ function handlers.get_midi_notes (args)
     local verified = true
     local regs = midi_regions (mt)
     local A = audibility (regs)
+    local ring98, ringing = ardour_98 (), 0
     for _, g in ipairs (regs) do
         local mm = region_model (g.mr)
         local g_key = region_key (g.region)
@@ -2356,7 +2404,7 @@ function handlers.get_midi_notes (args)
               if in_frame (frame, src) then
                 local abs = src + frame.offset
                 local len = note:length ():to_ticks ()
-                local heard, cut, by = note_heard (A, g, abs, abs + len)
+                local heard, cut, by, cutter = note_heard (A, g, abs, abs + len)
                 local n = {
                     pitch        = note:note (),
                     start_beat   = abs / TPB,
@@ -2369,7 +2417,18 @@ function handlers.get_midi_notes (args)
                     region_id    = g_key,
                 }
                 if heard then
-                    if cut then n.audible_length_beats = (cut - abs) / TPB end
+                    if cut then
+                        n.audible_length_beats = (cut - abs) / TPB
+                        if ring98 and may_ring_on (A, g, cutter) then
+                            -- Ardour 9.8 may drop this note-off (see ardour_98)
+                            n.may_ring_on = true
+                            n.ring_cut_beat = cut / TPB
+                            if cut - 1 - abs >= 1 then
+                                n.ring_safe_length_beats = (cut - 1 - abs) / TPB
+                            end
+                            ringing = ringing + 1
+                        end
+                    end
                     out[#out + 1] = n
                 else
                     hidden = hidden + 1
@@ -2383,7 +2442,8 @@ function handlers.get_midi_notes (args)
             end
         end
     end
-    local res = { notes = out, hidden = hidden, positions_verified = verified }
+    local res = { notes = out, hidden = hidden, positions_verified = verified,
+                  ringing = ringing }
     if args.include_hidden then res.hidden_notes = hidden_notes end
     return res
 end

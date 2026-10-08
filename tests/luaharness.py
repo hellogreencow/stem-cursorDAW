@@ -148,6 +148,8 @@ def _mock_env(home, profile):
     env = dict(os.environ)
     env["HOME"] = str(home)
     env["STEM_MOCK_ARDOUR"] = str(profile.get("ardour", "9"))
+    if profile.get("revision"):
+        env["STEM_MOCK_REVISION"] = str(profile["revision"])
     if profile.get("fork"):
         env["STEM_MOCK_FORK"] = "1"
     if profile.get("no_editor"):

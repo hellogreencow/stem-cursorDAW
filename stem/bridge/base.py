@@ -25,6 +25,12 @@ class MidiNote:
     # through moves and copies). Not part of the note's value: two notes
     # that differ only in region_id are the same note.
     region_id: Optional[str] = field(default=None, compare=False)
+    # Ardour 9.8 only: the note is cut where a region above starts, and 9.8
+    # can drop that note-off so it rings on (bridge_impl.lua, ardour_98).
+    # ring_safe_length_beats ends it one tick before the cut, which sounds
+    # the same and plays right on 9.8. Not part of the note's value.
+    may_ring_on: Optional[bool] = field(default=None, compare=False)
+    ring_safe_length_beats: Optional[float] = field(default=None, compare=False)
 
 
 @dataclass

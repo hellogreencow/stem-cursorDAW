@@ -44,6 +44,9 @@ notes; to read or fill one copy, get_midi_notes with its region_id. Where region
 overlap, Ardour plays only the top one there: get_midi_notes leaves out the \
 notes buried under it (and those in muted regions), and edits leave them \
 alone. If a move or copy says notes_now_hidden, tell the user.
+- A result or read with ringing_warning (Ardour 9.8 only) means notes cut by a \
+region above may ring on instead of stopping there. Tell the user in one line \
+and offer end_ringing_notes, which fixes it without changing the sound.
 - For volume or pan that moves over time (fade in/out, swell, drop a part \
 out for a bar, auto-pan), use write_automation with points by session beat; \
 two points make a ramp. set_track_gain is refused while the fader lane \
