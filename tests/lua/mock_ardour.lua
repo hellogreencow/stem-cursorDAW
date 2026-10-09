@@ -46,6 +46,11 @@
 --   STEM_MOCK_SET_TEMPO_FAILS "1"   TempoMap:set_tempo raises (write fails)
 --   STEM_MOCK_DIFF_APPLY_FAILS "1"  apply_diff_command_as_commit raises
 --                        BEFORE touching anything (and so does apply_command)
+--   STEM_MOCK_NO_BOUNCE  "1"        no ARDOUR.InterThreadInfo, so no track can be
+--                        bounced (no build measured lacks it; tests the reason)
+--   STEM_MOCK_BOUNCE_FAILS "1"      Track:bounce_range returns a null region
+--                        (what write_one_track gives for end <= start)
+--   STEM_MOCK_BOUNCE_SHORT "1"      the bounced region comes back one beat short
 --   STEM_MOCK_ADD_FAILS_AFTER n     an automation list's add() raises once the
 --                        list holds n points (a lane rewrite failing half-way)
 --
@@ -85,6 +90,9 @@ local LANES_FOLLOW_TEMPO = env("STEM_MOCK_LANES_FOLLOW_TEMPO") == "1"
 -- after the change was made.
 local RESIZE_WRONG = env("STEM_MOCK_RESIZE_WRONG") == "1"
 local MOVE_WRONG = env("STEM_MOCK_MOVE_WRONG") == "1"
+local NO_BOUNCE = env("STEM_MOCK_NO_BOUNCE") == "1"
+local BOUNCE_FAILS = env("STEM_MOCK_BOUNCE_FAILS") == "1"
+local BOUNCE_SHORT = env("STEM_MOCK_BOUNCE_SHORT") == "1"
 
 EDITOR_HAS_MIDI_TAV = (ARDOUR_MAJOR == "9")
 
@@ -489,6 +497,7 @@ local function mkregion(len_samples, pos_ticks, start_ticks, len_ticks)
   r._clone = function(fork)
     local c = mkregion(nil, r._pos, r._start, r._lt)
     c._cloned = true
+    c._opaque = r._opaque   -- region properties travel with a copy
     if fork then
       for _, n in ipairs(r._model.notes) do
         c._model.notes[#c._model.notes+1] = mknote(n:channel(), n:time(), n:length(), n:note(), n:velocity())
@@ -731,6 +740,29 @@ local function mkroute(name, kind, instrument_uri)
        rec("remove_processor") if inst == p then inst = nil return 0 end return -1 end,
     replace_processor=function(self, old, new, err)
        rec("replace_processor") if inst == old then inst = new return 0 end return -1 end,
+    nth_plugin=function(self, n) if n == 0 and inst then return inst end return nilptr() end,
+    -- Track::bounce_range (start, end, itt, endpoint, include_endpoint, name,
+    -- prefix_track_name), bound in 8.12 and 9.8. Session::write_one_track
+    -- (session.cc:6188 in 8.12): with no endpoint a MIDI track bounces its
+    -- MIDI playlist into a new source and returns an UNPLACED whole-file
+    -- region of end - start samples, even when the range holds no events.
+    -- It writes no undo step. Measured live on 8.12 (2026-10-09): an empty
+    -- track bounced over 16 beats gave a 30720-tick beat-time MIDI region,
+    -- and its clone landed on the playlist transparent (opaque=false).
+    bounce_range=function(self, s, e, itt, endpoint, include, sname, prefix)
+       rec(string.format("Track:bounce_range %d..%d endpoint=%s name=%s", s, e,
+           (endpoint and endpoint.isnil and endpoint:isnil()) and "none" or "set", tostring(sname)))
+       if BOUNCE_FAILS or e <= s then return nilptr() end
+       local len = e - s
+       if BOUNCE_SHORT then len = len - math.floor(SR / 2) end  -- one beat at 120
+       local w = mkregion(len, 0, 0)
+       for _, x in ipairs(pl.regions) do  -- the bounce carries what the playlist plays
+         for _, n in ipairs(x._model.notes) do w._model.notes[#w._model.notes+1] = n end
+       end
+       w._opaque = false
+       w._whole_file = true
+       return w
+    end,
     _kind = kind, _pl = pl, _gain = gain, _mute = mute, _pan = pan,
   }
   route._get_state = function() return {} end
@@ -909,6 +941,7 @@ ARDOUR = {
       and setmetatable({}, {__call=function() return nilptr() end})
       or {},
   Track=function() return nilptr() end,
+  InterThreadInfo=(not NO_BOUNCE) and function() return {} end or nil,
   PluginType={ LV2=1, name=function(t,short) return "LV2" end },
   PresentationInfo={ max_order=4294967295 },
   TrackMode={ Normal=0 },

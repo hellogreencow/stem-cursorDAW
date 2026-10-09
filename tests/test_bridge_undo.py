@@ -254,8 +254,14 @@ FAILURES = {
         "track_id": "Drums", "notes": [N1]}), {"diff_apply_fails": True}),
     "insert_diff_fails_after_region_grown": (USER_SETUP, call("insert_midi_notes", {
         "track_id": "Chords", "notes": [dict(N1, start_beat=40.0)]}), {"diff_apply_fails": True}),
-    "insert_on_ardour8": ([], call("insert_midi_notes", {
-        "track_id": "Chords", "notes": [N1]}), {"ardour": "8"}),
+    "insert_on_ardour8_bounce_fails": ([], call("insert_midi_notes", {
+        "track_id": "Chords", "notes": [N1]}), {"ardour": "8", "bounce_fails": True}),
+    "insert_on_ardour8_no_bounce": ([], call("insert_midi_notes", {
+        "track_id": "Chords", "notes": [N1]}), {"ardour": "8", "no_bounce": True}),
+    # 8.x makes the region by bouncing, then the note diff fails: the new
+    # region must be taken back off the track
+    "insert_on_ardour8_diff_fails_after_bounce": ([], call("insert_midi_notes", {
+        "track_id": "Chords", "notes": [N1]}), {"ardour": "8", "diff_apply_fails": True}),
     "replace_end_before_start": (USER_SETUP, call("replace_midi_notes", {
         "track_id": "Chords", "notes": [N1], "start_beat": 4.0, "end_beat": 2.0}), {}),
     "replace_bad_note": (USER_SETUP, call("replace_midi_notes", {

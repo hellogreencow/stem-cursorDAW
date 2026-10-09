@@ -182,6 +182,12 @@ def _mock_env(home, profile):
         env["STEM_MOCK_RESIZE_WRONG"] = "1"
     if profile.get("move_wrong"):
         env["STEM_MOCK_MOVE_WRONG"] = "1"
+    if profile.get("no_bounce"):
+        env["STEM_MOCK_NO_BOUNCE"] = "1"
+    if profile.get("bounce_fails"):
+        env["STEM_MOCK_BOUNCE_FAILS"] = "1"
+    if profile.get("bounce_short"):
+        env["STEM_MOCK_BOUNCE_SHORT"] = "1"
     return env
 
 

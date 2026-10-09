@@ -251,6 +251,10 @@ do
         end)
         if not ok then caps.editor_add_region = false end
     end
+    -- Track:bounce_range is bound in 8.12 and 9.8 (luabindings.cc:1584 in
+    -- 8.12); bouncing also needs a constructible InterThreadInfo. This is the
+    -- route that makes the first MIDI region on stock 8.x.
+    caps.bounce_region = (ARDOUR ~= nil and ARDOUR.InterThreadInfo ~= nil)
     caps.tempo_write_copy = (Temporal ~= nil and Temporal.TempoMap ~= nil
                              and type (Temporal.TempoMap.write_copy) == "function")
 end
@@ -837,6 +841,11 @@ function handlers.ping (args)
             fork_import_audio_file  = caps.fork_import_audio_file,
             editor                  = caps.editor,
             editor_add_region       = caps.editor_add_region,
+            bounce_region           = caps.bounce_region,
+            -- whether insert_midi_notes can make a track's first MIDI region
+            -- itself (fork helper, Ardour 9 editor, or a bounce on 8.x)
+            create_midi_region      = (caps.fork_ensure_midi_region or caps.editor_add_region
+                                       or caps.bounce_region) and true or false,
             tempo_write_copy        = caps.tempo_write_copy,
         },
         -- how undo works on this bridge: every mutation carries an action_id
@@ -1674,20 +1683,83 @@ end
 --
 -- There is NO region constructor in ARDOUR.LuaAPI and RegionFactory exposes only
 -- region_by_id / regions / clone_region to Lua (luabindings.cc:3151-3154 in 8.12,
--- :3283-3286 in 9.8). So a blank MIDI region cannot be made from libardour alone.
--- Three routes, tried in order:
+-- :3283-3286 in 9.8). So a blank MIDI region cannot be made from libardour
+-- directly. Four routes, tried in order:
 --   1. ARDOUR.LuaAPI.ensure_midi_region — ardour-ai fork only.
 --   2. Editor -> MidiTimeAxisView:add_region — Ardour 9 only
 --      (luainstance.cc:840 addCast to_midi_time_axis_view, :849 add_region).
 --      Absent from 8.12: there is no MidiTimeAxisView binding there at all.
---   3. Nothing. On stock Ardour 8.x this genuinely cannot be done from Lua;
---      say so instead of returning a silent nil.
+--   3. Track:bounce_range on the still-empty track (bound in both,
+--      luabindings.cc:1584 in 8.12). With no endpoint processor it bounces
+--      the track's own MIDI playlist; Session::write_one_track (session.cc
+--      :6188 in 8.12) makes the source and a whole-file MIDI region for any
+--      range with end > start, even with no events in it. A clone of that
+--      region added to the playlist is a blank MIDI region of exactly the
+--      bars asked for. This is how stock 8.x gets its first region.
+--   4. Nothing: say why instead of returning a silent nil.
 --
 -- UNDO: each route here is its own reversible command, committed before the
 -- note diff (commands cannot nest). add_region(..., true) opens and commits
--- "create region" itself (9.8 midi_time_axis.cc:1677-1726); growing an
+-- "create region" itself (9.8 midi_time_axis.cc:1677-1726); route 3 opens and
+-- commits "Stem: create MIDI region" around Playlist:add_region; growing an
 -- existing region is extend_region's StatefulDiffCommand. The returned info
--- says what was done so the caller's journal entry can reverse it.
+-- says what was done so the caller's journal entry can reverse it. The bounce
+-- itself writes no undo step (it only makes a source and an unplaced
+-- whole-file region, as Ardour's own "Bounce (without processing)" does).
+
+-- Route 3: a blank MIDI region from a bounce of the empty track, placed at 0.
+-- Returns the region as it sits on the playlist, or nil and a reason.
+local function bounce_blank_midi_region (route, mt, required_ticks)
+    if not caps.bounce_region then
+        return nil, "this Ardour has no ARDOUR.InterThreadInfo binding, so a track cannot be bounced"
+    end
+    local track = route:to_track ()
+    if not track or track:isnil () or type (track.bounce_range) ~= "function" then
+        return nil, "this Ardour has no Track:bounce_range binding"
+    end
+    local len = to_int (tick_to_sample (required_ticks))
+    if not len or len <= 0 then
+        return nil, "could not convert the region length to samples"
+    end
+    -- typed null Processor: no endpoint, so the MIDI playlist itself is
+    -- bounced (MIDI in, MIDI out), whatever instrument the track carries
+    local none = track:nth_plugin (999999)
+    local okb, made = pcall (function ()
+        return track:bounce_range (0, len, ARDOUR.InterThreadInfo (), none, false,
+                                   route:name (), false)
+    end)
+    if not okb then
+        return nil, "bouncing the empty track failed: " .. tostring (made)
+    end
+    if not made or made:isnil () or made:to_midiregion ():isnil () then
+        return nil, "bouncing the empty track gave no MIDI region"
+    end
+
+    assert_no_open_command ()
+    local pl = mt:playlist ()
+    Session:begin_reversible_command ("Stem: create MIDI region")
+    local okp, perr = pcall (function ()
+        pl:to_stateful ():clear_changes ()
+        local copy = ARDOUR.RegionFactory.clone_region (made, true, false)
+        pl:add_region (copy, Temporal.timepos_t (0), 1, false)
+        Session:add_stateful_diff_command (pl:to_statefuldestructible ())
+    end)
+    if not okp then
+        Session:abort_reversible_command ()
+        return nil, "adding the new MIDI region failed: " .. tostring (perr)
+    end
+    Session:commit_reversible_command (nil)
+
+    -- For a MIDI clone the object passed to add_region is not the one that
+    -- lands on the playlist (measured live, LIVE_ARDOUR.md 2026-10-04), so
+    -- read it back from the playlist.
+    local region = first_midi_region (mt)
+    if not region then
+        return nil, "the bounced MIDI region did not land on the track"
+    end
+    return region
+end
+
 local function get_or_make_region (route, mt, beats_needed)
     local required_ticks = bar_ticks_for_beats (beats_needed)
     local info = { created = false, old_len = nil, new_len = nil }   -- lengths in ticks
@@ -1711,36 +1783,56 @@ local function get_or_make_region (route, mt, beats_needed)
         end
     end
 
+    -- 2. Ardour 9: the editor's own "create region"
+    local mtav, no_mtav = nil, nil
     if not Editor then
-        return nil, "no Editor in this Lua context: cannot create a MIDI region"
+        no_mtav = "no Editor in this Lua context"
+    else
+        local rtav = Editor:rtav_from_route (route)
+        local tav = rtav and rtav:to_timeaxisview () or nil
+        if not rtav then
+            no_mtav = "no editor view for this route"
+        elseif not tav or type (tav.to_midi_time_axis_view) ~= "function" then
+            no_mtav = "this Ardour has no MidiTimeAxisView Lua binding (added in Ardour 9)"
+        else
+            mtav = tav:to_midi_time_axis_view ()
+            if not mtav then
+                no_mtav = "to_midi_time_axis_view returned nil (not a MIDI track view?)"
+            end
+        end
     end
-    local rtav = Editor:rtav_from_route (route)
-    if not rtav then
-        return nil, "no editor view for this route"
+    if mtav then
+        -- the region starts at 0, so its length in samples is where the tempo
+        -- map puts its last beat
+        mtav:add_region (Temporal.timepos_t (0), Temporal.timecnt_t (to_int (tick_to_sample (required_ticks))), true)
+        local r3, mr3 = first_midi_region (mt)
+        if r3 then
+            info.created = true
+            return mr3, nil, info, r3
+        end
+        return nil, "add_region did not produce a MIDI region"
     end
-    local tav = rtav:to_timeaxisview ()
-    if not tav or type (tav.to_midi_time_axis_view) ~= "function" then
-        return nil, "this Ardour has no MidiTimeAxisView Lua binding "
-                 .. "(added in Ardour 9; absent in 8.x). Creating an empty MIDI "
-                 .. "region from Lua is not possible on this build — upgrade to "
-                 .. "Ardour 9, or draw one empty MIDI region on the track by hand "
-                 .. "once and Stem will reuse and extend it."
-    end
-    local mtav = tav:to_midi_time_axis_view ()
-    if not mtav then
-        return nil, "to_midi_time_axis_view returned nil (not a MIDI track view?)"
-    end
-    -- the region starts at 0, so its length in samples is where the tempo
-    -- map puts its last beat
-    mtav:add_region (Temporal.timepos_t (0), Temporal.timecnt_t (to_int (tick_to_sample (required_ticks))), true)
 
-    local r3, mr3 = first_midi_region (mt)
-    if r3 then
+    -- 3. Ardour 8 (and any build without route 2): a bounce of the empty track
+    local r4, why4 = bounce_blank_midi_region (route, mt, required_ticks)
+    if r4 then
         info.created = true
-        return mr3, nil, info, r3
+        info.route = "bounce"
+        -- the region is in beat time; if the bounce came back short of the
+        -- bars asked for, grow it now. Stem's undo removes the region whole,
+        -- so this growth needs no record of its own.
+        if region_len_ticks (r4) < required_ticks - 1 then
+            extend_region (r4, required_ticks, "Stem: extend MIDI region")
+        end
+        local _, mr4 = first_midi_region (mt)
+        return mr4 or r4:to_midiregion (), nil, info, r4
     end
-    return nil, "add_region did not produce a MIDI region"
+
+    return nil, "cannot create a MIDI region on this build: " .. tostring (no_mtav)
+             .. "; and " .. tostring (why4) .. ". Draw one empty MIDI region on "
+             .. "the track by hand once and Stem will reuse and extend it."
 end
+
 
 local function midi_track_or_fail (track_id)
     local track = find_track (track_id)

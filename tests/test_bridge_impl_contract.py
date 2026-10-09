@@ -211,24 +211,26 @@ def test_bridge_still_prefers_the_fork_helpers_when_present(tmp_path):
 
 @requires_lua
 def test_ardour_8_degrades_with_a_specific_parseable_reason(tmp_path):
-    """Where stock Ardour 8 genuinely cannot do it, say so usefully.
+    """Where a build genuinely cannot make a MIDI region, say so usefully.
 
-    MIDI region creation is impossible from Lua on 8.12 — no MidiTimeAxisView
-    binding exists and RegionFactory exposes only region_by_id/regions/
-    clone_region. The old message was "could not create midi region", which
-    reads like a Stem bug. It must now name the cause and the way out.
+    Stock 8.12 now makes its first region by bouncing the empty track (see
+    test_first_midi_region_on_stock_8.py). A build with neither the Ardour 9
+    editor binding nor a way to bounce must still name the cause and the way
+    out, not "could not create midi region", which reads like a Stem bug.
     """
     res = call_bridge(tmp_path, "insert_midi_notes",
                       {"track_id": "Chords",
                        "notes": [{"pitch": 60, "start_beat": 0,
                                   "length_beats": 1, "velocity": 90}]},
-                      ardour="8")
-    # a failed mutation now raises (dispatch-level error) so the Python side
-    # records no undo action for it; the reason text is unchanged
+                      ardour="8", no_bounce=True)
+    # a failed mutation raises (dispatch-level error) so the Python side
+    # records no undo action for it
     message = res.error
     assert message, res.raw
     assert "MidiTimeAxisView" in message
     assert "Ardour 9" in message
+    assert "bounce" in message
+    assert "by hand" in message
     assert message != "could not create midi region"
 
     # everything else on the SAME Ardour 8 build must still work
@@ -248,6 +250,11 @@ def test_ping_reports_what_this_ardour_build_can_do(tmp_path):
     caps8 = stock8.get("caps", {})
     assert caps8.get("fork_set_session_tempo") is False
     assert caps8.get("editor_add_region") is False
+    # ...but 8.x makes its first MIDI region by bouncing the empty track
+    assert caps8.get("bounce_region") is True
+    assert caps8.get("create_midi_region") is True
+    bare = call_bridge(tmp_path, "ping", ardour="8", no_bounce=True).result["caps"]
+    assert bare.get("create_midi_region") is False
 
     fork = call_bridge(tmp_path, "ping", fork=True).result["caps"]
     assert fork.get("fork_set_session_tempo") is True
