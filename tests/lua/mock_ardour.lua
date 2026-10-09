@@ -308,7 +308,7 @@ function retime(fn)
   if not LANES_FOLLOW_TEMPO or not ROUTES then fn() return end
   local saved = {}
   for _, r in ipairs(ROUTES) do
-    for _, c in ipairs({ r._gain, r._pan }) do
+    for _, c in ipairs({ r._gain, r._pan or r._gain }) do
       for _, e in ipairs(c._al._ev) do saved[#saved+1] = { e = e, t = map_s2t(e.s) } end
     end
   end
@@ -714,20 +714,23 @@ local function mkproc(uri)
 end
 
 -- ---------- routes / tracks ----------
-local function mkroute(name, kind, instrument_uri)
+local function mkroute(name, kind, instrument_uri, no_panner)
   local midi_track
   local route
   local pl = mkplaylist()
   local gain = mkcontrol("gain", 1.0)
   local mute = mkcontrol("mute", 0)
-  local pan = mkcontrol("pan", 0.5)
+  -- A route whose output is one channel has no panner, and
+  -- pan_azimuth_control() returns a null shared_ptr (measured live on 8.12
+  -- and 9.8, 2026-10-09: a 1-in/1-out audio track).
+  local pan = (not no_panner) and mkcontrol("pan", 0.5) or nil
   local inst = instrument_uri and mkproc(instrument_uri) or nil
   midi_track = { isnil=function() return kind~="midi" end, playlist=function() return pl end }
   route = {
     name=function() return name end,
     muted=function() return mute._v ~= 0 end,
     gain_control=function() return gain end,
-    pan_azimuth_control=function() return pan end,
+    pan_azimuth_control=function() return pan or nilptr() end,
     mute_control=function() return mute end,
     the_instrument=function() return inst or nilptr() end,
     isnil=function() return false end,
@@ -1081,7 +1084,8 @@ function USER.draw_automation(a)
 end
 function USER.set_mute(a) find(a.track)._mute._v = a.value end
 function USER.set_tempo(a) retime(function() BPM = a.bpm end) end   -- tempo dialog without undo, as the snippet does
-function USER.add_audio_track(a) ROUTES[#ROUTES+1] = mkroute(a.name, "audio") end
+-- panner=false: a 1-in/1-out track, which has no panner
+function USER.add_audio_track(a) ROUTES[#ROUTES+1] = mkroute(a.name, "audio", nil, a.panner == false) end
 -- a tempo change later in the song (the tempo marker a user adds in the ruler)
 function USER.add_tempo(a)
   retime(function()
@@ -1199,8 +1203,8 @@ function mock_state_json()
     end
     local inst = r:the_instrument()
     local function lane(c) return { state = c._auto, points = c._al._points() } end
-    routes[#routes+1] = { name = r:name(), gain = r._gain._v, pan = r._pan._v, mute = r._mute._v,
-                          gain_auto = lane(r._gain), pan_auto = lane(r._pan),
+    routes[#routes+1] = { name = r:name(), gain = r._gain._v, pan = r._pan and r._pan._v or "none", mute = r._mute._v,
+                          gain_auto = lane(r._gain), pan_auto = r._pan and lane(r._pan) or "none",
                           instrument = (not inst:isnil()) and inst._uri or "", regions = regions }
   end
   local marks = {}
