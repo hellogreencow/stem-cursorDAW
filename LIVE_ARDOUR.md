@@ -487,6 +487,7 @@ command, "Stem: create MIDI region". The bounce itself writes no undo step. 9.x 
 | save, quit, reopen | both tracks' regions and notes read back unchanged | not run |
 | after reopen: insert at beat 10 | region grows to 12 beats; bounce has all 9 notes | not run |
 | `set_tempo 90`, new track, 7 notes | region 8 beats (256000 samples at 90); bounce has all 7 | not run |
+| first insert while the transport rolls | region made, 4 notes, transport still rolling, no open command | not run |
 
 **Measured side effects (8.12).** The placed region is transparent (`opaque=false`), like the regions Stem draws on
 9.x. The first note write makes Ardour give the region its own new source, so the session's Regions list keeps one
@@ -500,6 +501,31 @@ step, transparent) and a clone keeping its opacity. `tests/test_first_midi_regio
 sizing to bars, undo, the refusal after a user edit, reuse without a second bounce, a short bounce, and 9.x never
 bouncing. `test_bridge_undo.py` covers a failed bounce, no bounce at all, and a note diff failing after the bounce.
 
+## Stereo audio tracks and tracks without a panner, live (2026-10-09)
+
+Same export method as 2026-10-06 (`Session:simple_export`, peak-normalised, so only L/R balance and change over
+time mean anything). Source: a 6 s 440 Hz sine with the same signal on both channels, imported as a stereo audio
+track (2-in/2-out panner), every other route muted, 120 bpm, 4 s range (`live/scen_stereo.py`).
+
+| Curve | 8.12 (L, R) by quarter | 9.8 |
+|---|---|---|
+| none (centre) | -3.0, -3.0 throughout | same |
+| pan -1 flat | -3.0, -87 (noise floor) throughout | same |
+| pan +1 flat | -87, -3.0 throughout | same |
+| pan -1 -> +1 over 8 beats | (-3.0, -13.8) (-3.0, -5.4) (-5.4, -3.0) (-13.8, -3.0) | same |
+| gain -40 -> 0 dB over 8 beats (pan left at +1) | R: -31.0, -19.6, -11.6, -5.4 | same |
+
+So on a stereo track -1/+1 mean hard left/right and a sweep is symmetric, as on mono tracks. The gain ramp matches the
+mono-track ramp of 2026-10-06 to 0.1 dB. Removing the pan curve left the track hard right, and Stem said so
+(`value_now: 1` with its `value_note`), as designed on 2026-10-06. A first 8.12 run in a session left at 90 bpm
+looked lopsided; that was the 8-beat curve running past the 4 s range, and it matched 9.8 exactly at 120 bpm.
+
+**Track without a panner** (a 1-in/1-out audio track made with `Session:new_audio_track(1, 1, ...)`; on both
+versions `pan_azimuth_control()` is null): `get_automation` gives the pan lane as `mode: none` with
+"has no pan (its output is not panned) control" and still reads gain; `write_automation` on pan refuses with that
+reason; a gain curve writes and verifies. No Ardour command was left open. Nothing needed fixing; the mock now models
+pan-less routes and `tests/test_no_panner_tracks.py` keeps this behaviour.
+
 ## Limits
 
 - Debian's builds, not the ardour.org binaries.
@@ -510,8 +536,9 @@ bouncing. `test_bridge_undo.py` covers a failed bounce, no bounce at all, and a 
 - Automation was checked as lane contents and fader values, and since 2026-10-06 against exported audio
   (pan direction, fades on an audio track and a bus). Nothing was listened to.
 - **Not tested:**
-  - automation on a mono-output track with no panner, or on a stereo audio track (only a mono one was used)
   - ramped tempos (one constant tempo change was tested, 2026-10-07)
+  - whether the 8.x first-region bounce makes an audible dropout during playback: Ardour blocks processing
+    for the length of a bounce, and the Dummy backend cannot show a glitch (it worked while rolling)
   - the fork-only helpers
   - fix_silent_instruments
   - repair_midi_region

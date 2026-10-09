@@ -175,3 +175,6 @@ Phase 0/1 build lives in this repo (~/Desktop/stem), agent-first as planned:
   on a new track without drawing a region by hand first. Verified live on 8.12
   (insert, copy, Stem and Ardour undo/redo, save and reopen, a 90 bpm session);
   9.8 unchanged (LIVE_ARDOUR.md)
+- ✅ (2026-10-09) Automation on stereo audio tracks measured from exports (same as
+  mono: -1 left, +1 right, symmetric sweeps) and tracks without a panner checked
+  (pan reported as unavailable, gain works) on 8.12 and 9.8 (LIVE_ARDOUR.md)
