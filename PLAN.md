@@ -170,3 +170,8 @@ Phase 0/1 build lives in this repo (~/Desktop/stem), agent-first as planned:
   causes one, and `end_ringing_notes` fixes them without changing the sound.
   Region ids confirmed across save and reopen. Verified live on 8.12 and 9.8
   (LIVE_ARDOUR.md)
+- ✅ (2026-10-09) Stock Ardour 8.x makes a track's first MIDI region itself (a
+  bounce of the empty track, placed as one undo step), so "make me a beat" works
+  on a new track without drawing a region by hand first. Verified live on 8.12
+  (insert, copy, Stem and Ardour undo/redo, save and reopen, a 90 bpm session);
+  9.8 unchanged (LIVE_ARDOUR.md)

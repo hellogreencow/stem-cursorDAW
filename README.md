@@ -99,18 +99,24 @@ stock-Ardour path, so it is no longer fork-only. What that buys you, as of
 |---|---|---|---|---|
 | `ardour-ai` fork | ✅ native helper | ✅ native helper | ✅ native helper | ✅ |
 | Stock Ardour 9.x | ✅ TempoMap transaction | ✅ via `MidiTimeAxisView:add_region` | ✅ via `Editor:do_import` | ✅ |
-| Stock Ardour 8.x | ✅ TempoMap transaction | ⚠️ only into a region you drew by hand | ✅ via `Editor:do_import` | ✅ |
+| Stock Ardour 8.x | ✅ TempoMap transaction | ✅ via a bounce of the empty track (since 2026-10-09) | ✅ via `Editor:do_import` | ✅ |
 
-The Ardour 8 limitation is real and not a bug in Stem: 8.x has no
-`MidiTimeAxisView` Lua binding at all, and `RegionFactory` exposes only
-`region_by_id` / `regions` / `clone_region`, so an empty MIDI region cannot be
-created from Lua. Draw one empty MIDI region on the track by hand once and Stem
-will reuse and extend it; otherwise `insert_midi_notes` returns an error saying
-exactly this. Everything else on 8.x works.
+8.x has no `MidiTimeAxisView` Lua binding, and `RegionFactory` exposes only
+`region_by_id` / `regions` / `clone_region`, so Ardour 8 has no direct way to
+make an empty MIDI region from Lua. Until 2026-10-09 that meant drawing one by
+hand before Stem could write a note. Now, when a MIDI track has no region yet,
+the bridge bounces the still-empty track (`Track:bounce_range` with no
+processor, bound in 8.12 and 9.8). Ardour turns that into a new MIDI source and
+an unplaced whole-file region of exactly the bars asked for, and Stem places a
+copy of it at the start of the track as one undo step. 9.x keeps using
+`MidiTimeAxisView:add_region`. Checked live on stock 8.12, including save and
+reopen (LIVE_ARDOUR.md). Side effect: each such region leaves one empty
+whole-file region named after the track in Ardour's Regions list; Ardour's
+"Clean-up Unused Sources" removes it.
 
 Moving and copying regions (`list_regions`, `move_region`, `duplicate_region`)
 works on 8.x and 9.x alike: copying a region needs no `MidiTimeAxisView`, so on
-8.x one hand-drawn region is enough to build a whole arrangement. Regions are
+8.x a whole arrangement can be built from the first region Stem makes. Regions are
 named by Ardour's own region id, which stays the same through moves, copies and
 undo, so "move the second copy" still means that copy after the order changes.
 

@@ -461,12 +461,51 @@ the boundary resolves it, behind the junk.
 playlist and the `id="…"` in the session file. `duplicate_region` with an id read before the reopen copied
 the right region (to beat 32), and 9.8 still flagged the ringing note.
 
+## First MIDI region on stock 8.12, live (2026-10-09)
+
+**Problem.** On stock 8.x (what Debian 13 ships) `insert_midi_notes` on a new MIDI track refused, because 8.x has
+no `MidiTimeAxisView` binding. The user had to draw an empty region with the mouse before Stem could write a note.
+That was the first thing a new user would hit.
+
+**Route found in the 8.12 source.** `Track:bounce_range` is bound (`luabindings.cc:1584`). With no endpoint
+processor, `Session::write_one_track` (`session.cc:6188`) bounces the track's MIDI playlist into a new SMF source
+and returns an unplaced whole-file MIDI region for any range with end > start, even when the range holds no events.
+(Importing an empty SMF does not work: `import.cc` drops MIDI sources with no events.) The bridge bounces the empty
+track over the bars it needs, clones the result (shared source) and adds the clone at 0 inside one reversible
+command, "Stem: create MIDI region". The bounce itself writes no undo step. 9.x keeps `MidiTimeAxisView:add_region`.
+
+**Run** (stock 8.12 and 9.8, fresh sessions, Dummy backend; `live/scen_first_region.py`, `scen_first_region2.py`):
+
+| Step | 8.12 (bounce route) | 9.8 (editor route, unchanged) |
+|---|---|---|
+| `create_midi_track` | track with ACE Reasonable Synth | same |
+| `insert_midi_notes`, 10 drum notes to beat 7.5, no region yet | one region at 0, 8 beats, beat time, all 10 notes; `regions 0 -> 1` verified | same (region `aBeat-2`, from add_region) |
+| MIDI bounce of the track (what playback reads) | all 10 notes at their beats | same |
+| `duplicate_region` x1, then bounce | 20 notes, copy at beat 8 | same |
+| Stem undo x2 | copy gone, then region gone (`restored: true`), track empty | same |
+| insert again, then Ardour's own undo x2 / redo x2 | undo removes notes then region (0 regions); redo brings both back | same |
+| save, quit, reopen | both tracks' regions and notes read back unchanged | not run |
+| after reopen: insert at beat 10 | region grows to 12 beats; bounce has all 9 notes | not run |
+| `set_tempo 90`, new track, 7 notes | region 8 beats (256000 samples at 90); bounce has all 7 | not run |
+
+**Measured side effects (8.12).** The placed region is transparent (`opaque=false`), like the regions Stem draws on
+9.x. The first note write makes Ardour give the region its own new source, so the session's Regions list keeps one
+empty whole-file region named after the track (tag `(bounce)`, source flagged Empty). It plays nothing and is not on
+any playlist; Ardour's "Clean-up Unused Sources" removes it. Each new track left three 26-byte empty `.mid` files
+in `interchange/<session>/midifiles`: two from creating the track (Ardour does that without Stem) and one from the
+bounce.
+
+**Mock.** `tests/lua/mock_ardour.lua` now models `Track:bounce_range` (an unplaced whole-file region, no undo
+step, transparent) and a clone keeping its opacity. `tests/test_first_midi_region_on_stock_8.py` covers creation,
+sizing to bars, undo, the refusal after a user edit, reuse without a second bounce, a short bounce, and 9.x never
+bouncing. `test_bridge_undo.py` covers a failed bounce, no bounce at all, and a note diff failing after the bounce.
+
 ## Limits
 
 - Debian's builds, not the ardour.org binaries.
 - Dummy backend and Xvfb: nothing was listened to, and no audio device was involved.
-- The engine dialog was clicked through with xdotool. On 8.12 the one empty MIDI region was drawn with the
-  mouse, because 8.12 cannot create one from Lua.
+- The engine dialog was clicked through with xdotool. In runs before 2026-10-09 the one empty MIDI region on
+  8.12 was drawn with the mouse; since then Stem makes it (see above).
 - The other "user edits" were made through Ardour's Lua API as real reversible commands, not with the GUI.
 - Automation was checked as lane contents and fader values, and since 2026-10-06 against exported audio
   (pan direction, fades on an audio track and a bus). Nothing was listened to.
