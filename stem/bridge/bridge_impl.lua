@@ -889,6 +889,47 @@ function handlers.get_session_overview (args)
     }
 end
 
+-- Instruments Stem knows by URI.
+local GMSYNTH_URI = "http://gareus.org/oss/lv2/gmsynth"   -- GM synth, embedded SoundFont
+local FLUID_URI   = "urn:ardour:a-fluidsynth"             -- silent until an .sf2 is loaded
+
+-- AVL Drumkits (x42, avldrums.lv2): sampled acoustic kits. Ardour's own
+-- binaries bundle them; on Debian/Ubuntu they are the separate avldrums.lv2
+-- package. They map notes by GM drum number and ignore the MIDI channel
+-- (avldrums.c: assign_channel (note) for every note on/off; program change,
+-- pitch bend and pressure are dropped), so drum notes sound on channel 0 as
+-- well as on GM's channel 10. The *Multi variants have one output per drum and
+-- are left out: on a stereo track they would need routing. Order = preference.
+local AVL_PREFIX = "http://gareus.org/oss/lv2/avldrums#"
+local DRUM_KITS = {
+    AVL_PREFIX .. "BlackPearl",
+    AVL_PREFIX .. "RedZeppelin",
+    AVL_PREFIX .. "BlondeBop",
+    AVL_PREFIX .. "BlondeBopHR",
+    AVL_PREFIX .. "BuskmansHoliday",
+}
+
+local function is_drum_kit_uri (uri)
+    for _, k in ipairs (DRUM_KITS) do
+        if uri == k then return true end
+    end
+    return false
+end
+
+local function lv2_info (uri)
+    local info = ARDOUR.LuaAPI.new_plugin_info (uri, ARDOUR.PluginType.LV2)
+    if info and not info:isnil () then return info end
+    return nil
+end
+
+local function drum_kit_info ()
+    for _, uri in ipairs (DRUM_KITS) do
+        local info = lv2_info (uri)
+        if info then return info end
+    end
+    return nil
+end
+
 local function instrument_catalog ()
     local out, seen = {}, {}
     for info in ARDOUR.LuaAPI.list_plugins ():iter () do
@@ -909,7 +950,7 @@ local function instrument_catalog ()
                         presets[#presets + 1] = preset.label
                     end
                 end
-                out[#out + 1] = {
+                local entry = {
                     id       = info.unique_id,
                     name     = info.name,
                     creator  = info.creator,
@@ -917,6 +958,20 @@ local function instrument_catalog ()
                     type     = plugin_type,
                     presets  = presets,
                 }
+                if is_drum_kit_uri (info.unique_id) then
+                    entry.drum_kit = true
+                    entry.note = "Drum kit: GM drum notes (36 kick, 38 snare, 42 hat) "
+                        .. "on any MIDI channel."
+                elseif string.sub (info.unique_id, 1, #AVL_PREFIX) == AVL_PREFIX
+                       and string.sub (info.unique_id, -5) == "Multi" then
+                    entry.note = "Multi-output drum kit (one output per drum, for "
+                        .. "mixing drums separately); pick the stereo version for a "
+                        .. "normal drum track."
+                elseif info.unique_id == FLUID_URI then
+                    entry.note = "Loads no sound by itself: it is silent until a "
+                        .. "SoundFont (.sf2) is loaded in its window. Not a good pick."
+                end
+                out[#out + 1] = entry
             end
         end
     end
@@ -924,8 +979,27 @@ local function instrument_catalog ()
     return out
 end
 
+-- What actually plays the "gm:<program>" and "gm:drums" ids
+-- create_midi_track accepts, so the Python side only offers them when
+-- something will play them (live 2026-10-10: stock Debian Ardour has
+-- a-fluidsynth but no GMSynth, and every gm: id came out as Reasonable Synth).
+local function general_midi_support ()
+    local gm   = lv2_info (GMSYNTH_URI)
+    local kit  = drum_kit_info ()
+    local drums = nil
+    if kit then
+        drums = { id = kit.unique_id, name = kit.name, any_channel = true }
+    elseif gm then
+        drums = { id = gm.unique_id, name = gm.name, any_channel = false, channel = 9 }
+    end
+    return {
+        programs = gm and { id = gm.unique_id, name = gm.name } or nil,
+        drums    = drums,
+    }
+end
+
 function handlers.list_instruments (args)
-    return { instruments = instrument_catalog () }
+    return { instruments = instrument_catalog (), general_midi = general_midi_support () }
 end
 
 local function find_instrument (instrument_id)
@@ -946,10 +1020,9 @@ end
 -- a-fluidsynth is DELIBERATELY excluded as a default. It instantiates with NO
 -- soundfont loaded and emits silence until the user drags in an .sf2.
 local AUDIBLE_DEFAULTS = {
-    "http://gareus.org/oss/lv2/gmsynth",       -- GMSynth: GM + embedded SF
+    GMSYNTH_URI,                               -- GMSynth: GM + embedded SF
     "https://community.ardour.org/node/7596",  -- Reasonable Synth: built-in
 }
-local FLUID_URI = "urn:ardour:a-fluidsynth"
 
 local function audible_default_info ()
     for _, uri in ipairs (AUDIBLE_DEFAULTS) do
@@ -984,10 +1057,16 @@ function handlers.create_midi_track (args)
         instrument = find_instrument (requested_id)
     end
 
+    -- "gm:drums": a sampled drum kit first (it plays drum notes on any
+    -- channel), then GMSynth (drums only on channel 10 = 9 here), then the
+    -- default below, which plays drum notes as pitched tones.
+    if gm_drums then
+        instrument = drum_kit_info ()
+    end
+
     if (not instrument or instrument:isnil ()) and (gm_program or gm_drums) then
-        local gm = ARDOUR.LuaAPI.new_plugin_info (
-            "http://gareus.org/oss/lv2/gmsynth", ARDOUR.PluginType.LV2)
-        if gm and not gm:isnil () then
+        local gm = lv2_info (GMSYNTH_URI)
+        if gm then
             instrument  = gm
             is_gm_synth = true
         end
@@ -996,7 +1075,7 @@ function handlers.create_midi_track (args)
     if not instrument or instrument:isnil () then
         instrument  = audible_default_info ()
         is_gm_synth = instrument and not instrument:isnil ()
-            and instrument.unique_id == "http://gareus.org/oss/lv2/gmsynth"
+            and instrument.unique_id == GMSYNTH_URI
     end
 
     local has_instrument = instrument and not instrument:isnil ()
@@ -1065,7 +1144,8 @@ function handlers.create_midi_track (args)
             pcall (function () Session:remove_route (t) end)
             fail ("track setup failed, track removed again: " .. tostring (setup_err))
         end
-        local gm_downgraded = (gm_program or gm_drums) and not is_gm_synth
+        local is_kit = has_instrument and is_drum_kit_uri (instrument.unique_id)
+        local gm_downgraded = (gm_program or gm_drums) and not is_gm_synth and not is_kit
         -- Journal: Ardour cannot undo track creation (see UNDO above), so the
         -- inverse is removing the route again — refused if the track has
         -- since gained content, because then removing it would destroy work
@@ -1090,20 +1170,41 @@ function handlers.create_midi_track (args)
                 if r then Session:remove_route (r) end
             end,
         })
+        local note = nil
+        local drum_channel = nil
+        if is_kit then
+            drum_channel = "any"
+        elseif gm_drums and is_gm_synth then
+            drum_channel = 9
+            note = instrument.name .. " plays drums only on MIDI channel 10: give "
+                .. "every drum note channel 9 (insert_drum_pattern does). Notes on "
+                .. "other channels play as piano."
+        elseif gm_drums and has_instrument then
+            note = "No drum instrument is installed (AVL Drumkits or a General MIDI "
+                .. "synth), so this track uses " .. instrument.name .. ": the drum "
+                .. "notes will play as pitched tones, not drums. Installing AVL "
+                .. "Drumkits (on Debian/Ubuntu: apt install avldrums.lv2) and restarting "
+                .. "Ardour gives a real kit."
+        elseif gm_downgraded and has_instrument then
+            note = "No General MIDI synth is installed, so this track uses "
+                .. instrument.name .. ". It is audible but plays one generic "
+                .. "tone rather than the requested instrument."
+        elseif (gm_program or gm_drums) and not has_instrument then
+            note = "No instrument is installed, so this track is silent."
+        end
         return {
             track_id        = tname,
             instrument      = has_instrument,
             instrument_id   = has_instrument and instrument.unique_id or "",
             instrument_name = has_instrument and instrument.name or "",
+            requested_id    = requested_id ~= "" and requested_id or nil,
             preset          = preset_loaded and args.preset or "",
             gm_program      = program_loaded and gm_program or nil,
+            drum_kit        = is_kit or nil,
+            drum_channel    = drum_channel,
             action_id       = action_id,
             undoable        = true,
-            note = gm_downgraded and
-                ("No General MIDI synth is installed, so this track uses "
-                 .. "the built-in Reasonable Synth. It is audible but plays "
-                 .. "one generic tone rather than the requested instrument.")
-                or nil,
+            note            = note,
         }
     end
     fail ("track creation returned empty list")

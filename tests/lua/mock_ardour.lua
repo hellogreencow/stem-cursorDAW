@@ -53,6 +53,9 @@
 --   STEM_MOCK_BOUNCE_SHORT "1"      the bounced region comes back one beat short
 --   STEM_MOCK_ADD_FAILS_AFTER n     an automation list's add() raises once the
 --                        list holds n points (a lane rewrite failing half-way)
+--   STEM_MOCK_PLUGINS    uri[,uri]  the LV2 instruments installed (default
+--                        none, as before). Names follow the real plugins; a
+--                        GMSynth program change is recorded as "program N".
 --
 -- By default `tempo_at` RAISES. That is not laziness: Ardour's own binding
 -- source carries a FIXME saying parent-class Temporal::Tempo access through a
@@ -93,6 +96,23 @@ local MOVE_WRONG = env("STEM_MOCK_MOVE_WRONG") == "1"
 local NO_BOUNCE = env("STEM_MOCK_NO_BOUNCE") == "1"
 local BOUNCE_FAILS = env("STEM_MOCK_BOUNCE_FAILS") == "1"
 local BOUNCE_SHORT = env("STEM_MOCK_BOUNCE_SHORT") == "1"
+-- Installed instruments, by URI (STEM_MOCK_PLUGINS). Names as the real
+-- plugins report them (read live on Debian 8.12 and 9.8, 2026-10-10).
+local PLUGIN_NAMES = {
+  ["http://gareus.org/oss/lv2/gmsynth"] = "General MIDI Synth",
+  ["https://community.ardour.org/node/7596"] = "ACE Reasonable Synth",
+  ["urn:ardour:a-fluidsynth"] = "ACE Fluid Synth",
+  ["http://gareus.org/oss/lv2/avldrums#BlackPearl"] = "Black Pearl Drumkit",
+  ["http://gareus.org/oss/lv2/avldrums#BlackPearlMulti"] = "Black Pearl Drumkit Multi",
+  ["http://gareus.org/oss/lv2/avldrums#RedZeppelin"] = "Red Zeppelin Drumkit",
+}
+INSTALLED = {}
+for uri in string.gmatch(os.getenv("STEM_MOCK_PLUGINS") or "", "[^,]+") do
+  INSTALLED[#INSTALLED+1] = { unique_id = uri, name = PLUGIN_NAMES[uri] or uri,
+      creator = "mock", category = "Instrument", type = 1,
+      is_instrument = function() return true end, isnil = function() return false end,
+      get_presets = function() return { iter = function() return function() return nil end end } end }
+end
 
 EDITOR_HAS_MIDI_TAV = (ARDOUR_MAJOR == "9")
 
@@ -707,6 +727,8 @@ local function mkproc(uri)
   p = { _uri = uri, isnil=function() return false end, active=function() return true end }
   p.to_plugininsert = function() return {
       isnil=function() return false end,
+      write_immediate_event=function(self, t, size, buf)
+          rec("program " .. tostring(buf and buf[2])) return true end,
       plugin=function() return { isnil=function() return false end,
                                  unique_id=function() return uri end } end } end
   p.sameinstance = function(self, o) return o == p end
@@ -863,7 +885,8 @@ Session = {
      end
      rec(string.format("new_midi_track name=%s howmany=%s strict=%s",
          tostring(name), tostring(howmany), tostring(strict)))
-     local t = mkroute(name,"midi")
+     local uri = (inst ~= nil and not inst:isnil()) and inst.unique_id or nil
+     local t = mkroute(name,"midi",uri)
      ROUTES[#ROUTES+1] = t
      return mklist({t})
   end,
@@ -957,10 +980,16 @@ ARDOUR = {
   LocationFlags={ IsMark=1 },
   SrcQuality={SrcBest=0}, MidiTrackNameSource={SMFFileAndTrackName=0},
   MidiTempoMapDisposition={SMFTempoIgnore=0},
-  RawMidiParser=function() return {} end,
+  RawMidiParser=function()
+      local bytes = {}
+      return { process_byte=function(self, b) bytes[#bytes+1] = b return #bytes == 2 end,
+               buffer_size=function() return #bytes end,
+               midi_buffer=function() return bytes end } end,
   LuaAPI = {
-    list_plugins=function() return mklist({}) end,
-    new_plugin_info=function() return nilptr() end,
+    list_plugins=function() return mklist(INSTALLED) end,
+    new_plugin_info=function(uri, t)
+        for _, i in ipairs(INSTALLED) do if i.unique_id == uri then return i end end
+        return nilptr() end,
     new_plugin=function(sess, uri, t, preset)
         if AUDIBLE[uri] then return mkproc(uri) end
         return nilptr() end,

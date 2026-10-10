@@ -180,21 +180,41 @@ class ArdourBridge(Bridge):
 
     # ---- write ----
     def list_instruments(self) -> list:
-        instruments = self._call("list_instruments").get("instruments", [])
-        has_gm = any(i.get("id") == "urn:ardour:a-fluidsynth"
-                     for i in instruments)
-        if has_gm:
+        r = self._call("list_instruments")
+        instruments = r.get("instruments", [])
+        gm = r.get("general_midi")
+        if gm == []:
+            gm = {}             # an empty Lua table arrives as a JSON list
+        if gm is None:
+            # A bridge from before 2026-10-10 does not say what plays the gm:
+            # ids. create_midi_track routes them to GMSynth, so offer them only
+            # when GMSynth is installed. (This used to look for a-fluidsynth,
+            # which create_midi_track never uses: on stock Debian Ardour every
+            # gm: id became Reasonable Synth while the list promised 129 GM
+            # instruments and a drum kit.)
+            synth = next((i for i in instruments
+                          if i.get("id") == "http://gareus.org/oss/lv2/gmsynth"), None)
+            gm = {"programs": synth and {"id": synth["id"], "name": synth.get("name", "GMSynth")},
+                  "drums": synth and {"id": synth["id"], "name": synth.get("name", "GMSynth"),
+                                      "any_channel": False, "channel": 9}}
+        programs, drums = gm.get("programs"), gm.get("drums")
+        if programs:
             instruments.extend({
                 "id": f"gm:{program}", "name": name,
-                "creator": "General MIDI / ACE Fluid Synth",
+                "creator": f"General MIDI / {programs.get('name', 'GMSynth')}",
                 "category": "General MIDI", "type": "GM", "presets": [],
             } for program, name in enumerate(GENERAL_MIDI_PROGRAMS))
-            instruments.append({
-                "id": "gm:drums", "name": "General MIDI Drum Kit",
-                "creator": "General MIDI / ACE Fluid Synth",
+        if drums:
+            entry = {
+                "id": "gm:drums", "name": "Drum Kit",
+                "creator": f"General MIDI / {drums.get('name', '')}",
                 "category": "Drums & Percussion", "type": "GM",
-                "presets": [],
-            })
+                "presets": [], "drum_kit": True,
+            }
+            if not drums.get("any_channel"):
+                entry["note"] = ("Drums play only on MIDI channel 10: give drum "
+                                 "notes channel 9 (insert_drum_pattern does).")
+            instruments.append(entry)
         return instruments
 
     def create_midi_track(self, name: str, instrument_id: Optional[str] = None,
@@ -205,6 +225,12 @@ class ArdourBridge(Bridge):
         if preset:
             args["preset"] = preset
         r = self._mutate("create_midi_track", args)
+        # What Ardour actually loaded, which can differ from what was asked
+        # for (no GM synth installed, no drum kit). The tool reports it.
+        self.last_created_track = {
+            k: r.get(k) for k in ("instrument_id", "instrument_name", "drum_kit",
+                                  "drum_channel", "gm_program", "note")
+            if r.get(k) not in (None, "")}
         return r["track_id"], self._record_action(r)
 
     def insert_midi_notes(self, track_id: str, notes: list,

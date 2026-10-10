@@ -256,7 +256,13 @@ def list_instruments(args, ctx):
             if q in " ".join(str(i.get(k, "")) for k in
                              ("name", "creator", "category", "type")).casefold()
         ]
-    return {"instruments": instruments, "count": len(instruments)}
+    out = {"instruments": instruments, "count": len(instruments)}
+    if instruments and not any(i.get("drum_kit") for i in instruments):
+        out["note"] = ("No drum kit is installed: drum notes on these instruments "
+                       "play as pitched tones. Tell the user before making drums; "
+                       "AVL Drumkits (Debian/Ubuntu: apt install avldrums.lv2, then "
+                       "restart Ardour) gives a real kit.")
+    return out
 
 
 @registry.register("create_midi_track",
@@ -265,10 +271,19 @@ def list_instruments(args, ctx):
                    "track_id and action_id (undoable).",
                    CreateTrack, mutates=True)
 def create_midi_track(args, ctx):
+    ctx.bridge.last_created_track = None
     track_id, action_id = ctx.bridge.create_midi_track(
         args.name, args.instrument_id, args.preset)
-    return {"track_id": track_id, "action_id": action_id,
-            "instrument_id": args.instrument_id, "preset": args.preset}
+    out = {"track_id": track_id, "action_id": action_id,
+           "instrument_id": args.instrument_id, "preset": args.preset}
+    loaded = getattr(ctx.bridge, "last_created_track", None)
+    if loaded:
+        # What was actually loaded. requested_id keeps what was asked for, and
+        # the bridge's note (no GM synth, no drum kit, drum channel) reaches the
+        # agent instead of being dropped.
+        out["requested_id"] = args.instrument_id
+        out.update(loaded)
+    return out
 
 
 class NoteSpec(BaseModel):
@@ -277,7 +292,9 @@ class NoteSpec(BaseModel):
     length_beats: float = Field(gt=0)
     velocity: int = Field(default=100, ge=1, le=127)
     channel: int = Field(default=0, ge=0, le=15,
-                         description="MIDI channel 0-15 (9 = GM drums)")
+                         description="MIDI channel 0-15 (9 = GM drums). On a drum "
+                                     "track use 9 unless create_midi_track said "
+                                     "drum_channel 'any'")
 
 
 class InsertNotes(BaseModel):

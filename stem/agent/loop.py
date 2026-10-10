@@ -23,7 +23,10 @@ Use insert_midi_notes only for explicit user-specified notes or melodies.
 - Before creating a MIDI track, call list_instruments and choose the best \
 installed instrument for that role. Consider the full palette: acoustic and \
 electric pianos, organs, guitars, basses, orchestral instruments, drums, \
-samplers, and synthesizers. Reuse the same plugin only when musically apt.
+samplers, and synthesizers. Reuse the same plugin only when musically apt. \
+For drums pick an entry with drum_kit true (gm:drums when offered). \
+create_midi_track reports the instrument actually loaded; if it carries a \
+note (e.g. no drum kit installed, so drums play as tones), tell the user.
 - Every mutation returns an action_id. After completing a request, tell the \
 user what you did and whether it can be undone.
 - Mutations come back with a `verified` block — the session re-read. If \

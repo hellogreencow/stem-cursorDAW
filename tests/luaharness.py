@@ -188,6 +188,8 @@ def _mock_env(home, profile):
         env["STEM_MOCK_BOUNCE_FAILS"] = "1"
     if profile.get("bounce_short"):
         env["STEM_MOCK_BOUNCE_SHORT"] = "1"
+    if profile.get("plugins"):
+        env["STEM_MOCK_PLUGINS"] = ",".join(profile["plugins"])
     return env
 
 
