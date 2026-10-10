@@ -178,3 +178,10 @@ Phase 0/1 build lives in this repo (~/Desktop/stem), agent-first as planned:
 - ✅ (2026-10-09) Automation on stereo audio tracks measured from exports (same as
   mono: -1 left, +1 right, symmetric sweeps) and tracks without a panner checked
   (pan reported as unavailable, gain works) on 8.12 and 9.8 (LIVE_ARDOUR.md)
+- ✅ (2026-10-10) Drum tracks get a real drum kit: `gm:drums` loads AVL Drumkits
+  when installed (any MIDI channel), else GMSynth (channel 10), else says the
+  drums will play as tones and how to fix it. `list_instruments` stopped
+  offering 129 GM instruments that stock Debian Ardour plays as one synth tone,
+  and `create_midi_track` reports the instrument actually loaded. Verified live
+  on 8.12 and 9.8 from exported audio, before and after installing
+  avldrums.lv2 (LIVE_ARDOUR.md)

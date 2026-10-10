@@ -526,6 +526,52 @@ versions `pan_azimuth_control()` is null): `get_automation` gives the pan lane a
 reason; a gain curve writes and verifies. No Ardour command was left open. Nothing needed fixing; the mock now models
 pan-less routes and `tests/test_no_panner_tracks.py` keeps this behaviour.
 
+## Drum tracks and the instrument list, live (2026-10-10)
+
+**Problem.** Debian's `ardour` package (8.12 in trixie, 9.8 in forky) installs two instrument plugins: ACE Reasonable
+Synth and ACE Fluid Synth, which is silent until a SoundFont is loaded (plus two Lua instruments, ACE DTMF Phone and
+SinGen). There is no GMSynth and no AVL Drumkits. Stem's `list_instruments` still offered 128 "General MIDI"
+instruments and a "General MIDI Drum Kit", because it unlocked them on seeing a-fluidsynth. But `create_midi_track`
+plays `gm:` ids with GMSynth, and without it falls back to Reasonable Synth. So "make me a beat" made a drum track
+that played the drum notes as pitched tones. The tool answered `instrument_id: gm:drums`, and the bridge's own
+warning was dropped before it reached the agent.
+
+**Run** (`live/scen_drums.py`, `scen_drums2.py`; fresh sessions, Dummy backend). Each run made a `gm:drums` track and
+put a 2-bar house pattern on it with `insert_drum_pattern` (22 notes, channel 9). A second track got 20 hand-written
+notes on channel 0, the `insert_midi_notes` default: a kick on every beat, snare on 2 and 4, and hats on the
+off-beats. Each track was exported solo over 4 s with `Session:simple_export` (peak-normalised, 44.1 kHz) and
+measured with numpy.
+
+| | Stem before (aab1460), stock | Stem now, stock | Stem now, after `apt install avldrums.lv2` + restart |
+|---|---|---|---|
+| `list_instruments` | 133 entries, 129 of them `gm:`; drum kit credited to "ACE Fluid Synth" | 4 entries, no `gm:`; Fluid Synth marked silent | 14 entries; 5 stereo kits flagged `drum_kit`, `gm:drums` = Black Pearl Drumkit; Multi kits noted |
+| `create_midi_track gm:drums` answers | `instrument_id: gm:drums`, no note | Reasonable Synth, with the "will play as pitched tones … avldrums.lv2" note | Black Pearl Drumkit, `drum_channel: any` |
+| plugin on the track | ACE Reasonable Synth | ACE Reasonable Synth | Black Pearl Drumkit |
+| pattern export: strongest frequency, energy above 2 kHz, loudest moment above 2 kHz vs peak | 64 Hz, 0.000 %, -54 dB | same | 44 Hz, 1.9 %, -10 dB |
+| channel-0 notes export | | 66 Hz, 0.000 %, -52 dB | 42 Hz, 3.8 %, -11 dB |
+
+The numbers were identical on 8.12 and 9.8. On Reasonable Synth the kick (note 36) is a 65 Hz tone and nothing
+reaches 2 kHz, so hats and snare are tones too. With the kit, the high band rises to within 10 dB of the peak, which
+is the hats and snare. Notes on channel 0 also play as drums, because the kit ignores the MIDI channel
+(`avldrums.c`: `assign_channel (note)`).
+
+Also checked live on both versions:
+- `gm:33` with only the kit installed gets Reasonable Synth and the "no General MIDI synth" note, never the kit.
+- Asking for a kit by its URI is flagged `drum_kit`.
+- Stem's undo of a kit track removes it (`restored: true`).
+- No Ardour command was left open.
+
+avldrums.lv2 was 0.7.3 (trixie) and 0.7.6 (forky). Ardour only saw it after a restart.
+
+**Not checked live:**
+- The GMSynth route (`drum_channel: 9` and its note). GMSynth isn't packaged in Debian, so this is covered by the
+  mock only.
+- `list_instruments`' "no drum kit installed" note. It was added after the stock run and was checked against the
+  same list in tests.
+- Ardour's own downloads.
+- Saving and reopening a session with a kit track.
+- Listening: as before, nothing was listened to.
+
 ## Limits
 
 - Debian's builds, not the ardour.org binaries.

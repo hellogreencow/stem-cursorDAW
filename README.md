@@ -143,6 +143,15 @@ when a region on top cuts it off. On 9.8 Stem marks those notes, warns after any
 edit that causes one, and `end_ringing_notes` ends them just before the cut,
 which sounds the same and plays right.
 
+Drum tracks need a drum instrument. `create_midi_track` with `gm:drums` loads
+AVL Drumkits (a sampled acoustic kit that plays GM drum notes on any MIDI
+channel) when it is installed, else GMSynth (drums on channel 10 only). Ardour's
+own downloads include both (not checked here). Debian and Ubuntu's `ardour`
+package includes neither: drum notes then play as pitched tones on Reasonable
+Synth, and Stem says so. `apt install avldrums.lv2` and a restart of Ardour
+gives a real kit. `list_instruments` offers the 128 `gm:` instruments only when
+GMSynth is installed, because GMSynth is what plays them.
+
 `ping` reports the capabilities of whatever build you are on, so the agent can
 tell you what it cannot do before it promises it.
 
@@ -156,7 +165,9 @@ tell you what it cannot do before it promises it.
 ### Setup
 
 1. Install Ardour — **9.x for the full stock experience**, 8.x with the MIDI
-   caveat above, or build the `ardour-ai` fork.
+   caveat above, or build the `ardour-ai` fork. On a Linux distribution's
+   Ardour, also install AVL Drumkits (`apt install avldrums.lv2`) so drums
+   sound like drums.
 2. Enable OSC: Preferences → Control Surfaces → Open Sound Control (port 3819).
 3. Copy the bridge script and start it:
    ```bash
