@@ -54,10 +54,14 @@ class DrumPattern:
             "snare": [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0],
             "hihat_closed": [0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0],
         },
+        # House: kick on every beat, open hat on every off-beat, clap on 2
+        # and 4. It had the kick on every eighth note (a double-time gallop)
+        # and one open hat per bar. AVL Drumkits, the kit Stem loads on
+        # Linux Ardour, plays note 39 as "Hand Clap" (its midnam).
         "house": {
-            "kick": [1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0],
-            "hihat_open": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0],
-            "snare": [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0],
+            "kick": [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0],
+            "hihat_open": [0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0],
+            "clap": [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0],
         },
     }
     
@@ -76,7 +80,9 @@ class DrumPattern:
         if preset_name in cls.PATTERNS:
             for drum, steps in cls.PATTERNS[preset_name].items():
                 pattern.tracks[drum] = steps.copy()
-                pattern.velocities[drum] = [100 if s else 0 for s in steps]
+                pattern.velocities[drum] = [
+                    cls._preset_velocity(drum, i) if s else 0
+                    for i, s in enumerate(steps)]
         else:
             # Default empty pattern
             for drum in cls.DRUM_MAP.keys():
@@ -85,6 +91,16 @@ class DrumPattern:
                 
         return pattern
         
+    @staticmethod
+    def _preset_velocity(drum: str, step: int) -> int:
+        """Velocity for a preset hit. Closed hats on the in-between 16ths
+        play softer than the ones on the eighths, as a drummer plays them;
+        at one velocity throughout, a 16th-note hat line (hip_hop) was as
+        loud as the kick and snare. Everything else stays at 100."""
+        if drum == "hihat_closed" and step % 2 == 1:
+            return 70
+        return 100
+
     def set_step(self, drum: str, step: int, velocity: int = 100):
         """Set a step in the pattern"""
         if drum not in self.tracks:
