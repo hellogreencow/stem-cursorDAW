@@ -41,7 +41,7 @@ class TrackInfo:
     muted: bool = False
     soloed: bool = False
     gain_db: float = 0.0
-    pan: float = 0.0
+    pan: Optional[float] = 0.0   # -1..1; None = the track has no panner
     plugins: list = field(default_factory=list)
 
 

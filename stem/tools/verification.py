@@ -200,6 +200,22 @@ def fingerprint(bridge, track_ids=None) -> dict:
     return fp
 
 
+def _plugin_words(plugins) -> str:
+    """A plugin chain as names (the Ardour bridge's entries carry name and
+    active; the mock's carry an id), e.g. "ACE Reasonable Synth, ACE Delay
+    (bypassed)"."""
+    words = []
+    for p in plugins or []:
+        if isinstance(p, dict):
+            w = str(p.get("name") or p.get("id") or "?")
+            if p.get("active") is False:
+                w += " (bypassed)"
+        else:
+            w = str(p)
+        words.append(w)
+    return ", ".join(words) if words else "none"
+
+
 def diff(before: Optional[dict], after: Optional[dict]) -> dict:
     """What changed between two fingerprints, in words a producer would use."""
     out = {"changed": False, "details": []}
@@ -234,8 +250,13 @@ def diff(before: Optional[dict], after: Optional[dict]) -> dict:
         for field in TRACK_FIELDS + ("plugins",):
             b_val, a_val = b_tracks[track_id].get(field), a_tracks[track_id].get(field)
             if b_val != a_val:
-                out["details"].append(
-                    f"{track_id}.{field} {b_val!r} -> {a_val!r}")
+                if field == "plugins":
+                    out["details"].append(
+                        f"{track_id}: plugins {_plugin_words(b_val)} -> "
+                        f"{_plugin_words(a_val)}")
+                else:
+                    out["details"].append(
+                        f"{track_id}.{field} {b_val!r} -> {a_val!r}")
 
     for track_id in sorted(set(before.get("notes", {})) | set(after.get("notes", {}))):
         b_notes = before.get("notes", {}).get(track_id)

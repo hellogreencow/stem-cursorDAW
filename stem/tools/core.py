@@ -37,8 +37,28 @@ class Empty(BaseModel):
     pass
 
 
+def _instrument_of(track) -> Optional[str]:
+    """Name of the instrument a track plays, from its plugin chain.
+
+    The Ardour bridge flags each plugin (``instrument: true/false``); the
+    in-memory mock lists bare ``{"id": ...}`` entries for a MIDI track's
+    synth, so there the first plugin of a MIDI track is taken."""
+    plugins = [p for p in (track.plugins or []) if isinstance(p, dict)]
+    flagged = [p for p in plugins if "instrument" in p]
+    if flagged:
+        for p in flagged:
+            if p.get("instrument"):
+                return p.get("name") or p.get("id")
+        return None
+    if track.kind == "midi" and plugins:
+        return plugins[0].get("name") or plugins[0].get("id")
+    return None
+
+
 @registry.register("get_session_overview",
-                   "Read the current DAW session: tempo, tracks, markers, playhead.",
+                   "Read the current DAW session: tempo, meter, tracks (with "
+                   "the instrument each plays, pan, mute and solo), markers, "
+                   "playhead.",
                    Empty)
 def get_session_overview(args, ctx):
     s = ctx.bridge.get_session_overview()
@@ -46,7 +66,9 @@ def get_session_overview(args, ctx):
         "name": s.name, "tempo": s.tempo, "meter": s.meter,
         "playhead_seconds": s.playhead_seconds,
         "tracks": [{"track_id": t.track_id, "name": t.name, "kind": t.kind,
-                    "muted": t.muted, "gain_db": t.gain_db}
+                    "instrument": _instrument_of(t),
+                    "muted": t.muted, "soloed": t.soloed,
+                    "gain_db": t.gain_db, "pan": t.pan}
                    for t in s.tracks],
         "markers": s.markers,
     }
@@ -144,7 +166,8 @@ class MixerQuery(BaseModel):
 
 @registry.register(
     "get_mixer_state",
-    "Read the mixer: level (gain in dB), pan, mute and solo state, and the "
+    "Read the mixer: level (gain in dB), pan (-1 left .. 1 right; null when "
+    "the track has no panner), mute and solo state, the instrument, and the "
     "plugin chain of every track. Use before any mix move so you know where "
     "the faders actually are instead of guessing.",
     MixerQuery)
@@ -163,6 +186,7 @@ def get_mixer_state(args, ctx):
         "pan": t.pan,
         "muted": t.muted,
         "soloed": t.soloed,
+        "instrument": _instrument_of(t),
         "plugins": list(t.plugins or []),
     } for t in tracks]
     return {

@@ -865,17 +865,114 @@ function handlers.open_stem_window (args)
     return { ok = ok, err = ok and nil or tostring (err) }
 end
 
+-- What the overview reports per track beyond name/gain/mute. Before
+-- 2026-10-11 it sent none of this, so on real Ardour get_mixer_state showed
+-- every track centred, unsoloed and with no plugins, the session as 4/4 and
+-- no markers, whatever the session held (the Python mock reported them, so
+-- the mock suite never saw it), and the change checks behind add_marker and
+-- make_tracks_audible answered "nothing measurable changed". Every read is
+-- in a pcall: a binding a build lacks leaves that field out instead of
+-- failing the whole overview. Bindings used, all checked live on 8.12 and
+-- 9.8: Route:soloed, Route:pan_azimuth_control (null without a panner),
+-- Route:nth_plugin -> Processor:display_name/active, PluginInsert:plugin(0)
+-- -> Plugin:unique_id/get_info():is_instrument, TempoMap:meter_at ->
+-- divisions_per_bar/note_value, Locations:list -> Location:is_mark/
+-- is_range_marker/name/start.
+local function try (fn, ...)
+    local ok, v = pcall (fn, ...)
+    if ok then return v end
+    return nil
+end
+
+local function round4 (x) return math.floor (x * 10000 + 0.5) / 10000 end
+
+local function route_pan (r)
+    local c = try (function () return r:pan_azimuth_control () end)
+    if not c or try (function () return c:isnil () end) ~= false then return nil end
+    local v = try (function () return c:get_value () end)
+    if not finite (v) then return nil end
+    -- azimuth 0 = hard left, 1 = hard right; Stem's pan is -1..1
+    return round4 (v * 2 - 1)
+end
+
+local function route_plugins (r)
+    local out = {}
+    for i = 0, 63 do
+        local p = try (function () return r:nth_plugin (i) end)
+        if not p or try (function () return p:isnil () end) ~= false then break end
+        local e = {
+            name   = try (function () return p:display_name () end),
+            active = try (function () return p:active () end),
+        }
+        local pl = try (function () return p:to_plugininsert ():plugin (0) end)
+        if pl and try (function () return pl:isnil () end) == false then
+            e.id = try (function () return pl:unique_id () end)
+            e.instrument = try (function () return pl:get_info ():is_instrument () end)
+            e.name = e.name or try (function () return pl:name () end)
+        end
+        out[#out+1] = e
+    end
+    return out
+end
+
+local function session_meter ()
+    local m = try (function () return Temporal.TempoMap.read ():meter_at (Temporal.timepos_t (0)) end)
+    if not m then return nil end
+    local d = try (function () return m:divisions_per_bar () end)
+    local n = try (function () return m:note_value () end)
+    if not finite (d) or not finite (n) or d <= 0 or n <= 0 then return nil end
+    return string.format ("%d/%d", math.floor (d + 0.5), math.floor (n + 0.5))
+end
+
+local function session_markers (sr)
+    local out = {}
+    local list = try (function () return Session:locations ():list () end)
+    if not list then return out end
+    for l in list:iter () do
+        local mark  = try (function () return l:is_mark () end) == true
+        local range = try (function () return l:is_range_marker () end) == true
+        local xrun  = try (function () return l:is_xrun () end) == true
+        if (mark or range) and not xrun then
+            local s = try (function () return l:start ():samples () end)
+            if finite (s) then
+                local e = { name = try (function () return l:name () end) or "",
+                            kind = mark and "mark" or "range",
+                            position = s / sr }
+                local t = try (sample_to_tick, s)
+                if finite (t) then e.beat = round4 (t / TPB) end
+                if range then
+                    local en = try (function () return l:_end ():samples () end)
+                    if finite (en) then e.end_position = en / sr end
+                end
+                out[#out+1] = e
+            end
+        end
+    end
+    table.sort (out, function (a, b) return a.position < b.position end)
+    return out
+end
+
 function handlers.get_session_overview (args)
     local tracks = {}
     for r in Session:get_routes ():iter () do
         local tr = r:to_track ()
         if not tr:isnil () then
+            local plugins = route_plugins (r)
+            local instrument
+            for _, p in ipairs (plugins) do
+                if p.instrument then instrument = p.name break end
+            end
             tracks[#tracks+1] = {
-                track_id = r:name (),
-                name     = r:name (),
-                kind     = (not tr:to_midi_track ():isnil ()) and "midi" or "audio",
-                muted    = r:muted (),
-                gain_db  = ARDOUR.DSP.accurate_coefficient_to_dB (r:gain_control ():get_value ()),
+                track_id   = r:name (),
+                name       = r:name (),
+                kind       = (not tr:to_midi_track ():isnil ()) and "midi" or "audio",
+                muted      = r:muted (),
+                soloed     = try (function () return r:soloed () end),
+                gain_db    = ARDOUR.DSP.accurate_coefficient_to_dB (r:gain_control ():get_value ()),
+                pan        = route_pan (r),
+                has_panner = route_pan (r) ~= nil,
+                plugins    = plugins,
+                instrument = instrument,
             }
         end
     end
@@ -883,9 +980,11 @@ function handlers.get_session_overview (args)
     return {
         name             = Session:name (),
         tempo            = tempo_bpm (),
+        meter            = session_meter (),
         sample_rate      = sr,
         playhead_seconds = Session:transport_sample () / sr,
         tracks           = tracks,
+        markers          = session_markers (sr),
     }
 end
 

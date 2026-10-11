@@ -145,16 +145,32 @@ class ArdourBridge(Bridge):
     # ---- read ----
     def get_session_overview(self) -> SessionOverview:
         r = self._call("get_session_overview")
-        tracks = [TrackInfo(track_id=t["track_id"], name=t["name"],
-                            kind=t.get("kind", "audio"),
-                            muted=t.get("muted", False),
-                            gain_db=t.get("gain_db", 0.0))
-                  for t in r.get("tracks", [])]
+        tracks = []
+        for t in r.get("tracks", []):
+            # pan: -1..1, or None when the track has no panner. A bridge from
+            # before 2026-10-11 sends no pan, solo or plugins at all; then
+            # the old defaults stand (centred, unsoloed, no plugins).
+            if "has_panner" in t:
+                pan = t.get("pan") if t.get("has_panner") else None
+            else:
+                pan = t.get("pan", 0.0)
+            plugins = t.get("plugins") or []
+            if isinstance(plugins, dict):  # an empty Lua table arrives as {}
+                plugins = list(plugins.values())
+            tracks.append(TrackInfo(track_id=t["track_id"], name=t["name"],
+                                    kind=t.get("kind", "audio"),
+                                    muted=t.get("muted", False),
+                                    soloed=bool(t.get("soloed", False)),
+                                    gain_db=t.get("gain_db", 0.0),
+                                    pan=pan, plugins=plugins))
+        markers = r.get("markers") or []
+        if isinstance(markers, dict):
+            markers = list(markers.values())
         return SessionOverview(
             name=r.get("name", "?"), tempo=r.get("tempo", 120.0),
-            meter=r.get("meter", "4/4"),
+            meter=r.get("meter") or "4/4",
             sample_rate=r.get("sample_rate", 48000),
-            tracks=tracks, markers=r.get("markers", []),
+            tracks=tracks, markers=markers,
             playhead_seconds=r.get("playhead_seconds", 0.0))
 
     def get_midi_notes(self, track_id: str) -> list:

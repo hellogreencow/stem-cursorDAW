@@ -297,8 +297,14 @@ end
 function tcnt:str() return (self.domain == 1 and "b" or "a") .. tostring(self.ticks or self.s) end
 local function mktcnt(s, domain, ticks) return setmetatable({s=s, domain=domain, ticks=ticks},tcnt) end
 
+METER = { 4, 4 }
 local function mk_tempomap(get_bpm, set_bpm)
   return {
+    -- TempoMap:meter_at(pos) -> MeterPoint (divisions_per_bar, note_value)
+    meter_at = function(self, pos)
+        return { divisions_per_bar = function() return METER[1] end,
+                 note_value = function() return METER[2] end }
+    end,
     quarters_per_minute_at = function(self,pos)
         if QPM_FAILS then error("quarters_per_minute_at unavailable on this build") end
         rec("TempoMap:quarters_per_minute_at")
@@ -722,14 +728,23 @@ function flush_rt_queue()
 end
 
 -- ---------- processors ----------
-local function mkproc(uri)
+-- instrument=false: an effect (a delay after the synth). Processor names and
+-- the instrument flag as real 8.12 / 9.8 report them (read live 2026-10-11:
+-- Processor:display_name, PluginInsert:plugin(0):get_info():is_instrument()).
+local function mkproc(uri, instrument, pname)
   local p
-  p = { _uri = uri, isnil=function() return false end, active=function() return true end }
+  local is_inst = instrument ~= false
+  local nm = pname or PLUGIN_NAMES[uri] or uri
+  p = { _uri = uri, _active = true, isnil=function() return false end }
+  p.active = function() return p._active end
+  p.display_name = function() return nm end
   p.to_plugininsert = function() return {
       isnil=function() return false end,
       write_immediate_event=function(self, t, size, buf)
           rec("program " .. tostring(buf and buf[2])) return true end,
       plugin=function() return { isnil=function() return false end,
+                                 name=function() return nm end,
+                                 get_info=function() return { is_instrument=function() return is_inst end } end,
                                  unique_id=function() return uri end } end } end
   p.sameinstance = function(self, o) return o == p end
   return p
@@ -746,11 +761,15 @@ local function mkroute(name, kind, instrument_uri, no_panner)
   -- pan_azimuth_control() returns a null shared_ptr (measured live on 8.12
   -- and 9.8, 2026-10-09: a 1-in/1-out audio track).
   local pan = (not no_panner) and mkcontrol("pan", 0.5) or nil
+  local solo = mkcontrol("solo", 0)
+  local fx = {}   -- effects after the instrument (USER.add_effect)
   local inst = instrument_uri and mkproc(instrument_uri) or nil
   midi_track = { isnil=function() return kind~="midi" end, playlist=function() return pl end }
   route = {
     name=function() return name end,
     muted=function() return mute._v ~= 0 end,
+    soloed=function() return solo._v ~= 0 end,
+    solo_control=function() return solo end,
     gain_control=function() return gain end,
     pan_azimuth_control=function() return pan or nilptr() end,
     mute_control=function() return mute end,
@@ -765,7 +784,13 @@ local function mkroute(name, kind, instrument_uri, no_panner)
        rec("remove_processor") if inst == p then inst = nil return 0 end return -1 end,
     replace_processor=function(self, old, new, err)
        rec("replace_processor") if inst == old then inst = new return 0 end return -1 end,
-    nth_plugin=function(self, n) if n == 0 and inst then return inst end return nilptr() end,
+    -- Route::nth_plugin(n): the n-th plugin insert in the chain, null past the end
+    nth_plugin=function(self, n)
+       local chain = {}
+       if inst then chain[#chain+1] = inst end
+       for _, f in ipairs(fx) do chain[#chain+1] = f end
+       return chain[n + 1] or nilptr()
+    end,
     -- Track::bounce_range (start, end, itt, endpoint, include_endpoint, name,
     -- prefix_track_name), bound in 8.12 and 9.8. Session::write_one_track
     -- (session.cc:6188 in 8.12): with no endpoint a MIDI track bounces its
@@ -788,7 +813,7 @@ local function mkroute(name, kind, instrument_uri, no_panner)
        w._whole_file = true
        return w
     end,
-    _kind = kind, _pl = pl, _gain = gain, _mute = mute, _pan = pan,
+    _kind = kind, _pl = pl, _gain = gain, _mute = mute, _pan = pan, _solo = solo, _fx = fx,
   }
   route._get_state = function() return {} end
   route._set_state = function() end
@@ -802,11 +827,18 @@ end
 
 -- ---------- Locations ----------
 MARKS = {}
-local function mklocation(name, pos)
+-- kind: "mark" (default), "range" (a range marker), "session" (the session
+-- range 9.8 lists from the start), "xrun"
+local function mklocation(name, pos, kind, end_pos)
   local l
-  l = { _name = name, _pos = pos }
-  l.is_mark = function() return true end
+  kind = kind or "mark"
+  l = { _name = name, _pos = pos, _kind = kind, _end_pos = end_pos }
+  l.is_mark = function() return kind == "mark" or kind == "xrun" end
+  l.is_range_marker = function() return kind == "range" end
+  l.is_session_range = function() return kind == "session" end
+  l.is_xrun = function() return kind == "xrun" end
   l.start = function() return mktpos(l._pos) end
+  l._end = function() return mktpos(l._end_pos or l._pos) end
   l.name = function() return l._name end
   l.set_name = function(self, n) rec("marker renamed: "..n) l._name = n end
   return make_stateful(l)
@@ -1112,6 +1144,19 @@ function USER.draw_automation(a)
   c._al._user_add(a.samples, a.value)
 end
 function USER.set_mute(a) find(a.track)._mute._v = a.value end
+-- mixer moves made in Ardour by hand (2026-10-11)
+function USER.set_pan(a) find(a.track)._pan._v = a.azimuth end
+function USER.set_solo(a) find(a.track)._solo._v = a.value end
+function USER.add_effect(a)
+  local f = mkproc(a.uri or "urn:ardour:a-delay", false, a.name or "ACE Delay")
+  if a.active == false then f._active = false end
+  local fx = find(a.track)._fx
+  fx[#fx+1] = f
+end
+function USER.set_meter(a) METER = { a.divisions, a.note_value } end
+function USER.add_location(a)
+  MARKS[#MARKS+1] = mklocation(a.name, a.samples, a.kind, a.end_samples)
+end
 function USER.set_tempo(a) retime(function() BPM = a.bpm end) end   -- tempo dialog without undo, as the snippet does
 -- panner=false: a 1-in/1-out track, which has no panner
 function USER.add_audio_track(a) ROUTES[#ROUTES+1] = mkroute(a.name, "audio", nil, a.panner == false) end
