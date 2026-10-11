@@ -152,6 +152,12 @@ Synth, and Stem says so. `apt install avldrums.lv2` and a restart of Ardour
 gives a real kit. `list_instruments` offers the 128 `gm:` instruments only when
 GMSynth is installed, because GMSynth is what plays them.
 
+The session overview and mixer read what Ardour really has: each track's pan,
+solo, instrument and plugin chain (bypassed plugins marked), the meter and the
+markers, so "what's on the bass?" or "pan it back to where it was" starts from
+the truth. A whole chat-made beat (kit drums, bass, chords, arranged, saved and
+exported) was checked end to end on 8.12 and 9.8 (LIVE_ARDOUR.md).
+
 `ping` reports the capabilities of whatever build you are on, so the agent can
 tell you what it cannot do before it promises it.
 

@@ -185,3 +185,10 @@ Phase 0/1 build lives in this repo (~/Desktop/stem), agent-first as planned:
   and `create_midi_track` reports the instrument actually loaded. Verified live
   on 8.12 and 9.8 from exported audio, before and after installing
   avldrums.lv2 (LIVE_ARDOUR.md)
+- ✅ (2026-10-11) A whole beat by chat (drums on a kit, bass, chords, arranged
+  to 8 bars, curve, saved, exported) checked end to end on 8.12 and 9.8 from
+  the exports: right pitches, on the grid, every bar sounding. The session
+  overview and mixer now report pan, solo, each track's instrument and plugin
+  chain, the meter and markers from real Ardour (before, they always said
+  centred, unsoloed, no plugins, 4/4, no markers). A kit track survives save
+  and reopen. The house preset's kick is on the beat (LIVE_ARDOUR.md)

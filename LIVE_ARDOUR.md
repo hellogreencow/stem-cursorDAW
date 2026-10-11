@@ -12,6 +12,8 @@ stock Ardour, not the mock.
   (it was missing `libre2-11`). `apt-get -f install` inside the chroot fixed that.
 - Both ran headless under Xvfb (1600x1000) on the **None (Dummy)** audio backend. Debian hides that backend
   until the rc option `hide-dummy-backend` is 0. The engine dialog was clicked through once with xdotool.
+  A fresh `~/.config/ardour{8,9}` also needs an empty `.a8` / `.a9` file there, or Ardour opens its first-run
+  wizard instead.
 - **Bridge loading.** The bridge was loaded the way `stem_bridge.lua` is meant to be: as an EditorHook on
   `LuaSignal.LuaTimerDS`, registered in `~/.config/ardour{8,9}/ui_scripts`. That is the file Script Manager
   writes. It was written by hand here: the base64 of Ardour's own serialisation of the script plus the
@@ -569,8 +571,68 @@ avldrums.lv2 was 0.7.3 (trixie) and 0.7.6 (forky). Ardour only saw it after a re
 - `list_instruments`' "no drum kit installed" note. It was added after the stock run and was checked against the
   same list in tests.
 - Ardour's own downloads.
-- Saving and reopening a session with a kit track.
+- Saving and reopening a session with a kit track (checked on 2026-10-11, below).
 - Listening: as before, nothing was listened to.
+
+## A whole beat by chat, end to end, live (2026-10-11)
+
+**Run** (`live/scen_beat.py`, fresh session per version, Dummy backend, avldrums.lv2 installed as Stem advises). The
+calls an agent makes for "make me a beat at 90": `set_tempo 90`; `create_midi_track Drums gm:drums` +
+`insert_drum_pattern hip_hop`, 2 bars; `create_midi_track Bass` + `insert_bassline A i_VII_VI_V syncopated`;
+`create_midi_track Keys` + `insert_chord_progression A i_VII_VI_V`; `duplicate_region` to 8 bars on all three; a gain
+curve on Keys; `save_session`. Then a full-mix export and one solo export per track (8 bars + 1 s), measured with
+numpy.
+
+**What worked, identically on 8.12 and 9.8:**
+- Drums loaded Black Pearl Drumkit; Bass and Keys got ACE Reasonable Synth. Every call verified its change.
+- Regions landed on the bar grid: drums at beats 0/8/16/24, bass and keys at 0/16, 168/32/24 notes.
+- The bass plays the right pitches (110, 98, 87.5, 82.5 Hz for A2 G2 F2 E2, by FFT at each note). The chords
+  are Am G F E. Drum hits sit on the 90 bpm grid (onsets 2 ms after the beat).
+- Every bar has sound through bar 8, and nothing rings past the end.
+- Mix balance (solved from the mix and the solo exports, which are each peak-normalised): drums -21 dB RMS,
+  bass -26 dB, keys -32 dB. The keys sit low (velocity 70 on Reasonable Synth) but are audible.
+
+**What was wrong.** The bridge's `get_session_overview` sent only name, kind, gain and mute per track. So
+on real Ardour:
+- `get_mixer_state` said every track was centred, unsoloed and had no plugins, so it could not say which
+  instrument a track plays.
+- The overview said 4/4 and no markers, whatever the session held.
+- `add_marker`'s change check answered "the tool reported success but nothing measurable changed".
+
+The Python `MockBridge` reported all of these, so the mock suite never saw it.
+
+**Fix (3dae482).** The overview now reads, each in its own pcall, `Route:soloed`, `Route:pan_azimuth_control`
+(as -1..1, and `has_panner: false` when it is null), the plugin chain (`Route:nth_plugin` -> name, active, URI,
+`get_info():is_instrument()`), `TempoMap:meter_at(0)` and `Locations:list` (marks and range markers with their
+beat; the session range and xruns left out). `get_session_overview` and `get_mixer_state` name each track's
+instrument.
+
+**Checked live after the fix** (`live/scen_view.py`, `scen_undo.py`, `probe_end.py`; same on both):
+
+| | Before | After |
+|---|---|---|
+| Bass panned to azimuth 0.25 in Ardour | pan 0.0 | pan -0.5 |
+| Keys soloed in Ardour | soloed false | soloed true |
+| Instrument on each track | plugins [] | Black Pearl Drumkit / ACE Reasonable Synth, flagged `instrument: true` |
+| ACE Delay added after the bass synth and bypassed | not shown | listed with `active: false, instrument: false` |
+| Meter set to 3/4 through the tempo map | "4/4" | "3/4" (and back to "4/4") |
+| `add_marker` at 21.33 s, "Outro" | "nothing measurable changed" | "markers 1 -> 2 (+1)", beat 32; undo -> "markers 2 -> 1", restored |
+| Range marker 2-4 s at 90 bpm | not shown | position 2, end 4, beat 3 |
+
+Pan and gain curves, `set_tempo`, mute and note inserts still verify, and their undos still report
+`restored: true`, now that pan and solo are part of the comparison.
+
+**Save and reopen with a kit track** (`live/scen_save.py`). Saved through Stem, Ardour killed and restarted on the
+session file. On both versions the overview, mixer (kit, pans, the bypassed delay), region ids and the Keys gain
+curve read back identical, and the 8-bar export matched the one made before saving to within 0.0003 (dither).
+
+**Drum presets** (6c21ca7, `live/scen_house*.py`). The `house` preset had the kick on every eighth note. It now
+plays four on the floor, open hats on the off-beats and a clap on 2 and 4 (AVL plays note 39 as "Hand Clap",
+per its midnam; a clap-only export is not silent). Closed hats between the eighths now play at velocity 70: on
+the kit those hits came out 5.4 dB softer than the ones on the eighths.
+
+**Not checked live:** `make_tracks_audible`'s change check (plugin swaps are now visible to it), and the empty
+region the 8.x first-region bounce leaves in the Regions list (unchanged).
 
 ## Limits
 
