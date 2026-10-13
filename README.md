@@ -156,7 +156,12 @@ The session overview and mixer read what Ardour really has: each track's pan,
 solo, instrument and plugin chain (bypassed plugins marked), the meter and the
 markers, so "what's on the bass?" or "pan it back to where it was" starts from
 the truth. A whole chat-made beat (kit drums, bass, chords, arranged, saved and
-exported) was checked end to end on 8.12 and 9.8 (LIVE_ARDOUR.md).
+exported) was checked end to end on 8.12 and 9.8 (LIVE_ARDOUR.md), and so was a
+second one with an edit round ("busier drums, mute the chords for bars 1-2").
+
+A note written where the same pitch already starts replaces that note instead
+of doubling it, so "add hats" over a pattern that has some does not turn into
+random accents. The tool says how many it replaced, and one undo brings them back.
 
 `ping` reports the capabilities of whatever build you are on, so the agent can
 tell you what it cannot do before it promises it.

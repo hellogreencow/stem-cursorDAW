@@ -634,6 +634,53 @@ the kit those hits came out 5.4 dB softer than the ones on the eighths.
 **Not checked live:** `make_tracks_audible`'s change check (plugin swaps are now visible to it), and the empty
 region the 8.x first-region bounce leaves in the Regions list (unchanged).
 
+## A second beat with an edit round, live (2026-10-13)
+
+**Run** (`live/scen_beat2.py`, then `scen_beat2_fix.py` in the same sessions; fresh session per version, Dummy
+backend, avldrums.lv2 installed). A different beat from the 2026-10-11 one: `set_tempo 140`; `create_midi_track
+Drums gm:drums` + `insert_drum_pattern trap`, 2 bars; `create_midi_track Bass` + `insert_bassline F vi_IV_I_V
+bounce`; `create_midi_track Keys` + `insert_chord_progression F vi_IV_I_V` (default velocity 90); `duplicate_region`
+to 8 bars. Then the edit round a user would type, "make the drums busier, mute the chords for bars 1-2 and turn
+them up a bit", as an agent would do it: `insert_midi_notes` with 128 16th hi-hats over the 8 bars (velocity 85
+on the 8ths, 65 between, channel 0, the tool's default); `edit_midi_notes` on Keys, beats 0-8, delete;
+`set_track_gain Keys +4`. Exports (mix plus each track solo) before and after the edits, then three `undo`s.
+
+**What worked, identically on 8.12 and 9.8:**
+- Kit, regions on the bar grid (drums 0/8/16/24, bass and keys 0/16), 120/32/24 notes, every call verified.
+- The hats went into all four drum copies in one step; one undo took them out of all four.
+- The chords are silent in bars 1-2 (-96 dB) and play from bar 3; `notes 24 -> 18`.
+- `set_track_gain +4` lifted the keys about 3.4 dB against the drums (from the solved mix).
+- The three undos put every region back note for note (region dumps identical to before the edits).
+
+**What was wrong.** 80 of the 128 new hats landed on hats the trap pattern already had: same pitch, same tick
+(the pattern's on channel 9, the new ones on 0; the kit plays every channel alike). Ardour kept both notes, so the
+drum track held 248 notes where 168 sound. On the kit a doubled hit is the same sample twice at once: at the
+velocity-65 positions a doubled hat peaked at -11.5 dB and a single one at -17.6 to -19 dB, so "busier" came out as
+stray accents on the old hat positions (velocity-65 hats spread over 8.8 dB). The tool answered `inserted: 128`
+and `notes 120 -> 248`, nothing about it. Any "add a kick on 1", a second pattern on top, or a fill written over
+a groove does the same.
+
+**Fix (44a9164).** `insert_midi_notes` now treats a new note on the same pitch and tick as an existing one (any
+channel) as replacing it: the old note is removed in the same note diff that adds the new one, so one undo puts
+it back. Repeats inside one call are written once. The bridge returns `replaced_same_onset` and
+`duplicates_in_call`; every insert tool (`insert_midi_notes`, `insert_drum_pattern`, `insert_bassline`,
+`insert_chord`, `insert_chord_progression`) adds `replaced_existing` and a one-line note when it happened. The
+Python mock follows the same rule. A note a hundredth of a beat away, or on another pitch, is left alone.
+
+**Checked live after the fix** (same sessions, back at the pre-edit state through the undos, bridge reloaded):
+
+| | Before | After |
+|---|---|---|
+| Hats inserted over the trap pattern | `inserted: 128`, notes 120 -> 248 | `inserted: 128, replaced_existing: 80`, notes 120 -> 168 |
+| Doubled onsets on the drum track | 80 | 0 |
+| Velocity-65 hat peaks (32 positions clear of kick and snare) | -19.8 to -11.0 dB | -17.4 to -14.5 dB |
+| A formerly doubled hat vs a single one (beats 1.75 / 1.25) | -11.5 / -17.6 dB | -15.2 / -14.6 dB |
+| Undo of the hats | restored | restored, the 80 old hats back with their old velocity and channel |
+
+**Still open from this run.** At the default chord velocity (90) the keys sit about 9 dB under the drums (drums
+-19 dB, bass -26 dB, keys -28 dB RMS); at velocity 70 on 2026-10-11 it was 11 dB. Audible, but quiet for a
+first mix.
+
 ## Limits
 
 - Debian's builds, not the ardour.org binaries.

@@ -192,3 +192,10 @@ Phase 0/1 build lives in this repo (~/Desktop/stem), agent-first as planned:
   chain, the meter and markers from real Ardour (before, they always said
   centred, unsoloed, no plugins, 4/4, no markers). A kit track survives save
   and reopen. The house preset's kick is on the beat (LIVE_ARDOUR.md)
+- ✅ (2026-10-13) A second beat (trap at 140) with an edit round ("busier
+  drums, mute the chords for bars 1-2, turn them up") on 8.12 and 9.8. Fixed
+  what it found: notes inserted on top of identical ones (same pitch and
+  beat) were doubled, so added hats played 6-7 dB louder where the pattern
+  already had one. An insert now replaces such a note in the same undo step
+  and says how many (LIVE_ARDOUR.md). Still open: the chords sit about 9 dB
+  under the drums at default velocity
