@@ -2474,6 +2474,58 @@ function handlers.get_regions (args)
     return { track_id = args.track_id, regions = out }
 end
 
+-- Two notes of the same pitch starting on the same tick are one note sounded
+-- twice. LIVE (2026-10-13, 8.12 and 9.8): 16th hats inserted over a trap
+-- pattern that already had hats on some of those 16ths ("make the drums
+-- busier") left 80 doubled hits; on the AVL kit each doubled hit came out
+-- 6-7 dB louder than a single one of the same velocity (the sample summed with
+-- itself), so the new hats played as stray accents. The channel is not part
+-- of the match: the pattern's hats were on channel 9 and the new ones on 0,
+-- and the kit (like ACE Reasonable Synth) plays every channel the same. Ardour
+-- adds such a note without complaint, so the insert decides: the note being
+-- written wins, with its own channel.
+local function onset_key (v)
+    return string.format ("%d:%d", v.pitch, v.start)
+end
+
+-- Within one call: the last of several identical onsets is kept.
+local function collapse_same_onsets (values)
+    local last = {}
+    for i, v in ipairs (values) do last[onset_key (v)] = i end
+    local out = {}
+    for i, v in ipairs (values) do
+        if last[onset_key (v)] == i then out[#out + 1] = v end
+    end
+    return out, #values - #out
+end
+
+-- Existing notes (in the region each group writes to, inside the part of the
+-- source the region shows) that a new note in that group sounds on top of.
+-- They are removed in the same note diff that adds the new ones, so one undo
+-- puts them back.
+local function same_onset_removals (groups)
+    local removals, count = {}, 0
+    for _, grp in ipairs (groups) do
+        local wanted = {}
+        for _, v in ipairs (grp.src) do wanted[onset_key (v)] = true end
+        local mm = region_model (grp.g.mr)
+        local list = {}
+        if mm then
+            for note in ARDOUR.LuaAPI.note_list (mm):iter () do
+                local v = note_value (note)
+                if wanted[onset_key (v)] and in_frame (grp.g.frame, v.start) then
+                    list[#list + 1] = note
+                end
+            end
+        end
+        if #list > 0 then
+            removals[grp.g] = list
+            count = count + #list
+        end
+    end
+    return removals, count
+end
+
 function handlers.insert_midi_notes (args)
     -- validate everything first: nothing may change before the last check
     local mt     = midi_track_or_fail (args.track_id)
@@ -2483,21 +2535,27 @@ function handlers.insert_midi_notes (args)
         return { ok = true, inserted = 0, undoable = true,
                  action_id = journal_noop ("insert 0 notes") }
     end
+    local asked = #values
+    local collapsed
+    values, collapsed = collapse_same_onsets (values)
 
     -- Beats are session-absolute. Every note is placed (and checked) against
     -- the region it belongs to BEFORE anything is created or grown.
     local regs = midi_regions (mt)
     local groups
+    local removals, replaced = nil, 0
     if #regs > 0 then
         groups = plan_groups (regs, values, args.track_id, "insert_midi_notes")
+        removals, replaced = same_onset_removals (groups)
     else
         groups = groups_on_new_region (find_route (args.track_id), mt, values,
                                        args.track_id, "insert_midi_notes")
     end
-    local entry = apply_groups ("insert notes", mt, groups, nil)
+    local entry = apply_groups ("insert notes", mt, groups, removals)
     local action_id = journal_push ("insert notes", entry)
     local starts, verified = summary (groups)
     return { ok = true, inserted = #values, action_id = action_id, undoable = true,
+             asked = asked, duplicates_in_call = collapsed, replaced_same_onset = replaced,
              region_start_beat = starts[1], regions_written = #groups,
              region_start_beats = starts, positions_verified = verified }
 end

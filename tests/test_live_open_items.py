@@ -222,8 +222,12 @@ def test_diff_counts_duplicates_as_a_multiset():
     bridge = MockBridge()
     tid = bridge.create_midi_track("Keys")[0]
     same = MidiNote(pitch=60, start_beat=0.0, length_beats=1.0, velocity=100)
-    bridge.insert_midi_notes(tid, [same, same, MidiNote(pitch=62, start_beat=1.0,
-                                                         length_beats=1.0, velocity=100)], 0.0)
+    # Inserts no longer double a note (same pitch, channel and tick), but a
+    # session can still hold such pairs (pasted in Ardour), so set them up
+    # with replace, which writes what it is given.
+    bridge.replace_midi_notes(tid, [same, same, MidiNote(pitch=62, start_beat=1.0,
+                                                          length_beats=1.0, velocity=100)], 0.0, None)
+    assert len(bridge.get_midi_notes(tid)) == 3
     before = fingerprint(bridge, [tid])
     notes = bridge.get_midi_notes(tid)
     moved = [notes[0], notes[1], MidiNote(pitch=62, start_beat=1.5, length_beats=1.0, velocity=100)]

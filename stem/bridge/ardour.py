@@ -256,6 +256,11 @@ class ArdourBridge(Bridge):
                     "channel": n.channel} for n in notes]
         r = self._mutate("insert_midi_notes",
                          {"track_id": track_id, "notes": payload})
+        # A note landing on the same pitch, channel and tick as one already
+        # there replaces it instead of doubling it (see the Lua handler).
+        self.last_insert = {
+            "replaced_same_onset": int(r.get("replaced_same_onset") or 0),
+            "duplicates_in_call": int(r.get("duplicates_in_call") or 0)}
         return self._record_action(r)
 
     def replace_midi_notes(self, track_id: str, notes: list,

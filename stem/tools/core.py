@@ -328,6 +328,34 @@ class InsertNotes(BaseModel):
                               description="Offset added to every note")
 
 
+def _insert(ctx, track_id, notes, start_beat=None):
+    """Insert through the bridge and say what happened to notes that landed
+    exactly on a note already there (same pitch and tick, any channel): the
+    new one replaced it rather than sounding the same note twice. Returns
+    (action_id, extra fields for the tool result)."""
+    ctx.bridge.last_insert = None
+    if start_beat is None:
+        action_id = ctx.bridge.insert_midi_notes(track_id, notes)
+    else:
+        action_id = ctx.bridge.insert_midi_notes(track_id, notes, start_beat)
+    info = getattr(ctx.bridge, "last_insert", None) or {}
+    replaced = int(info.get("replaced_same_onset") or 0)
+    in_call = int(info.get("duplicates_in_call") or 0)
+    extra = {}
+    if replaced or in_call:
+        extra["replaced_existing"] = replaced
+        parts = []
+        if replaced:
+            parts.append(f"{replaced} note(s) landed on a note already there (same pitch "
+                         "and start) and replaced it")
+        if in_call:
+            parts.append(f"{in_call} note(s) in this call repeated another one's pitch and "
+                         "start and were written once")
+        extra["note"] = ("; ".join(parts) + ". Two identical notes at once would sound as "
+                         "one louder hit, so nothing is doubled.")
+    return action_id, extra
+
+
 @registry.register("insert_midi_notes",
                    "Insert explicit MIDI notes on a track (undoable). For chords/"
                    "progressions/patterns prefer the theory tools instead.",
@@ -337,12 +365,11 @@ def insert_midi_notes(args, ctx):
                       length_beats=n.length_beats, velocity=n.velocity,
                       channel=n.channel)
              for n in args.notes]
-    action_id = ctx.bridge.insert_midi_notes(args.track_id, notes,
-                                             args.start_beat)
+    action_id, extra = _insert(ctx, args.track_id, notes, args.start_beat)
     # verify
     after = ctx.bridge.get_midi_notes(args.track_id)
     return {"action_id": action_id, "inserted": len(notes),
-            "track_note_count": len(after)}
+            "track_note_count": len(after), **extra}
 
 
 class SetTempo(BaseModel):
@@ -568,11 +595,11 @@ def insert_chord_progression(args, ctx):
                                   length_beats=args.beats_per_chord,
                                   velocity=args.velocity))
         beat += args.beats_per_chord
-    action_id = ctx.bridge.insert_midi_notes(args.track_id, notes)
+    action_id, extra = _insert(ctx, args.track_id, notes)
     after = ctx.bridge.get_midi_notes(args.track_id)
     return {"action_id": action_id, "chords": chord_names,
             "notes_inserted": len(notes), "track_note_count": len(after),
-            "total_beats": beat - args.start_beat}
+            "total_beats": beat - args.start_beat, **extra}
 
 
 class ChordArgs(BaseModel):
@@ -594,9 +621,9 @@ def insert_chord(args, ctx):
     notes = [MidiNote(pitch=n.midi_note, start_beat=args.start_beat,
                       length_beats=args.length_beats, velocity=args.velocity)
              for n in chord.get_notes()]
-    action_id = ctx.bridge.insert_midi_notes(args.track_id, notes)
+    action_id, extra = _insert(ctx, args.track_id, notes)
     return {"action_id": action_id, "chord": chord.get_name(),
-            "pitches": [n.pitch for n in notes]}
+            "pitches": [n.pitch for n in notes], **extra}
 
 
 class ScaleQuery(BaseModel):
@@ -636,10 +663,9 @@ def insert_drum_pattern(args, ctx):
                       length_beats=max(n.duration / sec_per_beat, 0.1),
                       velocity=n.velocity, channel=9)
              for n in theory_notes]
-    action_id = ctx.bridge.insert_midi_notes(args.track_id, notes,
-                                             args.start_beat)
+    action_id, extra = _insert(ctx, args.track_id, notes, args.start_beat)
     return {"action_id": action_id, "style": args.style,
-            "notes_inserted": len(notes), "bars": args.bars}
+            "notes_inserted": len(notes), "bars": args.bars, **extra}
 
 
 class BasslineArgs(BaseModel):
@@ -679,8 +705,8 @@ def insert_bassline(args, ctx):
                 notes.append(MidiNote(pitch=root_pitch, start_beat=beat + offset,
                                       length_beats=length, velocity=100))
         beat += args.beats_per_chord
-    action_id = ctx.bridge.insert_midi_notes(args.track_id, notes)
-    return {"action_id": action_id, "notes_inserted": len(notes)}
+    action_id, extra = _insert(ctx, args.track_id, notes)
+    return {"action_id": action_id, "notes_inserted": len(notes), **extra}
 
 
 # ============ ANALYSIS (deterministic — reads existing material) ============

@@ -136,11 +136,22 @@ class MockBridge(Bridge):
         if self.tracks[track_id].kind != "midi":
             raise ValueError(f"track {track_id} is not a MIDI track")
         action_id = self._checkpoint()
+        # Same rule as the Ardour bridge: a note on the same pitch and tick
+        # as another (already on the track, or earlier in this call; any
+        # channel) replaces it, so nothing is sounded twice at once.
+        def onset(n):
+            return (n.pitch, round(n.start_beat * 1920))
+        incoming = {}
         for n in notes:
             shifted = MidiNote(pitch=n.pitch, start_beat=n.start_beat + start_beat,
                                length_beats=n.length_beats, velocity=n.velocity,
                                channel=n.channel)
-            self.notes[track_id].append(shifted)
+            incoming[onset(shifted)] = shifted
+        kept = [n for n in self.notes[track_id] if onset(n) not in incoming]
+        self.last_insert = {
+            "replaced_same_onset": len(self.notes[track_id]) - len(kept),
+            "duplicates_in_call": len(notes) - len(incoming)}
+        self.notes[track_id] = kept + list(incoming.values())
         return action_id
 
     def replace_midi_notes(self, track_id: str, notes: list,
