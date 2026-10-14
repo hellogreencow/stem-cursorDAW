@@ -197,5 +197,8 @@ Phase 0/1 build lives in this repo (~/Desktop/stem), agent-first as planned:
   what it found: notes inserted on top of identical ones (same pitch and
   beat) were doubled, so added hats played 6-7 dB louder where the pattern
   already had one. An insert now replaces such a note in the same undo step
-  and says how many (LIVE_ARDOUR.md). Still open: the chords sit about 9 dB
-  under the drums at default velocity
+  and says how many (LIVE_ARDOUR.md)
+- ✅ (2026-10-14) Default balance: a drum-kit track starts its fader at -4 dB
+  (the kit is far hotter than Stem's synth). Measured from exports of both
+  default beats on 8.12 and 9.8, K-weighted: chords 8 LU under the drums
+  before, 4 LU after; bass 5.5-7 LU under before, 1.4-3 after (LIVE_ARDOUR.md)

@@ -163,6 +163,12 @@ A note written where the same pitch already starts replaces that note instead
 of doubling it, so "add hats" over a pattern that has some does not turn into
 random accents. The tool says how many it replaced, and one undo brings them back.
 
+A drum-kit track starts with its fader at -4 dB. The kit's samples play much
+hotter than the synth Stem uses for bass and chords, so at 0 dB a default beat
+buried the chords about 8 LU under the drums; now they sit about 4 LU under
+(measured from exports on 8.12 and 9.8). The tool says so, and `set_track_gain`
+changes it.
+
 `ping` reports the capabilities of whatever build you are on, so the agent can
 tell you what it cannot do before it promises it.
 

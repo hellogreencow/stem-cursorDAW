@@ -681,6 +681,37 @@ Python mock follows the same rule. A note a hundredth of a beat away, or on anot
 -19 dB, bass -26 dB, keys -28 dB RMS); at velocity 70 on 2026-10-11 it was 11 dB. Audible, but quiet for a
 first mix.
 
+## Default mix balance, live (2026-10-14)
+
+**Run** (`live/scen_balance.py`, fresh session per version, Dummy backend, avldrums.lv2 installed). Both
+earlier beats built with every tool at its defaults, as an agent would: hip-hop at 90 (A, `i_VII_VI_V`,
+syncopated bass) and trap at 140 (F, `vi_IV_I_V`, bounce bass); kit drums, Reasonable Synth bass and chords
+(default chord velocity 90), each 2 bars copied to 8. One mix export and one solo export per track per beat.
+Simple export peak-normalises every file, so the level of each track in the mix was solved by least squares
+(mix = sum of scaled solos; fit residual -85 dB). Loudness is K-weighted (the BS.1770 filter), relative to the
+drums. Run once with the old bridge, then in fresh sessions with the new one.
+
+| Relative to the drums (LU, K-weighted; RMS dB in brackets) | Bass before | Chords before | Bass after | Chords after |
+|---|---|---|---|---|
+| Hip-hop at 90 | -5.5 (-5.1) | -8.1 (-9.1) | -1.4 (-1.1) | -4.0 (-5.1) |
+| Trap at 140 | -7.0 (-6.6) | -8.0 (-9.1) | -3.0 (-2.5) | -3.9 (-5.0) |
+
+Identical on 8.12 and 9.8 to the 0.1 dB.
+
+**Why.** AVL Drumkits' samples are recorded hot; Reasonable Synth at the velocities Stem writes is not. Stem
+gave every new track a 0 dB fader, so the instrument decided the balance and the chords were buried.
+
+**Fix (092aaca).** A track that loads a sampled kit (by `gm:drums` or by its id) starts with its fader at
+-4 dB, set inside `create_midi_track` before its journal entry, so undo of the creation still removes the
+whole track in one step. The result carries `starting_gain_db: -4` and the tool adds a `level_note` saying
+why and that `set_track_gain` changes it. Turning the loud source down rather than the synths up keeps the
+mix's headroom. GMSynth, Reasonable Synth and the no-kit fallback keep 0 dB. Read back live: the mixer
+shows the kit tracks at -4.0 dB and the others at 0; every insert and copy in the run still verified.
+
+**Not covered.** Velocities were left alone (chords 90, bass 100). Other instruments a user picks by id
+(not the kit) start at 0 dB as before. Nothing was listened to; the balance is a loudness measure, not a
+mix judgement.
+
 ## Limits
 
 - Debian's builds, not the ardour.org binaries.
