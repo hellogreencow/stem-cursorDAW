@@ -1144,6 +1144,16 @@ local function no_route_group ()
     return nil
 end
 
+-- Starting fader for a track that loads a sampled drum kit, in dB.
+-- AVL Drumkits' samples are recorded hot, Stem's synths are not: in the two
+-- default beats measured from exports on 8.12 and 9.8 (LIVE_ARDOUR.md,
+-- 2026-10-14), with every fader at 0 dB the chords sat 8 LU under the kit
+-- (K-weighted) and the bass 5.5-7 LU under. Turning the loud source down,
+-- rather than the quiet ones up, keeps the mix's headroom: at -4 dB the kit
+-- leads, bass sits 1.4-3 LU under and chords 4 LU under
+-- (measured the same way after the change).
+local KIT_START_GAIN_DB = -4
+
 function handlers.create_midi_track (args)
     local name         = args.name or "Stem MIDI"
     local requested_id = args.instrument_id or ""
@@ -1245,6 +1255,17 @@ function handlers.create_midi_track (args)
         end
         local is_kit = has_instrument and is_drum_kit_uri (instrument.unique_id)
         local gm_downgraded = (gm_program or gm_drums) and not is_gm_synth and not is_kit
+        -- A sampled kit starts its fader lower (KIT_START_GAIN_DB, why there).
+        -- Set before the journal entry: undo of the creation removes the
+        -- track, so the starting level needs no step of its own.
+        local starting_gain_db = nil
+        if is_kit then
+            local ok = pcall (function ()
+                t:gain_control ():set_value (ARDOUR.DSP.dB_to_coefficient (KIT_START_GAIN_DB),
+                                             PBD.GroupControlDisposition.NoGroup)
+            end)
+            if ok then starting_gain_db = KIT_START_GAIN_DB end
+        end
         -- Journal: Ardour cannot undo track creation (see UNDO above), so the
         -- inverse is removing the route again — refused if the track has
         -- since gained content, because then removing it would destroy work
@@ -1301,6 +1322,7 @@ function handlers.create_midi_track (args)
             gm_program      = program_loaded and gm_program or nil,
             drum_kit        = is_kit or nil,
             drum_channel    = drum_channel,
+            starting_gain_db = starting_gain_db,
             action_id       = action_id,
             undoable        = true,
             note            = note,

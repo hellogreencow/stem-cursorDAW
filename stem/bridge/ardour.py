@@ -245,7 +245,8 @@ class ArdourBridge(Bridge):
         # for (no GM synth installed, no drum kit). The tool reports it.
         self.last_created_track = {
             k: r.get(k) for k in ("instrument_id", "instrument_name", "drum_kit",
-                                  "drum_channel", "gm_program", "note")
+                                  "drum_channel", "gm_program", "starting_gain_db",
+                                  "note")
             if r.get(k) not in (None, "")}
         return r["track_id"], self._record_action(r)
 

@@ -291,8 +291,10 @@ def list_instruments(args, ctx):
 
 @registry.register("create_midi_track",
                    "Create a new audible MIDI instrument track. Select an "
-                   "installed instrument with list_instruments first. Returns "
-                   "track_id and action_id (undoable).",
+                   "installed instrument with list_instruments first. A drum "
+                   "kit track starts with its fader a few dB down "
+                   "(starting_gain_db) so bass and chords sit audibly under it. "
+                   "Returns track_id and action_id (undoable).",
                    CreateTrack, mutates=True)
 def create_midi_track(args, ctx):
     ctx.bridge.last_created_track = None
@@ -307,6 +309,12 @@ def create_midi_track(args, ctx):
         # agent instead of being dropped.
         out["requested_id"] = args.instrument_id
         out.update(loaded)
+        if loaded.get("starting_gain_db") is not None:
+            out["level_note"] = (
+                f"The drum kit's fader starts at {loaded['starting_gain_db']:g} dB: "
+                "its samples play several dB hotter than the synths Stem uses "
+                "for bass and chords, so this keeps them audible under the "
+                "drums. set_track_gain changes it.")
     return out
 
 
