@@ -179,7 +179,8 @@ def test_mock_bridge_rule_matches_the_lua_rule():
     b.insert_midi_notes(t, [MidiNote(pitch=42, start_beat=0.0, length_beats=0.2, velocity=70)],
                         start_beat=0.5)
     assert [(n.start_beat, n.velocity) for n in b.get_midi_notes(t)] == [(0.5, 70)]
-    assert b.last_insert == {"replaced_same_onset": 1, "duplicates_in_call": 0}
+    assert b.last_insert == {"replaced_same_onset": 1, "duplicates_in_call": 0,
+                             "tails_trimmed": 0}
     b.insert_midi_notes(t, [MidiNote(pitch=42, start_beat=0.5, length_beats=0.2, velocity=60, channel=9)])
     assert [(n.velocity, n.channel) for n in b.get_midi_notes(t)] == [(60, 9)]
     b.insert_midi_notes(t, [MidiNote(pitch=42, start_beat=0.75, length_beats=0.2, velocity=60)])

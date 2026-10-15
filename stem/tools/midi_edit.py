@@ -26,7 +26,7 @@ from typing import List, Optional
 
 from pydantic import BaseModel, Field, model_validator
 
-from .core import registry, _root_index
+from .core import registry, _root_index, tail_trim_report
 from ..bridge.base import MidiNote
 from ..theory import Scale, ScaleType
 from ..theory import analysis
@@ -92,15 +92,19 @@ def rewrite(ctx, track_id: str, current: list, remove_idx, add: list) -> dict:
     if not remove_idx and not add:
         return {"noop": True}
     if not remove_idx:
+        ctx.bridge.last_insert = None
         action_id = ctx.bridge.insert_midi_notes(track_id, add, 0.0)
-        return {"action_id": action_id, "removed": 0, "added": len(add)}
+        return {"action_id": action_id, "removed": 0, "added": len(add),
+                **tail_trim_report(getattr(ctx.bridge, "last_insert", None))}
     lo, hi = replace_window(current, remove_idx)
     keep = [n for i, n in enumerate(current)
             if i not in remove_idx and n.start_beat >= lo
             and (hi is None or n.start_beat < hi)]
+    ctx.bridge.last_replace = None
     action_id = ctx.bridge.replace_midi_notes(track_id, keep + add, lo, hi)
     return {"action_id": action_id, "removed": len(remove_idx),
-            "added": len(add)}
+            "added": len(add),
+            **tail_trim_report(getattr(ctx.bridge, "last_replace", None))}
 
 
 def _apply(ctx, track_id: str, current: list, new_by_index: dict,

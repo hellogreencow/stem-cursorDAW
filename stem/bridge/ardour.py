@@ -261,7 +261,8 @@ class ArdourBridge(Bridge):
         # there replaces it instead of doubling it (see the Lua handler).
         self.last_insert = {
             "replaced_same_onset": int(r.get("replaced_same_onset") or 0),
-            "duplicates_in_call": int(r.get("duplicates_in_call") or 0)}
+            "duplicates_in_call": int(r.get("duplicates_in_call") or 0),
+            "tails_trimmed": int(r.get("tails_trimmed") or 0)}
         return self._record_action(r)
 
     def replace_midi_notes(self, track_id: str, notes: list,
@@ -286,6 +287,9 @@ class ArdourBridge(Bridge):
         if end_beat is not None:
             args["end_beat"] = end_beat
         r = self._mutate("replace_midi_notes", args)
+        # tails nudged a hair past their region's end are trimmed there rather
+        # than growing the region a bar (see the Lua handler)
+        self.last_replace = {"tails_trimmed": int(r.get("tails_trimmed") or 0)}
         return self._record_action(r)
 
     def set_tempo(self, bpm: float) -> str:

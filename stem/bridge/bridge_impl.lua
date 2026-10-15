@@ -2266,6 +2266,62 @@ end
 
 local function fmt_beat (t) return tostring (t / TPB) end
 
+-- A tail that pokes past its region's end by less than a 16th note is a nudge,
+-- not a longer part: it does not grow the region, and the note is trimmed to
+-- end where the region ends. LIVE (2026-10-15, 8.12 and 9.8): `quantize` with
+-- swing on a 2-bar hip-hop loop moved the last 16th hat to beat 7.83; its
+-- 0.2-beat tail ended at 8.03, the region grew a whole bar to 12 beats, and
+-- `duplicate_region` then put the copies on 12, 24 and 36, so every loop was
+-- followed by a silent bar and the drums drifted a bar against the chords per
+-- copy. A note that STARTS past the end still grows the region, and so does a
+-- tail longer than a 16th (a chord held into the next bar).
+local TAIL_NUDGE_TICKS = TPB / 4
+
+-- Where a note needs its region to end (ticks from the region's start), for a
+-- region currently `len` ticks long.
+local function needed_end (v, base, len)
+    local s = v.start - base
+    local e = s + v.length
+    if s < len and e > len and e - len < TAIL_NUDGE_TICKS then return len end
+    return e
+end
+
+-- The same for a region about to be made: its length will end on a bar line,
+-- so a tail nudged just past a bar line does not cost another bar.
+local function needed_end_new (v)
+    local s, e = v.start, v.start + v.length
+    local bar = BEATS_PER_BAR * TPB
+    local line = math.floor (e / bar) * bar
+    if s < line then return needed_end (v, 0, line) end
+    return e
+end
+
+-- Trim the tails in grp that poke past `reach` ticks by less than a 16th.
+-- Returns how many notes were trimmed.
+local function trim_nudged_tails (grp, reach, track_id, what)
+    local n = 0
+    for _, v in ipairs (grp.values) do
+        local s = v.start - grp.g.frame.pos
+        local e = s + v.length
+        if s < reach and e > reach and e - reach < TAIL_NUDGE_TICKS then
+            v.length = reach - s
+            n = n + 1
+        end
+    end
+    if n > 0 then grp.src = to_source_frame (grp.values, grp.g.frame, track_id, what) end
+    return n
+end
+
+local function trim_all_tails (groups, track_id, what)
+    local n = 0
+    for _, grp in ipairs (groups) do
+        if grp.reach and #grp.values > 0 then
+            n = n + trim_nudged_tails (grp, grp.reach, track_id, what)
+        end
+    end
+    return n
+end
+
 -- Group session-absolute values by target region and work out how far each
 -- region must grow. Raises (nothing changed yet) if a note cannot be placed.
 local function plan_groups (regs, values, track_id, what)
@@ -2293,7 +2349,7 @@ local function plan_groups (regs, values, track_id, what)
         local len = frame_len_ticks (g)
         local need = 0
         for _, v in ipairs (grp.values) do
-            local e = v.start + v.length - g.frame.pos
+            local e = needed_end (v, g.frame.pos, len)
             if e > need then need = e end
         end
         -- grow to the next bar line, not "end + 1 beat" (see bar_ceil_beats)
@@ -2316,6 +2372,7 @@ local function plan_groups (regs, values, track_id, what)
         end
         grp.src = to_source_frame (grp.values, g.frame, track_id, what)
         grp.grow_ticks = new_len
+        grp.reach = reach
         out[#out + 1] = grp
     end
     return out
@@ -2436,12 +2493,16 @@ end
 -- No region on the track yet: make one (fork helper / Ardour 9 editor) the
 -- size the notes need, as a single group.
 local function groups_on_new_region (route, mt, values, track_id, what)
-    local needed = math.max (4, max_end_beat (values, 0))
+    local needed = 4
+    for _, v in ipairs (values) do
+        local e = needed_end_new (v) / TPB
+        if e > needed then needed = e end
+    end
     local mr, why, info, region = get_or_make_region (route, mt, needed)
     if not mr or mr:isnil () then fail (why or "could not create midi region") end
     local g = { region = region, mr = mr, frame = region_frame (region) }
     return { { g = g, values = values, src = to_source_frame (values, g.frame, track_id, what),
-               info = info } }
+               info = info, reach = frame_len_ticks (g) } }
 end
 
 local function summary (groups)
@@ -2573,11 +2634,13 @@ function handlers.insert_midi_notes (args)
         groups = groups_on_new_region (find_route (args.track_id), mt, values,
                                        args.track_id, "insert_midi_notes")
     end
+    local trimmed = trim_all_tails (groups, args.track_id, "insert_midi_notes")
     local entry = apply_groups ("insert notes", mt, groups, removals)
     local action_id = journal_push ("insert notes", entry)
     local starts, verified = summary (groups)
     return { ok = true, inserted = #values, action_id = action_id, undoable = true,
              asked = asked, duplicates_in_call = collapsed, replaced_same_onset = replaced,
+             tails_trimmed = trimmed,
              region_start_beat = starts[1], regions_written = #groups,
              region_start_beats = starts, positions_verified = verified }
 end
@@ -2710,6 +2773,9 @@ function handlers.replace_midi_notes (args)
         end
         grp.values, grp.src = keep_values, keep_src
     end
+    -- after the unchanged notes are taken out, so a note written back as it
+    -- was is never trimmed
+    local trimmed = trim_all_tails (groups, args.track_id, "replace_midi_notes")
     for g, list in pairs (removals) do
         if drop[g] then
             local rest = {}
@@ -2732,7 +2798,7 @@ function handlers.replace_midi_notes (args)
     local action_id = journal_push ("replace notes", entry)
     local starts, verified = summary (groups)
     return { ok = true, removed = removed, added = #values - kept, unchanged = kept,
-             hidden_left = kept_hidden,
+             hidden_left = kept_hidden, tails_trimmed = trimmed,
              action_id = action_id, undoable = true,
              region_start_beat = starts[1], regions_written = #groups,
              region_start_beats = starts, positions_verified = verified }

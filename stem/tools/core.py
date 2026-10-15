@@ -361,7 +361,23 @@ def _insert(ctx, track_id, notes, start_beat=None):
                          "start and were written once")
         extra["note"] = ("; ".join(parts) + ". Two identical notes at once would sound as "
                          "one louder hit, so nothing is doubled.")
+    extra.update(tail_trim_report(info))
     return action_id, extra
+
+
+def tail_trim_report(info) -> dict:
+    """Fields for a tool result when the bridge trimmed tails that poked a
+    hair (under a 16th note) past their region's end instead of growing the
+    region a whole bar, which would have pushed every later loop copy off the
+    bar grid."""
+    trimmed = int((info or {}).get("tails_trimmed") or 0)
+    if not trimmed:
+        return {}
+    return {"tails_trimmed": trimmed,
+            "tail_note": (f"{trimmed} note(s) ended less than a 16th past the end of "
+                          "their region and were shortened to end with it, so the "
+                          "region keeps its length and loop copies stay on the bar "
+                          "grid. Notes that start past the end still grow the region.")}
 
 
 @registry.register("insert_midi_notes",

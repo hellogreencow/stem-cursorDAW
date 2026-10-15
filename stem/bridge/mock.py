@@ -27,6 +27,39 @@ def _as_note(n) -> MidiNote:
     raise TypeError(f"unsupported note object: {n!r}")
 
 
+#: a tail poking past its region's end by less than a 16th note is a nudge:
+#: it does not grow the region, and the note is trimmed to the region's end
+#: (bridge_impl.lua, TAIL_NUDGE_TICKS)
+TAIL_NUDGE_BEATS = 0.25
+BEATS_PER_BAR = 4.0
+
+
+def _bar_ceil(beats: float) -> float:
+    """Region sizes end on a bar line, like the live bridge's."""
+    import math
+    return max(BEATS_PER_BAR, math.ceil(beats / BEATS_PER_BAR - 1e-9) * BEATS_PER_BAR)
+
+
+def _needed_end(n, base: float, length: float) -> float:
+    """Where note n needs a region starting at `base`, `length` beats long,
+    to end (beats from its start)."""
+    s = n.start_beat - base
+    e = s + n.length_beats
+    if s < length and length < e < length + TAIL_NUDGE_BEATS:
+        return length
+    return e
+
+
+def _needed_end_new(n) -> float:
+    """The same for a region about to be made (it will end on a bar line)."""
+    import math
+    e = n.start_beat + n.length_beats
+    line = math.floor(e / BEATS_PER_BAR) * BEATS_PER_BAR
+    if n.start_beat < line:
+        return _needed_end(n, 0.0, line)
+    return e
+
+
 class MockBridge(Bridge):
     def __init__(self, name: str = "mock-session", tempo: float = 120.0):
         self.name = name
@@ -152,6 +185,8 @@ class MockBridge(Bridge):
             "replaced_same_onset": len(self.notes[track_id]) - len(kept),
             "duplicates_in_call": len(notes) - len(incoming)}
         self.notes[track_id] = kept + list(incoming.values())
+        self.last_insert["tails_trimmed"] = self._trim_tails(
+            track_id, list(incoming.values()))
         return action_id
 
     def replace_midi_notes(self, track_id: str, notes: list,
@@ -184,8 +219,24 @@ class MockBridge(Bridge):
                 end_beat is None or n.start_beat < end_beat)
 
         action_id = self._checkpoint()
+        removed = [n for n in self.notes[track_id] if in_range(n)]
         kept = [n for n in self.notes[track_id] if not in_range(n)]
+        # a note written back exactly as it was is left as it was (the live
+        # bridge cancels the pair), so only changed notes can be trimmed
+        def key(n):
+            return (n.pitch, round(n.start_beat, 6), round(n.length_beats, 6),
+                    n.velocity, n.channel)
+        unchanged = {}
+        for n in removed:
+            unchanged[key(n)] = unchanged.get(key(n), 0) + 1
+        changed = []
+        for n in incoming:
+            if unchanged.get(key(n)):
+                unchanged[key(n)] -= 1
+            else:
+                changed.append(n)
         self.notes[track_id] = kept + incoming
+        self.last_replace = {"tails_trimmed": self._trim_tails(track_id, changed)}
         return action_id
 
     def set_tempo(self, bpm: float) -> str:
@@ -268,10 +319,10 @@ class MockBridge(Bridge):
         if not regs:
             if not notes:
                 return []
-            end = max(n.start_beat + n.length_beats for n in notes)
+            end = max(_needed_end_new(n) for n in notes)
             # the implicit region's id is fixed, so it is the same id
             # whenever it is materialised (also after an undo)
-            regs = [{"start": 0.0, "length": float(max(4.0, end) + 1.0),
+            regs = [{"start": 0.0, "length": _bar_ceil(end),
                      "id": f"{track_id}/r0"}]
             self.regions[track_id] = regs
         for reg in regs:
@@ -279,11 +330,34 @@ class MockBridge(Bridge):
                 reg["id"] = self._new_region_id(track_id)
         regs.sort(key=lambda r: r["start"])
         last = regs[-1]
-        tail = [n.start_beat + n.length_beats for n in notes
+        tail = [_needed_end(n, last["start"], last["length"]) for n in notes
                 if n.start_beat >= last["start"]]
-        if tail and max(tail) > last["start"] + last["length"]:
-            last["length"] = max(tail) - last["start"] + 1.0
+        if tail and max(tail) > last["length"] + 1e-9:
+            last["length"] = _bar_ceil(max(tail))
         return regs
+
+    def _trim_tails(self, track_id: str, written: list) -> int:
+        """Same rule as the live bridge: a written note whose tail pokes past
+        its region's end by less than a 16th is trimmed to end there (the
+        region does not grow for it). Returns how many were trimmed."""
+        regs = self._midi_regions(track_id)
+        ids = {id(n) for n in written}
+        trimmed = 0
+        out = []
+        for n in self.notes[track_id]:
+            if id(n) in ids:
+                for reg in regs:
+                    if self._in_region(n, reg):
+                        over = n.start_beat + n.length_beats - (reg["start"] + reg["length"])
+                        if 1e-9 < over < TAIL_NUDGE_BEATS:
+                            n = MidiNote(n.pitch, n.start_beat,
+                                         reg["start"] + reg["length"] - n.start_beat,
+                                         n.velocity, n.channel)
+                            trimmed += 1
+                        break
+            out.append(n)
+        self.notes[track_id] = out
+        return trimmed
 
     def _check_region(self, track_id: str, region_index: Optional[int],
                       region_id: Optional[str] = None) -> tuple:
