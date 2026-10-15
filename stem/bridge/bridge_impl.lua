@@ -2586,27 +2586,48 @@ end
 -- source the region shows) that a new note in that group sounds on top of.
 -- They are removed in the same note diff that adds the new ones, so one undo
 -- puts them back.
+--
+-- "The same onset" includes a few ticks either side. LIVE (2026-10-15, 8.12
+-- and 9.8): a lo-fi beat at 75 bpm, `humanize`d (starts drift up to 0.02
+-- beats), then "put a kick on the one of every bar": the new kicks on the
+-- grid missed the humanized ones by 8 ticks, so 5 of the 8 downbeats played
+-- two kicks 3 ms apart (a flam, louder than one kick) and the tool said
+-- nothing. An existing note of the same pitch within NEAR_ONSET_TICKS (40
+-- ticks, about 0.02 beats, the most `humanize` moves a note by default) of a
+-- new one is the same hit and is replaced too, counted apart as
+-- replaced_near_onset. Notes written in ONE call are never merged by this, so
+-- a flam written on purpose (both strokes in one call) stays.
+local NEAR_ONSET_TICKS = 40
+
 local function same_onset_removals (groups)
-    local removals, count = {}, 0
+    local removals, count, near = {}, 0, 0
     for _, grp in ipairs (groups) do
         local wanted = {}
-        for _, v in ipairs (grp.src) do wanted[onset_key (v)] = true end
+        for _, v in ipairs (grp.src) do
+            wanted[v.pitch] = wanted[v.pitch] or {}
+            table.insert (wanted[v.pitch], v.start)
+        end
         local mm = region_model (grp.g.mr)
         local list = {}
         if mm then
             for note in ARDOUR.LuaAPI.note_list (mm):iter () do
                 local v = note_value (note)
-                if wanted[onset_key (v)] and in_frame (grp.g.frame, v.start) then
+                local best = nil
+                for _, t in ipairs (wanted[v.pitch] or {}) do
+                    local d = math.abs (t - v.start)
+                    if d <= NEAR_ONSET_TICKS and (best == nil or d < best) then best = d end
+                end
+                if best and in_frame (grp.g.frame, v.start) then
                     list[#list + 1] = note
+                    if best == 0 then count = count + 1 else near = near + 1 end
                 end
             end
         end
         if #list > 0 then
             removals[grp.g] = list
-            count = count + #list
         end
     end
-    return removals, count
+    return removals, count, near
 end
 
 function handlers.insert_midi_notes (args)
@@ -2626,10 +2647,10 @@ function handlers.insert_midi_notes (args)
     -- the region it belongs to BEFORE anything is created or grown.
     local regs = midi_regions (mt)
     local groups
-    local removals, replaced = nil, 0
+    local removals, replaced, near = nil, 0, 0
     if #regs > 0 then
         groups = plan_groups (regs, values, args.track_id, "insert_midi_notes")
-        removals, replaced = same_onset_removals (groups)
+        removals, replaced, near = same_onset_removals (groups)
     else
         groups = groups_on_new_region (find_route (args.track_id), mt, values,
                                        args.track_id, "insert_midi_notes")
@@ -2640,7 +2661,7 @@ function handlers.insert_midi_notes (args)
     local starts, verified = summary (groups)
     return { ok = true, inserted = #values, action_id = action_id, undoable = true,
              asked = asked, duplicates_in_call = collapsed, replaced_same_onset = replaced,
-             tails_trimmed = trimmed,
+             replaced_near_onset = near, tails_trimmed = trimmed,
              region_start_beat = starts[1], regions_written = #groups,
              region_start_beats = starts, positions_verified = verified }
 end

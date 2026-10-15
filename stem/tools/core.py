@@ -348,14 +348,20 @@ def _insert(ctx, track_id, notes, start_beat=None):
         action_id = ctx.bridge.insert_midi_notes(track_id, notes, start_beat)
     info = getattr(ctx.bridge, "last_insert", None) or {}
     replaced = int(info.get("replaced_same_onset") or 0)
+    near = int(info.get("replaced_near_onset") or 0)
     in_call = int(info.get("duplicates_in_call") or 0)
     extra = {}
-    if replaced or in_call:
-        extra["replaced_existing"] = replaced
+    if replaced or in_call or near:
+        extra["replaced_existing"] = replaced + near
         parts = []
         if replaced:
             parts.append(f"{replaced} note(s) landed on a note already there (same pitch "
                          "and start) and replaced it")
+        if near:
+            extra["replaced_near_onset"] = near
+            parts.append(f"{near} note(s) landed within 0.02 beats of the same note already "
+                         "there (a humanized or nudged hit) and replaced it; to layer a flam on "
+                         "purpose, write both strokes in one call")
         if in_call:
             parts.append(f"{in_call} note(s) in this call repeated another one's pitch and "
                          "start and were written once")

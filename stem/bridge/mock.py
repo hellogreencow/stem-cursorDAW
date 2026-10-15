@@ -31,6 +31,9 @@ def _as_note(n) -> MidiNote:
 #: it does not grow the region, and the note is trimmed to the region's end
 #: (bridge_impl.lua, TAIL_NUDGE_TICKS)
 TAIL_NUDGE_BEATS = 0.25
+#: an existing note this close (ticks of 1/1920 beat) to a new one on the same
+#: pitch is the same hit (bridge_impl.lua, NEAR_ONSET_TICKS)
+NEAR_ONSET_TICKS = 40
 BEATS_PER_BAR = 4.0
 
 
@@ -172,6 +175,9 @@ class MockBridge(Bridge):
         # Same rule as the Ardour bridge: a note on the same pitch and tick
         # as another (already on the track, or earlier in this call; any
         # channel) replaces it, so nothing is sounded twice at once.
+        # An existing note within NEAR_ONSET_TICKS of a new one on the same
+        # pitch (a humanized hit) is the same hit too; notes in one call are
+        # only merged when exactly identical, so a deliberate flam stays.
         def onset(n):
             return (n.pitch, round(n.start_beat * 1920))
         incoming = {}
@@ -180,10 +186,24 @@ class MockBridge(Bridge):
                                length_beats=n.length_beats, velocity=n.velocity,
                                channel=n.channel)
             incoming[onset(shifted)] = shifted
-        kept = [n for n in self.notes[track_id] if onset(n) not in incoming]
+        by_pitch = {}
+        for p, t in incoming:
+            by_pitch.setdefault(p, []).append(t)
+        exact = near = 0
+        kept = []
+        for n in self.notes[track_id]:
+            p, t = onset(n)
+            d = min((abs(t - u) for u in by_pitch.get(p, [])), default=None)
+            if d is None or d > NEAR_ONSET_TICKS:
+                kept.append(n)
+            elif d == 0:
+                exact += 1
+            else:
+                near += 1
         self.last_insert = {
-            "replaced_same_onset": len(self.notes[track_id]) - len(kept),
-            "duplicates_in_call": len(notes) - len(incoming)}
+            "replaced_same_onset": exact,
+            "duplicates_in_call": len(notes) - len(incoming),
+            "replaced_near_onset": near}
         self.notes[track_id] = kept + list(incoming.values())
         self.last_insert["tails_trimmed"] = self._trim_tails(
             track_id, list(incoming.values()))

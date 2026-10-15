@@ -262,6 +262,7 @@ class ArdourBridge(Bridge):
         self.last_insert = {
             "replaced_same_onset": int(r.get("replaced_same_onset") or 0),
             "duplicates_in_call": int(r.get("duplicates_in_call") or 0),
+            "replaced_near_onset": int(r.get("replaced_near_onset") or 0),
             "tails_trimmed": int(r.get("tails_trimmed") or 0)}
         return self._record_action(r)
 

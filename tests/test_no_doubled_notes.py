@@ -89,15 +89,18 @@ def test_another_channel_still_counts_as_the_same_hit(tmp_path):
 
 @requires_lua
 def test_same_pitch_on_another_tick_or_another_pitch_is_left_alone(tmp_path):
+    # (a hundredth of a beat late is now the same hit: see
+    # test_near_onsets.py; a 64th note late is still another note)
     steps, _ = run_script(tmp_path, SETUP + [
         call("insert_midi_notes", {"track_id": "Drums", "notes": [
-            note(42, 0.51),                 # one hundredth of a beat late
+            note(42, 0.5625),               # a 64th note late
             note(46, 0.5)]}),               # other pitch
         call("get_midi_notes", {"track_id": "Drums"}),
     ])
     ins, got = steps[3], steps[4]
     assert ins.error is None, ins.response
     assert ins.result["replaced_same_onset"] == 0
+    assert ins.result["replaced_near_onset"] == 0
     assert len(got.result["notes"]) == 42
 
 
@@ -180,7 +183,7 @@ def test_mock_bridge_rule_matches_the_lua_rule():
                         start_beat=0.5)
     assert [(n.start_beat, n.velocity) for n in b.get_midi_notes(t)] == [(0.5, 70)]
     assert b.last_insert == {"replaced_same_onset": 1, "duplicates_in_call": 0,
-                             "tails_trimmed": 0}
+                             "replaced_near_onset": 0, "tails_trimmed": 0}
     b.insert_midi_notes(t, [MidiNote(pitch=42, start_beat=0.5, length_beats=0.2, velocity=60, channel=9)])
     assert [(n.velocity, n.channel) for n in b.get_midi_notes(t)] == [(60, 9)]
     b.insert_midi_notes(t, [MidiNote(pitch=42, start_beat=0.75, length_beats=0.2, velocity=60)])
