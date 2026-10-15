@@ -665,7 +665,8 @@ channel) as replacing it: the old note is removed in the same note diff that add
 it back. Repeats inside one call are written once. The bridge returns `replaced_same_onset` and
 `duplicates_in_call`; every insert tool (`insert_midi_notes`, `insert_drum_pattern`, `insert_bassline`,
 `insert_chord`, `insert_chord_progression`) adds `replaced_existing` and a one-line note when it happened. The
-Python mock follows the same rule. A note a hundredth of a beat away, or on another pitch, is left alone.
+Python mock follows the same rule. A note on another pitch is left alone; since 2026-10-15 a note up to
+40 ticks away counts as the same hit (see the lo-fi run below).
 
 **Checked live after the fix** (same sessions, back at the pre-edit state through the undos, bridge reloaded):
 
@@ -711,6 +712,58 @@ shows the kit tracks at -4.0 dB and the others at 0; every insert and copy in th
 **Not covered.** Velocities were left alone (chords 90, bass 100). Other instruments a user picks by id
 (not the kit) start at 0 dB as before. Nothing was listened to; the balance is a loudness measure, not a
 mix judgement.
+
+## A third beat: lo-fi at 75 with swing, live (2026-10-15)
+
+**Run** (`live/scen_lofi.py`, fresh session per version, Dummy backend, avldrums.lv2 installed). What an agent
+does for "a lo-fi beat at 75, swung": `set_tempo 75`; `create_midi_track Drums gm:drums` + `insert_drum_pattern
+hip_hop`, 2 bars; `quantize` grid 1/16, swing 0.33; `humanize` (0.02 beats, velocity 8, seed 7); Keys: four
+`insert_chord` calls, Dm7 G7 Cmaj7 Am7, a bar each; Bass: roots on 1 and the and of 3 by `insert_midi_notes`;
+`duplicate_region` to 8 bars on all three. Then the edit "put a kick on the one of every bar" (8 kicks on the
+grid), an undo, and save. Exports (mix and each track solo, 12 bars) after the build and after the edit.
+
+**What was wrong, identically on 8.12 and 9.8:**
+- **A silent bar after every loop.** Swing moved the last 16th hat from 7.75 to 7.8325; its 0.2-beat tail
+  ended at 8.0325, so the drum region grew a whole bar, 8 -> 12 beats (`quantize` reported only "1 region(s)
+  moved or resized"). `duplicate_region` then put the copies on beats 12, 24 and 36. Drums solo, RMS per bar:
+  -20.0 -20.3 **-62.9** -20.0 -20.3 **-62.9** ... through bar 12, while the chords and bass stopped after bar 8.
+  So bars 3, 6 and 9 had no drums and the loop slid a bar against the chords with every copy.
+- **Flams on the downbeats.** `humanize` had left kicks a few ticks off the grid (e.g. 4.00417). The 8 new
+  kicks replaced the 3 that sat exactly on the grid and stacked on the other 5, 8 ticks (3 ms) apart. Where
+  doubled, the downbeat came out about 1.9 dB louder than a single kick (RMS over 120 ms: -10.6 vs -12.5 dB
+  on 8.12, -9.9 vs -11.7 on 9.8). The tool reported only the 3.
+
+**Fix 1 (797e11c).** A tail that pokes past its region's end by less than a 16th note (0.25 beats) no longer
+grows the region; the note is trimmed to end with the region, in the same note diff, so one undo restores its
+length. A note that starts past the end, or a tail held longer than a 16th into the next bar, still grows the
+region as before. Applies to inserts, replaces (so `quantize`, `humanize` and the other edit tools) and to a
+new region made by the first insert. Notes written back unchanged by the edit tools are never trimmed. The
+bridge returns `tails_trimmed`; the tools add it with a one-line `tail_note`. The Python mock's regions now
+follow the same rule and whole-bar sizes.
+
+**Fix 2 (5ac28d9).** An insert also replaces an existing note of the same pitch within 40 ticks (about 0.02
+beats, the most `humanize` moves a note by default), counted apart as `replaced_near_onset`. Notes written in
+one call are only merged when exactly identical, so a flam written on purpose in one call stays; the tool's
+note says so. A note a 64th away is another note.
+
+**Checked live after both fixes** (fresh sessions, `bridge_after_near.lua`, same on both versions except where
+shown):
+
+| | Before | After |
+|---|---|---|
+| Drum region after swing and humanize | 12 beats | 8 beats, `tails_trimmed: 1` each |
+| `duplicate_region` x3 | copies at 12, 24, 36 | copies at 8, 16, 24 |
+| Drums solo, RMS per bar 1-12 | -20.0 -20.3 -62.9, repeated through bar 12 | -20.0 -20.3 for bars 1-8 (8.12; 9.8 -19.4 -19.8), then decay and silence |
+| Kicks on the one | `replaced_existing: 3`, 5 stacked 8 ticks apart | `replaced_existing: 8` (4 exact, 4 near), none stacked |
+| Downbeat RMS, formerly doubled vs single | -10.6 vs -12.5 (8.12), -9.9 vs -11.7 (9.8) | -12.3 vs -12.5, -11.6 vs -11.7 |
+| Undo of the kicks | | restored: drum regions dump identical to before the edit |
+
+Keys and bass were unaffected throughout (regions 0/16, every bar sounding, nothing after bar 8). An earlier
+pass with fix 1 only showed the region and copies fixed and the 4 flams still there (`explofi_afterA`).
+
+**Not covered.** Swing was tried on 1/16 at 0.33 and humanize at its default; a much larger humanize (up to
+0.25 beats) still escapes the 40-tick window. A flam added in a later call, on top of an existing stroke,
+replaces that stroke (the tool says so). Bars are still assumed to be 4 beats.
 
 ## Limits
 

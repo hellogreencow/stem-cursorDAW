@@ -169,6 +169,13 @@ buried the chords about 8 LU under the drums; now they sit about 4 LU under
 (measured from exports on 8.12 and 9.8). The tool says so, and `set_track_gain`
 changes it.
 
+Swing and humanize keep a loop on the bar grid. A note whose tail ends less than
+a 16th past its region's end is shortened to end with it instead of growing the
+region a whole bar (which pushed every loop copy a bar late, with a silent bar
+in between). An inserted note within about 0.02 beats of the same note replaces
+it, so a kick on the grid over a humanized groove doesn't flam. A third beat,
+lo-fi at 75 with swing, was checked end to end on 8.12 and 9.8 (LIVE_ARDOUR.md).
+
 `ping` reports the capabilities of whatever build you are on, so the agent can
 tell you what it cannot do before it promises it.
 

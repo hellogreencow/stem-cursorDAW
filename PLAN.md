@@ -202,3 +202,9 @@ Phase 0/1 build lives in this repo (~/Desktop/stem), agent-first as planned:
   (the kit is far hotter than Stem's synth). Measured from exports of both
   default beats on 8.12 and 9.8, K-weighted: chords 8 LU under the drums
   before, 4 LU after; bass 5.5-7 LU under before, 1.4-3 after (LIVE_ARDOUR.md)
+- ✅ (2026-10-15) A third beat (lo-fi at 75, swung and humanized, 7th chords)
+  on 8.12 and 9.8. Fixed what it found: swing grew the 2-bar drum region a bar,
+  so loop copies landed on bars 4, 7, 10 with a silent bar after each (a tail
+  under a 16th past the region end is now trimmed instead); and grid kicks
+  over humanized ones flammed (an insert now replaces the same note within
+  40 ticks). Still open: bars assume 4 beats, sends unreported (LIVE_ARDOUR.md)
