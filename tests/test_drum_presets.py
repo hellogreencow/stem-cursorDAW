@@ -31,4 +31,17 @@ def test_every_preset_keeps_its_hits_on_the_grid_across_bars():
         one = hits(style, KICK, bars=1, bpm=90)
         two = hits(style, KICK, bars=2, bpm=90)
         assert two[:len(one)] == one
-        assert [(round(b - 4, 3), v) for b, v in two[len(one):]] == one
+        bar = len(DrumPattern.PATTERNS[style]["kick"]) / 4   # 4, or 3 for waltz/six_eight
+        assert [(round(b - bar, 3), v) for b, v in two[len(one):]] == one
+
+
+def test_three_beat_presets_are_three_beats_a_bar():
+    assert DrumPattern.PATTERN_METERS == {"waltz": "3/4", "six_eight": "6/8"}
+    assert [b for b, _ in hits("waltz", KICK, bars=2)] == [0, 3]
+    assert [b for b, _ in hits("waltz", SNARE, bars=1)] == [1, 2]
+    assert [b for b, _ in hits("waltz", HAT, bars=1)] == [0, 0.5, 1, 1.5, 2, 2.5]
+    # 6/8: kick on 1, snare on 4 (beat 1.5), accents on the group starts
+    assert [b for b, _ in hits("six_eight", SNARE, bars=2)] == [1.5, 4.5]
+    six = hits("six_eight", HAT, bars=1)
+    assert [v for b, v in six if b in (0, 1.5)] == [100, 100]
+    assert {v for b, v in six if b not in (0, 1.5)} == {75}

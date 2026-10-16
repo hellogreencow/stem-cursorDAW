@@ -302,6 +302,11 @@ class ArdourBridge(Bridge):
                                if k in ("automation_kept_on_beat", "audio_regions_off_beat")}
         return self._record_action(r)
 
+    def set_meter(self, divisions: int, note_value: int) -> str:
+        r = self._mutate("set_meter", {"divisions": int(divisions),
+                                       "note_value": int(note_value)})
+        return self._record_action(r)
+
     def set_track_gain(self, track_id: str, gain_db: float) -> str:
         r = self._mutate("set_track_gain",
                          {"track_id": track_id, "gain_db": gain_db})

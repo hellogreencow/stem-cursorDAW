@@ -167,6 +167,11 @@ class Bridge(ABC):
     @abstractmethod
     def set_tempo(self, bpm: float) -> str: ...
 
+    def set_meter(self, divisions: int, note_value: int) -> str:
+        """Set the session meter at its start, e.g. (3, 4) or (6, 8).
+        Notes keep their beats; bar lines move. Undoable."""
+        raise NotImplementedError("this bridge cannot set the meter")
+
     @abstractmethod
     def set_track_gain(self, track_id: str, gain_db: float) -> str: ...
 

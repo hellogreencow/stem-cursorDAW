@@ -39,6 +39,12 @@ looked. restored null: say you couldn't confirm it.
 - To change existing notes (move, delete, velocity, length, quantize, \
 transpose, humanize, repeat bars) read get_midi_notes, then use the edit \
 tools — never pile new notes on top to fake an edit.
+- Beats are quarter notes; a bar is beats_per_bar of them (from \
+get_session_overview: 4 in 4/4, 3 in 3/4 and 6/8), so bar N starts at beat \
+(N-1) * beats_per_bar. For a waltz, a 6/8 groove or any odd meter, call \
+set_meter first, then write: insert_drum_pattern counts bars of the meter \
+(waltz and six_eight are its three-beat styles) and chords and basslines \
+default to a chord a bar.
 - To arrange (turn a loop into 16 bars, move a section later), call \
 list_regions, then duplicate_region or move_region. Name regions by \
 region_id, not index: ids stay the same after moves and copies, indexes \

@@ -64,6 +64,8 @@ def get_session_overview(args, ctx):
     s = ctx.bridge.get_session_overview()
     return {
         "name": s.name, "tempo": s.tempo, "meter": s.meter,
+        # quarter-note beats per bar: bar N starts at beat (N-1) * this
+        "beats_per_bar": _parse_meter(s.meter)[0],
         "playhead_seconds": s.playhead_seconds,
         "tracks": [{"track_id": t.track_id, "name": t.name, "kind": t.kind,
                     "instrument": _instrument_of(t),
@@ -226,6 +228,15 @@ def get_playhead(args, ctx):
         "beats_per_bar": beats_per_bar,
         "note": meter_note,
     }
+
+
+def _bar_beats(ctx) -> float:
+    """Quarter-note beats in one bar of the session meter (4 in 4/4, 3 in 3/4
+    and 6/8). The default length of 'a chord' and 'a bar' in the write tools."""
+    try:
+        return _parse_meter(ctx.bridge.get_session_overview().meter)[0]
+    except Exception:
+        return 4.0
 
 
 def _parse_meter(meter: str):
@@ -429,6 +440,62 @@ def set_tempo(args, ctx):
     return out
 
 
+class SetMeter(BaseModel):
+    meter: str = Field(description="Time signature, e.g. '3/4' (waltz), '6/8', "
+                                   "'4/4', '5/4', '7/8'")
+
+
+@registry.register(
+    "set_meter",
+    "Set the session's time signature (undoable). Call this first for a "
+    "waltz (3/4), a 6/8 groove or any odd meter, before writing notes: bar "
+    "lines, the bars of insert_drum_pattern, a chord a bar, and the size of "
+    "new regions and loop copies all follow the meter. Notes keep their "
+    "beats (beats are quarter notes), so bar N starts at beat "
+    "(N-1) * beats_per_bar.",
+    SetMeter, mutates=True)
+def set_meter(args, ctx):
+    try:
+        num_s, den_s = str(args.meter).replace(" ", "").split("/")
+        num, den = int(num_s), int(den_s)
+    except Exception:
+        raise ValueError(f"meter must look like '3/4' or '6/8', not {args.meter!r}")
+    before = ctx.bridge.get_session_overview()
+    action_id = ctx.bridge.set_meter(num, den)
+    bpb, _, meter_note = _parse_meter(f"{num}/{den}")
+    out = {"action_id": action_id, "meter": f"{num}/{den}",
+           "previous_meter": before.meter, "beats_per_bar": bpb,
+           "bars": f"bar N starts at beat (N-1) * {bpb:g}"}
+    if meter_note:
+        out["note"] = meter_note
+    # MIDI regions made under the old meter keep their length; a loop copy of
+    # one that is not a whole number of new bars lands off the bar lines
+    off = []
+    for t in before.tracks:
+        if t.kind != "midi":
+            continue
+        try:
+            regs = ctx.bridge.get_regions(t.track_id)
+        except Exception:
+            continue
+        for r in regs:
+            length = float(r.get("length_beats") or 0)
+            pos = float(r.get("position_beat") or 0)
+            if length <= 0:
+                continue
+            if abs(length / bpb - round(length / bpb)) > 1e-6 or \
+                    abs(pos / bpb - round(pos / bpb)) > 1e-6:
+                off.append({"track_id": t.track_id, "region_id": r.get("region_id"),
+                            "position_beat": pos, "length_beats": length})
+    if off:
+        out["regions_off_bar"] = off
+        out["regions_note"] = (
+            f"{len(off)} existing MIDI region(s) do not start or end on a "
+            f"{num}/{den} bar line, so copies of them would drift against the "
+            "bars. Rewrite those parts in the new meter, or tell the user.")
+    return out
+
+
 class SetGain(BaseModel):
     track_id: str
     gain_db: float = Field(ge=-60, le=12)
@@ -601,7 +668,9 @@ class ProgressionArgs(BaseModel):
     progression: str = Field(
         description=f"One of: {', '.join(ChordProgression.COMMON_PROGRESSIONS.keys())}")
     octave: int = Field(default=4, ge=1, le=7)
-    beats_per_chord: float = Field(default=4.0, gt=0)
+    beats_per_chord: Optional[float] = Field(
+        default=None, gt=0,
+        description="Omitted: one bar of the session meter (4 in 4/4, 3 in 3/4 and 6/8)")
     start_beat: float = Field(default=0.0, ge=0)
     velocity: int = Field(default=90, ge=1, le=127)
 
@@ -617,14 +686,15 @@ def insert_chord_progression(args, ctx):
     notes = []
     beat = args.start_beat
     chord_names = []
+    per_chord = args.beats_per_chord or _bar_beats(ctx)
     for chord, _duration in prog.chords:
         chord.octave = args.octave
         chord_names.append(chord.get_name())
         for n in chord.get_notes():
             notes.append(MidiNote(pitch=n.midi_note, start_beat=beat,
-                                  length_beats=args.beats_per_chord,
+                                  length_beats=per_chord,
                                   velocity=args.velocity))
-        beat += args.beats_per_chord
+        beat += per_chord
     action_id, extra = _insert(ctx, args.track_id, notes)
     after = ctx.bridge.get_midi_notes(args.track_id)
     return {"action_id": action_id, "chords": chord_names,
@@ -639,7 +709,9 @@ class ChordArgs(BaseModel):
         description=f"One of: {', '.join(c.value for c in ChordType)}")
     octave: int = Field(default=4, ge=1, le=7)
     start_beat: float = Field(default=0.0, ge=0)
-    length_beats: float = Field(default=4.0, gt=0)
+    length_beats: Optional[float] = Field(
+        default=None, gt=0,
+        description="Omitted: one bar of the session meter (4 in 4/4, 3 in 3/4 and 6/8)")
     velocity: int = Field(default=90, ge=1, le=127)
 
 
@@ -648,8 +720,9 @@ class ChordArgs(BaseModel):
                    ChordArgs, mutates=True)
 def insert_chord(args, ctx):
     chord = Chord(_root_index(args.root), ChordType(args.chord_type), args.octave)
+    length = args.length_beats or _bar_beats(ctx)
     notes = [MidiNote(pitch=n.midi_note, start_beat=args.start_beat,
-                      length_beats=args.length_beats, velocity=args.velocity)
+                      length_beats=length, velocity=args.velocity)
              for n in chord.get_notes()]
     action_id, extra = _insert(ctx, args.track_id, notes)
     return {"action_id": action_id, "chord": chord.get_name(),
@@ -675,17 +748,38 @@ def get_scale_notes(args, ctx):
 class DrumArgs(BaseModel):
     track_id: str
     style: str = Field(
-        description=f"One of: {', '.join(DrumPattern.PATTERNS.keys())}")
-    bars: int = Field(default=4, ge=1, le=64)
+        description=f"One of: {', '.join(DrumPattern.PATTERNS.keys())}. "
+                    "waltz is written in 3/4 and six_eight in 6/8; the rest "
+                    "are 4/4 grooves")
+    bars: int = Field(default=4, ge=1, le=64,
+                      description="Bars of the session meter")
     start_beat: float = Field(default=0.0, ge=0)
 
 
 @registry.register("insert_drum_pattern",
-                   "Place a drum pattern (GM drum mapping) on a MIDI track. Undoable.",
+                   "Place a drum pattern (GM drum mapping) on a MIDI track, "
+                   "`bars` bars of the session meter. Undoable.",
                    DrumArgs, mutates=True)
 def insert_drum_pattern(args, ctx):
     overview = ctx.bridge.get_session_overview()
     pattern = DrumPattern.from_preset(args.style, overview.tempo)
+    bpb, _, _ = _parse_meter(overview.meter)
+    bar_steps = int(round(bpb * 4))
+    own = DrumPattern.PATTERN_METERS.get(args.style, "4/4")
+    meter_note = None
+    if pattern.steps > bar_steps:
+        pattern.fit_to_bar(bar_steps)
+        meter_note = (f"{args.style} is a {own} groove; each bar was cut to its "
+                      f"first {bpb:g} beats to fit {overview.meter}. waltz (3/4) "
+                      "and six_eight (6/8) are written for three-beat bars.")
+    elif pattern.steps < bar_steps:
+        raise ValueError(
+            f"{args.style} is a {own} pattern ({pattern.steps // 4} beats a bar) and "
+            f"the session is in {overview.meter} ({bpb:g} beats a bar), so every bar "
+            f"would end with a gap. Call set_meter {own} first, or pick a "
+            f"{overview.meter} style.")
+    elif own != overview.meter and _parse_meter(own)[0] == bpb:
+        meter_note = f"{args.style} is written for {own}; the session is {overview.meter}."
     theory_notes = pattern.to_midi_notes(bars=args.bars)
     sec_per_beat = 60.0 / overview.tempo
     notes = [MidiNote(pitch=n.midi_note,
@@ -694,8 +788,12 @@ def insert_drum_pattern(args, ctx):
                       velocity=n.velocity, channel=9)
              for n in theory_notes]
     action_id, extra = _insert(ctx, args.track_id, notes, args.start_beat)
-    return {"action_id": action_id, "style": args.style,
-            "notes_inserted": len(notes), "bars": args.bars, **extra}
+    out = {"action_id": action_id, "style": args.style,
+           "notes_inserted": len(notes), "bars": args.bars,
+           "meter": overview.meter, "total_beats": args.bars * bpb, **extra}
+    if meter_note:
+        out["meter_note"] = meter_note
+    return out
 
 
 class BasslineArgs(BaseModel):
@@ -706,7 +804,9 @@ class BasslineArgs(BaseModel):
     style: str = Field(default="pulse",
                        description="pulse | walking | syncopated | bounce | driving")
     octave: int = Field(default=2, ge=0, le=4)
-    beats_per_chord: float = Field(default=4.0, gt=0)
+    beats_per_chord: Optional[float] = Field(
+        default=None, gt=0,
+        description="Omitted: one bar of the session meter (4 in 4/4, 3 in 3/4 and 6/8)")
     start_beat: float = Field(default=0.0, ge=0)
 
 
@@ -718,23 +818,24 @@ def insert_bassline(args, ctx):
                                                   _root_index(args.key))
     notes = []
     beat = args.start_beat
+    per_chord = args.beats_per_chord or _bar_beats(ctx)
     for chord, _duration in prog.chords:
         root_pitch = (args.octave + 1) * 12 + chord.root_note
         if args.style == "pulse":
-            steps = [(i * 1.0, 0.9) for i in range(int(args.beats_per_chord))]
+            steps = [(i * 1.0, 0.9) for i in range(int(per_chord))]
         elif args.style == "walking":
-            steps = [(i * 1.0, 1.0) for i in range(int(args.beats_per_chord))]
+            steps = [(i * 1.0, 1.0) for i in range(int(per_chord))]
         elif args.style == "syncopated":
             steps = [(0.0, 1.0), (1.5, 0.5), (2.5, 0.5), (3.0, 1.0)]
         elif args.style == "bounce":
             steps = [(0.0, 0.5), (0.5, 0.5), (2.0, 0.5), (2.5, 0.5)]
         else:  # driving
-            steps = [(i * 0.5, 0.45) for i in range(int(args.beats_per_chord * 2))]
+            steps = [(i * 0.5, 0.45) for i in range(int(per_chord * 2))]
         for offset, length in steps:
-            if offset < args.beats_per_chord:
+            if offset < per_chord:
                 notes.append(MidiNote(pitch=root_pitch, start_beat=beat + offset,
                                       length_beats=length, velocity=100))
-        beat += args.beats_per_chord
+        beat += per_chord
     action_id, extra = _insert(ctx, args.track_id, notes)
     return {"action_id": action_id, "notes_inserted": len(notes), **extra}
 

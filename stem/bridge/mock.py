@@ -34,13 +34,25 @@ TAIL_NUDGE_BEATS = 0.25
 #: an existing note this close (ticks of 1/1920 beat) to a new one on the same
 #: pitch is the same hit (bridge_impl.lua, NEAR_ONSET_TICKS)
 NEAR_ONSET_TICKS = 40
+#: 4/4; a bar is the meter's length in quarter-note beats (beats_per_bar)
 BEATS_PER_BAR = 4.0
 
 
-def _bar_ceil(beats: float) -> float:
+def beats_per_bar(meter: str) -> float:
+    """'3/4' -> 3.0, '6/8' -> 3.0, '5/8' -> 2.5; anything unreadable is 4/4.
+    The live bridge reads the same from Ardour's tempo map."""
+    try:
+        d, n = str(meter).split("/")
+        q = float(d) * 4.0 / float(n)
+    except Exception:
+        return BEATS_PER_BAR
+    return q if 0 < q < 64 else BEATS_PER_BAR
+
+
+def _bar_ceil(beats: float, bpb: float = BEATS_PER_BAR) -> float:
     """Region sizes end on a bar line, like the live bridge's."""
     import math
-    return max(BEATS_PER_BAR, math.ceil(beats / BEATS_PER_BAR - 1e-9) * BEATS_PER_BAR)
+    return max(bpb, math.ceil(beats / bpb - 1e-9) * bpb)
 
 
 def _needed_end(n, base: float, length: float) -> float:
@@ -53,11 +65,11 @@ def _needed_end(n, base: float, length: float) -> float:
     return e
 
 
-def _needed_end_new(n) -> float:
+def _needed_end_new(n, bpb: float = BEATS_PER_BAR) -> float:
     """The same for a region about to be made (it will end on a bar line)."""
     import math
     e = n.start_beat + n.length_beats
-    line = math.floor(e / BEATS_PER_BAR) * BEATS_PER_BAR
+    line = math.floor(e / bpb) * bpb
     if n.start_beat < line:
         return _needed_end(n, 0.0, line)
     return e
@@ -264,6 +276,16 @@ class MockBridge(Bridge):
         self.tempo = bpm
         return action_id
 
+    def set_meter(self, divisions: int, note_value: int) -> str:
+        # what the live handler accepts
+        if int(divisions) != divisions or not 1 <= divisions <= 32:
+            raise ValueError(f"bad meter numerator: {divisions}")
+        if note_value not in (2, 4, 8, 16):
+            raise ValueError(f"bad meter note value: {note_value} (2, 4, 8 or 16)")
+        action_id = self._checkpoint()
+        self.meter = f"{int(divisions)}/{int(note_value)}"
+        return action_id
+
     def set_track_gain(self, track_id: str, gain_db: float) -> str:
         if track_id not in self.tracks:
             raise KeyError(f"no such track: {track_id}")
@@ -339,10 +361,11 @@ class MockBridge(Bridge):
         if not regs:
             if not notes:
                 return []
-            end = max(_needed_end_new(n) for n in notes)
+            bpb = beats_per_bar(self.meter)
+            end = max(_needed_end_new(n, bpb) for n in notes)
             # the implicit region's id is fixed, so it is the same id
             # whenever it is materialised (also after an undo)
-            regs = [{"start": 0.0, "length": _bar_ceil(end),
+            regs = [{"start": 0.0, "length": _bar_ceil(end, bpb),
                      "id": f"{track_id}/r0"}]
             self.regions[track_id] = regs
         for reg in regs:
@@ -353,7 +376,7 @@ class MockBridge(Bridge):
         tail = [_needed_end(n, last["start"], last["length"]) for n in notes
                 if n.start_beat >= last["start"]]
         if tail and max(tail) > last["length"] + 1e-9:
-            last["length"] = _bar_ceil(max(tail))
+            last["length"] = _bar_ceil(max(tail), beats_per_bar(self.meter))
         return regs
 
     def _trim_tails(self, track_id: str, written: list) -> int:

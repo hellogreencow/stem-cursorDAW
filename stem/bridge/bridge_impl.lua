@@ -722,15 +722,31 @@ local function first_midi_region (mt)
     return nil
 end
 
--- Region sizes Stem picks end on a bar line (4 beats; the bridge assumes 4/4
--- like the overview's meter). LIVE FIX (2026-10-04, 9.8): sizes used to be
--- "the notes' end + 1 beat", so a 4-bar progression made a 17-beat region and
--- duplicate_region x3 put the copies on beats 17, 34 and 51: "loop this to 16
--- bars" drifted one beat further off the grid with every copy.
-local BEATS_PER_BAR = 4
+-- Region sizes Stem picks end on a bar line. LIVE FIX (2026-10-04, 9.8):
+-- sizes used to be "the notes' end + 1 beat", so a 4-bar progression made a
+-- 17-beat region and duplicate_region x3 put the copies on beats 17, 34 and
+-- 51: "loop this to 16 bars" drifted one beat further off the grid with every
+-- copy.
+--
+-- A bar is the session meter's length in quarter-note beats (the beats every
+-- note tool counts in): 4 in 4/4, 3 in 3/4 and in 6/8, 2.5 in 5/8. Until
+-- 2026-10-16 it was a constant 4, so in 3/4 a 2-bar loop (6 beats) got an
+-- 8-beat region and every copy landed 2 beats further off the bar lines.
+-- Read from the tempo map's meter at the session start (TempoMap:meter_at ->
+-- divisions_per_bar/note_value, live on 8.12 and 9.8). Bars count from beat 0
+-- under that one meter; a later meter change is not followed.
+local function beats_per_bar ()
+    local ok, q = pcall (function ()
+        local m = Temporal.TempoMap.read ():meter_at (Temporal.timepos_t (0))
+        return m:divisions_per_bar () * 4 / m:note_value ()
+    end)
+    if ok and type (q) == "number" and q == q and q > 0 and q < 64 then return q end
+    return 4
+end
 
 local function bar_ceil_beats (beats)
-    return math.max (BEATS_PER_BAR, math.ceil (beats / BEATS_PER_BAR - 1e-9) * BEATS_PER_BAR)
+    local bpb = beats_per_bar ()
+    return math.max (bpb, math.ceil (beats / bpb - 1e-9) * bpb)
 end
 
 -- a region length that ends on a bar line, in ticks
@@ -2290,7 +2306,7 @@ end
 -- so a tail nudged just past a bar line does not cost another bar.
 local function needed_end_new (v)
     local s, e = v.start, v.start + v.length
-    local bar = BEATS_PER_BAR * TPB
+    local bar = math.floor (beats_per_bar () * TPB + 0.5)
     local line = math.floor (e / bar) * bar
     if s < line then return needed_end (v, 0, line) end
     return e
@@ -2493,7 +2509,7 @@ end
 -- No region on the track yet: make one (fork helper / Ardour 9 editor) the
 -- size the notes need, as a single group.
 local function groups_on_new_region (route, mt, values, track_id, what)
-    local needed = 4
+    local needed = beats_per_bar ()   -- at least one bar
     for _, v in ipairs (values) do
         local e = needed_end_new (v) / TPB
         if e > needed then needed = e end
@@ -3116,6 +3132,81 @@ function handlers.set_tempo (args)
              automation_kept_on_beat = kept.moved,
              automation_followed_by_ardour = kept.followed,
              audio_regions_off_beat = kept.regions_off_beat }
+end
+
+-- The session meter, set at the session start. Same write path as stock
+-- set_tempo above (TempoMap.write_copy / update), so the same limits: it is
+-- not on Ardour's own undo stack, and the bridge journal is its undo. Notes,
+-- regions and curves keep their beats (a meter change moves bar lines, not
+-- beats); what changes is where every "bar N" is, and the size of the
+-- regions Stem makes from here on (beats_per_bar above).
+-- Bindings: Temporal.Meter (divisions_per_bar, note_value) and
+-- TempoMap:set_meter (Meter const&, timepos_t const&).
+local function meter_read ()
+    local ok, d, n = pcall (function ()
+        local m = Temporal.TempoMap.read ():meter_at (Temporal.timepos_t (0))
+        return m:divisions_per_bar (), m:note_value ()
+    end)
+    if ok and finite (d) and finite (n) and d > 0 and n > 0 then
+        return math.floor (d + 0.5), math.floor (n + 0.5)
+    end
+    return nil
+end
+
+local function meter_write (d, n)
+    local tm = Temporal.TempoMap.write_copy ()
+    local ok, err = pcall (function ()
+        tm:set_meter (Temporal.Meter (d, n), Temporal.timepos_t (0))
+    end)
+    if not ok then
+        pcall (function () Temporal.TempoMap.abort_update () end)
+        fail ("set_meter failed: " .. tostring (err))
+    end
+    Temporal.TempoMap.update (tm)
+end
+
+function handlers.set_meter (args)
+    local d, n = tonumber (args.divisions), tonumber (args.note_value)
+    if not finite (d) or d < 1 or d > 32 or d ~= math.floor (d) then
+        fail ("bad meter numerator: " .. tostring (args.divisions))
+    end
+    if not (n == 2 or n == 4 or n == 8 or n == 16) then
+        fail ("bad meter note value: " .. tostring (args.note_value) .. " (2, 4, 8 or 16)")
+    end
+    if not caps.tempo_write_copy then fail ("no tempo map API in this Ardour build") end
+    local pd, pn = meter_read ()
+    if not pd then
+        fail ("cannot read the current meter on this build, so a meter change could not "
+              .. "be undone; not changing it")
+    end
+    assert_no_open_command ()
+    meter_write (d, n)
+    local nd, nn = meter_read ()
+    if nd ~= d or nn ~= n then
+        -- put back what was there rather than leave a half-made change
+        pcall (meter_write, pd, pn)
+        fail (string.format ("Ardour did not take the meter %d/%d (reads %s/%s)", d, n,
+                             tostring (nd), tostring (nn)))
+    end
+    local label = string.format ("set meter %d/%d -> %d/%d", pd, pn, d, n)
+    local action_id = journal_push (label, {
+        check = function ()
+            local cd, cn = meter_read ()
+            if cd == pd and cn == pn then return true end
+            if cd == d and cn == n then return true end
+            return false, string.format ("the meter has been changed since (now %s/%s, Stem set %d/%d)",
+                                         tostring (cd), tostring (cn), d, n)
+        end,
+        inverse = function ()
+            local cd, cn = meter_read ()
+            if cd == pd and cn == pn then return end
+            meter_write (pd, pn)
+        end,
+    })
+    return { ok = true, meter = string.format ("%d/%d", d, n),
+             previous_meter = string.format ("%d/%d", pd, pn),
+             beats_per_bar = beats_per_bar (), action_id = action_id, undoable = true,
+             on_ardour_undo_stack = false }
 end
 
 -- Controllable writes are never on Ardour's undo stack (see UNDO above), so

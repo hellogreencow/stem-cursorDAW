@@ -298,7 +298,7 @@ function tcnt:str() return (self.domain == 1 and "b" or "a") .. tostring(self.ti
 local function mktcnt(s, domain, ticks) return setmetatable({s=s, domain=domain, ticks=ticks},tcnt) end
 
 METER = { 4, 4 }
-local function mk_tempomap(get_bpm, set_bpm)
+local function mk_tempomap(get_bpm, set_bpm, set_meter_cb)
   return {
     -- TempoMap:meter_at(pos) -> MeterPoint (divisions_per_bar, note_value)
     meter_at = function(self, pos)
@@ -324,6 +324,12 @@ local function mk_tempomap(get_bpm, set_bpm)
     set_tempo = function(self,tempo,pos)
         if SET_TEMPO_FAILS then error("TempoMap::set_tempo: bad tempo") end
         rec("TempoMap:set_tempo="..tempo.npm) set_bpm(tempo.npm)
+    end,
+    -- TempoMap:set_meter (Meter const&, timepos_t const&): staged on the
+    -- write copy, applied by TempoMap.update (bar lines move; beats do not)
+    set_meter = function(self,meter,pos)
+        if not set_meter_cb then error("set_meter on the live (read-only) map") end
+        rec("TempoMap:set_meter="..meter.d.."/"..meter.n) set_meter_cb(meter.d, meter.n)
     end,
   }
 end
@@ -372,17 +378,21 @@ Temporal = {
     }, {__call=function(_,s) return mktcnt(s, 0) end}),
   TimeDomain = { AudioTime = 0, BeatTime = 1 },
   Tempo = setmetatable({}, {__call=function(_,npm,enpm,nt) return {npm=npm} end}),
+  -- Temporal.Meter (double divisions_per_bar, int8_t note_value)
+  Meter = setmetatable({}, {__call=function(_,d,n) return {d=d, n=n} end}),
   TempoMap = {
     read = function() return live_map end,
     write_copy = function()
         rec("TempoMap.write_copy")
         local copy = { bpm = BPM }
         WRITE_COPY = copy
-        return mk_tempomap(function() return copy.bpm end, function(v) copy.bpm = v end), copy
+        return mk_tempomap(function() return copy.bpm end, function(v) copy.bpm = v end,
+                           function(d, n) copy.meter = { d, n } end), copy
     end,
     update = function(tm)
         rec("TempoMap.update")
         if WRITE_COPY then local v = WRITE_COPY.bpm retime(function() BPM = v end) end
+        if WRITE_COPY and WRITE_COPY.meter then METER = WRITE_COPY.meter end
         WRITE_COPY = nil
     end,
     abort_update = function() rec("TempoMap.abort_update") WRITE_COPY = nil end,

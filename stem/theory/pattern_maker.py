@@ -63,7 +63,24 @@ class DrumPattern:
             "hihat_open": [0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0],
             "clap": [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0],
         },
+        # Three-beat bars: 12 sixteenths. Waltz (3/4): kick on 1, snare on
+        # 2 and 3 (boom-chick-chick), hats on the eighths.
+        "waltz": {
+            "kick": [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            "snare": [0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0],
+            "hihat_closed": [1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0],
+        },
+        # 6/8: two groups of three eighths, kick on 1 and snare on 4, hats on
+        # every eighth with the group starts accented.
+        "six_eight": {
+            "kick": [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0],
+            "snare": [0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0],
+            "hihat_closed": [1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0],
+        },
     }
+
+    #: the meter a preset is written in; every other preset is one 4/4 bar
+    PATTERN_METERS = {"waltz": "3/4", "six_eight": "6/8"}
     
     def __init__(self, name: str = "Custom", bpm: float = 120):
         self.name = name
@@ -79,9 +96,10 @@ class DrumPattern:
         
         if preset_name in cls.PATTERNS:
             for drum, steps in cls.PATTERNS[preset_name].items():
+                pattern.steps = len(steps)
                 pattern.tracks[drum] = steps.copy()
                 pattern.velocities[drum] = [
-                    cls._preset_velocity(drum, i) if s else 0
+                    cls._preset_velocity(drum, i, preset_name) if s else 0
                     for i, s in enumerate(steps)]
         else:
             # Default empty pattern
@@ -91,14 +109,26 @@ class DrumPattern:
                 
         return pattern
         
+    def fit_to_bar(self, bar_steps: int) -> None:
+        """Cut every lane to the first `bar_steps` sixteenths (a 4/4 groove
+        played in 3/4 keeps its first three beats)."""
+        for drum in self.tracks:
+            self.tracks[drum] = self.tracks[drum][:bar_steps]
+            self.velocities[drum] = self.velocities[drum][:bar_steps]
+        self.steps = bar_steps
+
     @staticmethod
-    def _preset_velocity(drum: str, step: int) -> int:
+    def _preset_velocity(drum: str, step: int, preset: str = "") -> int:
         """Velocity for a preset hit. Closed hats on the in-between 16ths
         play softer than the ones on the eighths, as a drummer plays them;
         at one velocity throughout, a 16th-note hat line (hip_hop) was as
         loud as the kick and snare. Everything else stays at 100."""
         if drum == "hihat_closed" and step % 2 == 1:
             return 70
+        if preset == "six_eight" and drum == "hihat_closed" and step % 6:
+            return 75
+        if preset == "waltz" and drum == "snare":
+            return 80
         return 100
 
     def set_step(self, drum: str, step: int, velocity: int = 100):
