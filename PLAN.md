@@ -208,3 +208,10 @@ Phase 0/1 build lives in this repo (~/Desktop/stem), agent-first as planned:
   under a 16th past the region end is now trimmed instead); and grid kicks
   over humanized ones flammed (an insert now replaces the same note within
   40 ticks). Still open: bars assume 4 beats, sends unreported (LIVE_ARDOUR.md)
+- ✅ (2026-10-16) Meter-aware bars. `set_meter` (undoable) sets 3/4, 6/8 or any
+  meter; region sizes, loop copies, the swing tail rule, "a chord a bar" and
+  `insert_drum_pattern`'s bars all follow it, with `waltz` and `six_eight`
+  styles. A 3/4 waltz on 8.12 and 9.8: before, copies of a 2-bar loop landed on
+  beats 8, 16, 24 with two silent beats after each; after, on 6, 12, 18 and
+  every bar sounds (LIVE_ARDOUR.md). Still open: one meter from the start only
+  (a meter change mid-song is not followed); sends unreported

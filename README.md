@@ -176,6 +176,15 @@ in between). An inserted note within about 0.02 beats of the same note replaces
 it, so a kick on the grid over a humanized groove doesn't flam. A third beat,
 lo-fi at 75 with swing, was checked end to end on 8.12 and 9.8 (LIVE_ARDOUR.md).
 
+Bars follow the meter. `set_meter` sets a waltz (3/4), a 6/8 groove or any
+other meter, undoably; from then on a bar is that many quarter-note beats (3 in
+3/4 and 6/8), so regions end on real bar lines, loop copies land on them, a
+chord progression or bassline gives a chord a bar, and `insert_drum_pattern`
+counts bars of the meter (`waltz` and `six_eight` are written for three-beat
+bars). The overview's `beats_per_bar` says where bar N starts. A 3/4 waltz was
+checked end to end on 8.12 and 9.8 (LIVE_ARDOUR.md). One meter from the session
+start is followed; a meter change later in the song is not.
+
 `ping` reports the capabilities of whatever build you are on, so the agent can
 tell you what it cannot do before it promises it.
 

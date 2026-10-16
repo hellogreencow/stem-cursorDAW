@@ -765,6 +765,54 @@ pass with fix 1 only showed the region and copies fixed and the 4 flams still th
 0.25 beats) still escapes the 40-tick window. A flam added in a later call, on top of an existing stroke,
 replaces that stroke (the tool says so). Bars are still assumed to be 4 beats.
 
+## Meter-aware bars: a 3/4 waltz, live (2026-10-16)
+
+**Run** (`live/scen_waltz.py`, fresh session per version and phase, Dummy backend, avldrums.lv2 installed).
+What an agent does for "a waltz at 90": `set_tempo 90`, 3/4, `create_midi_track Drums gm:drums` +
+`insert_drum_pattern waltz` 2 bars; Keys: `insert_chord_progression C I_V_vi_IV` at its default length; Bass:
+`insert_bassline` pulse; then `duplicate_region` to 8 bars (drums x3, keys and bass x1); a locate to beat 6 and
+`get_playhead`; exports (mix and each track solo, 10 bars of 3/4) and save. Before: the bridge as of 7437c18,
+which has no `set_meter`, so the meter was set the way a user sets it in Ardour (TempoMap `write_copy` /
+`set_meter (Meter (3, 4), 0)` / `update` from Lua). The Python tools were the new ones in both phases, so the
+difference is the bridge's bar math alone.
+
+**What was wrong, identically on 8.12 and 9.8.** The overview read 3/4 and `get_playhead` put beat 6 at bar 3,
+but the bridge still sized regions in 4-beat bars: the 2-bar waltz (6 beats) got an 8-beat region and the
+copies landed on beats 8, 16 and 24. Drums solo, 120 ms after each beat: silent on beats 6-7, 14-15 and 22-23;
+per 3/4 bar the RMS read -18.8 -18.8 -20.5 -18.8 -23.7 -19.6 -18.8 -26.7 -18.8 -18.8, so the drums
+stumbled two beats every two bars, drifted against the chords, and kept playing through bar 10 after the
+chords stopped at bar 8. `duplicate_region` reported the copies' beats, nothing else.
+
+**Fix (32094d6).** `set_meter` writes the meter at the session start through the same stock tempo-map path
+as `set_tempo` (not on Ardour's undo stack; the bridge journal undoes it) and reads it back; a meter Ardour
+does not take is put back and refused. A bar is the meter's length in quarter-note beats, read from
+`TempoMap:meter_at (0)` on every sizing: region sizes, the minimum size of a new region, the growth of a
+region and the swing tail rule all end on that bar line. The Python mock does the same. On the tools side:
+chord progressions, basslines and `insert_chord` default to one bar of the meter; `insert_drum_pattern`
+counts bars of the meter, has `waltz` (3/4) and `six_eight` (6/8) styles, cuts a 4/4 groove to the bar in a
+three-beat meter (and says so), and refuses a three-beat style in 4/4 with the `set_meter` way out. The
+overview reports `beats_per_bar`; `set_meter` lists regions that are not whole bars of the new meter.
+
+**Checked live after the fix** (fresh sessions, `bridge_after.lua`, the same on both versions):
+
+| | Before | After |
+|---|---|---|
+| `set_meter 6/8`, read back from the tempo map, then undo | (no `set_meter`) | 6/8, `beats_per_bar: 3`; undo -> 4/4, `restored: true` |
+| Drum region for 2 bars of 3/4 | 8 beats | 6 beats |
+| `duplicate_region` x3 | copies at 8, 16, 24 | copies at 6, 12, 18 |
+| Drums solo, silent beats 0-29 | 6, 7, 14, 15, 22, 23 | 24-29 (after the end, with the chords) |
+| Drums solo, RMS per bar 1-10 | -18.8 -18.8 -20.5 -18.8 -23.7 -19.6 -18.8 -26.7 -18.8 -18.8 | -18.8 for bars 1-8, then -84.9 -87.8 |
+| Keys and bass | 4 chords of 3 beats (the tools' new default), copies at 12 | same |
+| `get_playhead` at beat 6 | bar 3, beat 1 | bar 3, beat 1 |
+
+The meter written through `Temporal.Meter (d, n)` and `TempoMap:set_meter` was read back as written on both
+versions (3/4, 6/8, and 4/4 after undo). Save worked on both.
+
+**Not covered.** One meter from the session start. A meter change later in the song is not followed (bars are
+counted from beat 0 in the first meter), and `set_meter` only writes at the start. Regions made before a meter
+change keep their length; `set_meter` lists them rather than resizing them. The waltz and six_eight patterns
+were checked for timing, not musical feel. Nothing was listened to.
+
 ## Limits
 
 - Debian's builds, not the ardour.org binaries.
