@@ -3807,8 +3807,23 @@ function handlers.add_marker (args)
     local pos = Temporal.timepos_t (math.floor (secs * sr))
 
     assert_no_open_command ()
+    -- LIVE FIX (2026-10-17, 8.12 and 9.8): Locations were told apart by
+    -- object_key, i.e. Location:id (), which reads back as garbage on both
+    -- versions (0, or a value shared with another marker). The fourth or
+    -- fifth marker of a song (Intro, Verse, Chorus, Drop, Outro) was added
+    -- but not recognised as new: it stayed "mark1", the tool said a marker
+    -- already sat there, and nothing could undo it. A marker is now told
+    -- apart by what it is: name, position and flags, counted.
+    local function sig (l)
+        local nm = try (function () return l:name () end) or ""
+        local s  = try (function () return l:start ():samples () end) or -1
+        local fl = try (function () return tostring (l:flags ()) end) or ""
+        return nm .. "\0" .. tostring (s) .. "\0" .. fl
+    end
     local before = {}
-    for l in Session:locations ():list ():iter () do before[object_key (l)] = true end
+    for l in Session:locations ():list ():iter () do
+        local k = sig (l); before[k] = (before[k] or 0) + 1
+    end
 
     local ok, err = pcall (function ()
         Editor:mouse_add_new_marker (pos, ARDOUR.LocationFlags.IsMark, 0)
@@ -3818,8 +3833,11 @@ function handlers.add_marker (args)
     end
 
     local loc = nil
+    local seen = {}
     for l in Session:locations ():list ():iter () do
-        if not before[object_key (l)] and l:is_mark () then loc = l break end
+        local k = sig (l)
+        seen[k] = (seen[k] or 0) + 1
+        if loc == nil and seen[k] > (before[k] or 0) and l:is_mark () then loc = l end
     end
     if not loc then
         -- add_location_mark_with_flag returns silently when a marker already
@@ -3837,13 +3855,21 @@ function handlers.add_marker (args)
     -- Journal: the inverse removes exactly this Location (Locations:remove is
     -- bound, luabindings.cc:1307 in 9.8). Bridge-side because the matching
     -- MementoCommand cannot be built from Lua (Locations:get_state is unbound).
-    local key = object_key (loc)
+    local key = sig (loc)
+    local function find_it ()
+        for l in Session:locations ():list ():iter () do
+            if sig (l) == key then return l end
+        end
+        return nil
+    end
     local action_id = journal_push ("add marker " .. (args.name or ""), {
-        check = function () return true end,
+        check = function ()
+            if find_it () then return true end
+            return false, "the marker Stem added has been moved, renamed or removed since"
+        end,
         inverse = function ()
-            for l in Session:locations ():list ():iter () do
-                if object_key (l) == key then Session:locations ():remove (l) return end
-            end
+            local l = find_it ()
+            if l then Session:locations ():remove (l) end
         end,
     })
     return { ok = true, named = renamed, name = args.name or "",

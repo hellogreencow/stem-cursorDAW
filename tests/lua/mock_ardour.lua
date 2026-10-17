@@ -858,7 +858,12 @@ local function mklocation(name, pos, kind, end_pos)
   l._end = function() return mktpos(l._end_pos or l._pos) end
   l.name = function() return l._name end
   l.set_name = function(self, n) rec("marker renamed: "..n) l._name = n end
-  return make_stateful(l)
+  make_stateful(l)
+  -- Measured live (8.12 and 9.8, 2026-10-17): Location:id () reads back as
+  -- garbage, 0 or a value another marker also has, so it tells nothing apart.
+  local junk = { to_s = function() return "0" end }
+  l.id = function() return junk end
+  return l
 end
 local locations = {
   list = function() return mklist(MARKS) end,

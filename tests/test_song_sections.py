@@ -106,6 +106,22 @@ def test_a_lead_in_region_ends_where_the_first_region_starts(tmp_path):
     assert regions_of(steps[1], "Chords") == [(4 * TPB, 2 * BEAT), (6 * TPB, 4 * BEAT)]
 
 
+@requires_lua
+@pytest.mark.parametrize("ardour", ["8", "9"])
+def test_five_section_markers_each_keep_their_name_and_undo(tmp_path, ardour):
+    names = ["Intro", "Verse", "Chorus", "Drop", "Outro"]
+    script = [call("add_marker", {"name": n, "position_seconds": 8.0 * i})
+              for i, n in enumerate(names)]
+    script += [call("undo"), call("get_session_overview")]
+    steps, _ = run_script(tmp_path, script, ardour=ardour)
+    for s in steps[:5]:
+        assert s.error is None, s.response
+        assert s.result["named"] is True and s.result["undoable"] is True
+    assert steps[5].error is None, steps[5].response
+    marks = [m["name"] for m in steps[6].result["markers"]]
+    assert marks == names[:4]
+
+
 # ---------------- the Python mock does the same ----------------
 
 def _ctx():
