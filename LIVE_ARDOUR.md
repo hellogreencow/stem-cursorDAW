@@ -813,6 +813,72 @@ counted from beat 0 in the first meter), and `set_meter` only writes at the star
 change keep their length; `set_meter` lists them rather than resizing them. The waltz and six_eight patterns
 were checked for timing, not musical feel. Nothing was listened to.
 
+## Song sections: intro, verse, chorus, drop, fill, live (2026-10-17)
+
+**Run** (`live/scen_struct.py`, fresh session per version and phase, Dummy backend, avldrums.lv2 installed).
+What an agent does for "make it a song: a 4-bar intro with just keys, then verse and chorus, a 2-bar drop
+with only drums, an outro, and a fill into the chorus", at 100 bpm in 4/4: `create_midi_track` Drums
+(`gm:drums`), Bass, Keys; Keys `insert_chord_progression C I_V_vi_IV` from beat 0, `duplicate_region` x3;
+Bass `insert_bassline ... start_beat 16` (in at bar 5), then `duplicate_region` x2 of that region; Drums
+`insert_drum_pattern hip_hop bars 2 start_beat 16`, `duplicate_region` x5; the fill in bar 8 as
+`edit_midi_notes` (delete beats 28-32) plus `insert_midi_notes` (snare 16ths, four toms, a crash on the
+chorus downbeat); the drop as `write_automation` gain on Keys and Bass (0 dB, -90 dB from beat 48 to 56,
+back to 0); `add_marker` Intro, Verse, Chorus, Drop, Outro at the section starts (seconds from the tempo);
+then exports (mix and each track solo, 17 bars) and save. Before: the bridge as of 746aa67. After: the
+new one (`bridge_after.lua`), plus a pickup (two bass notes on beats 15 and 15.5) and its undo, and a sixth
+marker and its undo. The exports are peak-normalised, so each track's level in the mix was solved by least
+squares from the mix and the solos (fit residual -66 dB), as on 2026-10-14.
+
+**What was wrong, identically on 8.12 and 9.8.**
+- **A part that comes in late started its region at beat 0.** The bassline from beat 16 got a region from
+  0 to 32 (16 empty beats, then the notes), the 2-bar drum pattern from 16 a region from 0 to 24. Every
+  `duplicate_region` copy carried that silence: bass copies at 32 and 64, drum copies at 24, 48, 72, ... The
+  bass was silent through the whole chorus (bars 9-12), the drums played two bars in every six, the "drop"
+  was dead silence, and the outro had no drums. The fill's `edit_midi_notes` found "no notes in that
+  selection" (bar 8 had no drums). The tools reported the copies' beats (24, 48, ..., `end_beat 144`) and
+  nothing else.
+- **Markers 4 and 5 kept Ardour's default names.** `Location:id ()` reads back as junk on both versions (0,
+  or the same value as another marker; read live), and `add_marker` used it to find the marker it had just
+  added. Drop and Outro (8.12) or Outro (9.8) were added as "mark1"/"mark2", the tool answered "Ardour
+  already has a marker at 28.800 s", and the marker could not be undone.
+
+**Fix.** 4716652: a new MIDI region starts on the bar line at or before its first note and ends on a bar
+line (the Ardour 9 editor's `add_region` at that position; on 8.x the bounce of the track's empty start,
+placed there with `timepos_t.from_ticks`). Notes before every region on a track, such as a pickup before a
+part that comes in later, get a region of their own in front, ending no later than the first region
+starts; before, they were refused with "move or extend that region to the left in Ardour first". It is
+the same undo step as the notes. The Python mock does the same. e6f2879: `add_marker` tells markers apart by
+name, position and flags, counted, and undo finds the marker the same way.
+
+**Checked live after the fix** (fresh sessions, the same on both versions to 0.1 dB). Level of each track in
+the mix per section, dB RMS (below -50 is silence):
+
+| Section (bars) | Before: drums / bass / keys | After: drums / bass / keys |
+|---|---|---|
+| Intro (1-4) | -93 / -104 / -26 | -90 / -104 / -26 |
+| Verse (5-8) | -21, -21, **-59**, -18 / -22 / -27 | -22, -22, -22, -18 (fill) / -22 / -27 |
+| Chorus (9-12) | -23, **-63**, -21, -21 / **-59, -104, -104, -104** / -27 | -19, -22, -22, -22 / -22 / -27 |
+| Drop (13-14) | **-59, -93** / -76, -67 / -77, -97 | -22, -22 / -78, -67 / -77, -97 |
+| Outro (15-16) | **-93** / -22 / -26 | -22 / -22 / -27 |
+
+| | Before | After |
+|---|---|---|
+| Bass region from `insert_bassline start_beat 16` | 0-32 | 16-32 |
+| Drum region from `insert_drum_pattern ... start_beat 16` | 0-24 | 16-24 |
+| `duplicate_region` copies (bass x2 / drums x5) | 32, 64 / 24, 48, 72, 96, 120 | 32, 48 / 24, 32, 40, 48, 56 |
+| Fill: `edit_midi_notes` delete beats 28-32 | "no notes in that selection" | 21 notes deleted, 13 written |
+| Markers in the overview | Intro, Verse, Chorus, mark1, mark2 (8.12); ..., Drop, mark1 (9.8) | Intro, Verse, Chorus, Drop, Outro |
+| Pickup on beats 15 and 15.5, then undo | (not run) | new region 12-16 with the 2 notes; undo: regions 4 -> 3, `restored: true` |
+| Sixth marker, then undo | (not run) | markers 6 -> 5, `restored: true` |
+
+Save worked on both.
+
+**Not covered.** Only MIDI regions; an audio region starts where its file is imported, as before. On the
+private fork the first region on an empty track still comes from its own helper when it starts at beat 0
+(not run here). `add_marker` still takes seconds; the agent converted bars at one tempo, which was exact here,
+but a marker at "bar 9" after a tempo change needs the conversion at the right tempo. The drop was made with
+gain automation; there is no tool to mute or remove a single region. Nothing was listened to.
+
 ## Limits
 
 - Debian's builds, not the ardour.org binaries.

@@ -185,6 +185,13 @@ bars). The overview's `beats_per_bar` says where bar N starts. A 3/4 waltz was
 checked end to end on 8.12 and 9.8 (LIVE_ARDOUR.md). One meter from the session
 start is followed; a meter change later in the song is not.
 
+A part can come in later in the song: notes written from bar 5 on an empty
+track get a region that starts at bar 5, so its loop copies follow it with no
+silence in front, and a pickup written just before it gets a small region of
+its own. Section markers (Intro, Verse, Chorus, Drop, Outro) each keep their
+name and undo. A song with those sections, a fill and a drums-only drop was
+checked end to end on 8.12 and 9.8 (LIVE_ARDOUR.md).
+
 `ping` reports the capabilities of whatever build you are on, so the agent can
 tell you what it cannot do before it promises it.
 

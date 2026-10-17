@@ -215,3 +215,12 @@ Phase 0/1 build lives in this repo (~/Desktop/stem), agent-first as planned:
   beats 8, 16, 24 with two silent beats after each; after, on 6, 12, 18 and
   every bar sounds (LIVE_ARDOUR.md). Still open: one meter from the start only
   (a meter change mid-song is not followed); sends unreported
+- ✅ (2026-10-17) Song sections. A song built by chat (keys intro, bass and drums
+  in at bar 5, a fill into the chorus, a drums-only drop, five section markers)
+  on 8.12 and 9.8: a part that came in late got a region from beat 0, so every
+  loop copy carried the silence in front of it (no bass in the chorus, a silent
+  drop, no drums in the outro), and markers 4 and 5 kept Ardour's default names.
+  A new region now starts on the bar of its first note, a pickup before a part
+  gets its own region, and markers are told apart by name and position
+  (LIVE_ARDOUR.md). Still open: no tool to mute or remove one region; add_marker
+  takes seconds; one meter from the start; sends unreported
