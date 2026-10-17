@@ -1945,9 +1945,29 @@ end
 -- itself writes no undo step (it only makes a source and an unplaced
 -- whole-file region, as Ardour's own "Bounce (without processing)" does).
 
--- Route 3: a blank MIDI region from a bounce of the empty track, placed at 0.
+-- The MIDI regions on a track by key, and the one that was not there before.
+-- A new region is found this way rather than as "the first region": a region
+-- made in front of others, or on a track that already has some, is not first.
+local function midi_region_keys (mt)
+    local s = {}
+    for r in mt:playlist ():region_list ():iter () do s[region_key (r)] = true end
+    return s
+end
+
+local function new_midi_region (mt, before)
+    for r in mt:playlist ():region_list ():iter () do
+        if not before[region_key (r)] then
+            local mr = r:to_midiregion ()
+            if not mr:isnil () then return r, mr end
+        end
+    end
+    return nil
+end
+
+-- Route 3: a blank MIDI region from a bounce of the empty track, placed at
+-- pos_ticks (0 when not given).
 -- Returns the region as it sits on the playlist, or nil and a reason.
-local function bounce_blank_midi_region (route, mt, required_ticks)
+local function bounce_blank_midi_region (route, mt, required_ticks, pos_ticks, before)
     if not caps.bounce_region then
         return nil, "this Ardour has no ARDOUR.InterThreadInfo binding, so a track cannot be bounced"
     end
@@ -1979,7 +1999,9 @@ local function bounce_blank_midi_region (route, mt, required_ticks)
     local okp, perr = pcall (function ()
         pl:to_stateful ():clear_changes ()
         local copy = ARDOUR.RegionFactory.clone_region (made, true, false)
-        pl:add_region (copy, Temporal.timepos_t (0), 1, false)
+        local at = Temporal.timepos_t (0)
+        if pos_ticks and pos_ticks > 0 then at = Temporal.timepos_t.from_ticks (pos_ticks) end
+        pl:add_region (copy, at, 1, false)
         Session:add_stateful_diff_command (pl:to_statefuldestructible ())
     end)
     if not okp then
@@ -1991,7 +2013,8 @@ local function bounce_blank_midi_region (route, mt, required_ticks)
     -- For a MIDI clone the object passed to add_region is not the one that
     -- lands on the playlist (measured live, LIVE_ARDOUR.md 2026-10-04), so
     -- read it back from the playlist.
-    local region = first_midi_region (mt)
+    local region
+    if before then region = new_midi_region (mt, before) else region = first_midi_region (mt) end
     if not region then
         return nil, "the bounced MIDI region did not land on the track"
     end
@@ -2071,6 +2094,67 @@ local function get_or_make_region (route, mt, beats_needed)
              .. "the track by hand once and Stem will reuse and extend it."
 end
 
+
+-- A new MIDI region of len_ticks starting at pos_ticks, made the same ways as
+-- above (fork helper only at 0 on an empty track, then the Ardour 9 editor,
+-- then a bounce on 8.x), whether or not the track already has regions.
+-- LIVE (2026-10-17, 8.12 and 9.8): the first region always started at beat 0,
+-- so "bring the bass in at bar 5" (insert_bassline start_beat 16) made a
+-- 32-beat region with 16 silent beats in front, and duplicate_region copied
+-- that silence with every loop: the bass played bars 5-8, 13-16, 21-24 and
+-- the drums two bars in every six. Returns mr, why, info, region.
+local function make_midi_region_at (route, mt, pos_ticks, len_ticks)
+    local info = { created = false, old_len = nil, new_len = nil }
+    local before = midi_region_keys (mt)
+    local empty = next (before) == nil
+
+    if pos_ticks == 0 and empty then
+        return get_or_make_region (route, mt, len_ticks / TPB)
+    end
+
+    local function finish (region, how)
+        if not region then return nil end
+        info.created = true
+        info.route = how
+        local f = region_frame (region)
+        if math.abs (f.pos - pos_ticks) > 1 then
+            -- not where it was asked for: take it back and say so
+            pcall (function () remove_region_reversibly (mt, region, "Stem: roll back create MIDI region") end)
+            return nil, string.format ("the new MIDI region landed at beat %s, not %s",
+                                       tostring (f.pos / TPB), tostring (pos_ticks / TPB))
+        end
+        if region_len_ticks (region) < len_ticks - 1 then
+            extend_region (region, len_ticks, "Stem: extend MIDI region")
+        end
+        return region:to_midiregion (), nil, info, region
+    end
+
+    -- Ardour 9: the editor's own "create region", at the position
+    local mtav = nil
+    if Editor then
+        local rtav = Editor:rtav_from_route (route)
+        local tav = rtav and rtav:to_timeaxisview () or nil
+        if tav and type (tav.to_midi_time_axis_view) == "function" then
+            mtav = tav:to_midi_time_axis_view ()
+        end
+    end
+    if mtav then
+        local p_s = to_int (tick_to_sample (pos_ticks))
+        local e_s = to_int (tick_to_sample (pos_ticks + len_ticks))
+        mtav:add_region (Temporal.timepos_t (p_s), Temporal.timecnt_t (e_s - p_s), true)
+        local r = new_midi_region (mt, before)
+        if r then return finish (r, "editor") end
+        return nil, "add_region did not produce a MIDI region"
+    end
+
+    -- Ardour 8: a bounce of the track's start, placed at the position. The
+    -- bounce reads [0, len_ticks), which is empty: the track has no region
+    -- yet, or (a lead-in) len_ticks ends before its first region starts.
+    local r, why = bounce_blank_midi_region (route, mt, len_ticks, pos_ticks, before)
+    if r then return finish (r, "bounce") end
+    return nil, "cannot create a MIDI region at beat " .. tostring (pos_ticks / TPB)
+             .. " on this build: " .. tostring (why)
+end
 
 local function midi_track_or_fail (track_id)
     local track = find_track (track_id)
@@ -2508,17 +2592,53 @@ end
 
 -- No region on the track yet: make one (fork helper / Ardour 9 editor) the
 -- size the notes need, as a single group.
-local function groups_on_new_region (route, mt, values, track_id, what)
+-- The region starts on the bar line at or before the earliest note, not at
+-- beat 0 (see make_midi_region_at), and ends on a bar line; `limit` (ticks)
+-- caps its end, for a region made in front of the track's first one.
+local function groups_on_new_region (route, mt, values, track_id, what, limit)
+    local bar = math.floor (beats_per_bar () * TPB + 0.5)
+    local first = nil
+    for _, v in ipairs (values) do
+        if first == nil or v.start < first then first = v.start end
+    end
+    local pos = 0
+    if first and bar > 0 then pos = math.floor (first / bar) * bar end
     local needed = beats_per_bar ()   -- at least one bar
     for _, v in ipairs (values) do
-        local e = needed_end_new (v) / TPB
+        local e = (needed_end_new (v) - pos) / TPB
         if e > needed then needed = e end
     end
-    local mr, why, info, region = get_or_make_region (route, mt, needed)
+    local len = bar_ticks_for_beats (needed)
+    if limit and pos + len > limit then len = limit - pos end
+    local mr, why, info, region = make_midi_region_at (route, mt, pos, len)
     if not mr or mr:isnil () then fail (why or "could not create midi region") end
     local g = { region = region, mr = mr, frame = region_frame (region) }
     return { { g = g, values = values, src = to_source_frame (values, g.frame, track_id, what),
                info = info, reach = frame_len_ticks (g) } }
+end
+
+-- Notes that start before every region on the track get a region of their
+-- own in front of the first one (ending no later than where it starts); the
+-- rest are planned as usual. Before 2026-10-17 such notes were refused ("move
+-- or extend that region to the left in Ardour first"); with first regions now
+-- starting where the music does, "add a pickup in bar 4" before a bass that
+-- comes in at bar 5 is an ordinary request. Planning the rest first keeps
+-- "raises before anything changes".
+local function plan_with_lead_in (route, mt, regs, values, track_id, what)
+    local first_pos = nil
+    for _, g in ipairs (regs) do
+        if first_pos == nil or g.frame.pos < first_pos then first_pos = g.frame.pos end
+    end
+    local early, rest = {}, {}
+    for _, v in ipairs (values) do
+        if first_pos and v.start < first_pos then early[#early + 1] = v else rest[#rest + 1] = v end
+    end
+    local groups = (#rest > 0) and plan_groups (regs, rest, track_id, what) or {}
+    if #early > 0 then
+        local lead = groups_on_new_region (route, mt, early, track_id, what, first_pos)
+        table.insert (groups, 1, lead[1])
+    end
+    return groups
 end
 
 local function summary (groups)
@@ -2665,7 +2785,8 @@ function handlers.insert_midi_notes (args)
     local groups
     local removals, replaced, near = nil, 0, 0
     if #regs > 0 then
-        groups = plan_groups (regs, values, args.track_id, "insert_midi_notes")
+        groups = plan_with_lead_in (find_route (args.track_id), mt, regs, values,
+                                    args.track_id, "insert_midi_notes")
         removals, replaced, near = same_onset_removals (groups)
     else
         groups = groups_on_new_region (find_route (args.track_id), mt, values,
@@ -2735,7 +2856,8 @@ function handlers.replace_midi_notes (args)
         groups = groups_on_new_region (find_route (args.track_id), mt, values,
                                        args.track_id, "replace_midi_notes")
     else
-        groups = (#values > 0) and plan_groups (regs, values, args.track_id, "replace_midi_notes") or {}
+        groups = (#values > 0) and plan_with_lead_in (find_route (args.track_id), mt, regs, values,
+                                                      args.track_id, "replace_midi_notes") or {}
     end
 
     -- what each region loses: its visible notes whose session start is in [lo, hi)

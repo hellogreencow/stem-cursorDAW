@@ -305,9 +305,12 @@ def test_a_four_bar_progression_makes_a_four_bar_region_and_copies_land_on_bars(
 @requires_lua
 @pytest.mark.parametrize("end_beat, bars", [(1.0, 1), (4.0, 1), (4.5, 2), (13.0, 4)])
 def test_new_region_rounds_up_to_whole_bars(tmp_path, end_beat, bars):
+    # a note on beat 0 as well, so the region starts there (a new region
+    # starts on the bar of its first note: test_song_sections.py)
     steps, _ = run_script(tmp_path, [
         call("insert_midi_notes", {"track_id": "Chords",
-                                   "notes": [note(60, end_beat - 0.5, 0.5)]}),
+                                   "notes": [note(48, 0.0, 0.5),
+                                             note(60, end_beat - 0.5, 0.5)]}),
     ], ardour="9")
     assert regions_of(steps[0], "Chords") == [(0, bars * 4 * BEAT)]
 

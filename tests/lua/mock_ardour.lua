@@ -816,8 +816,15 @@ local function mkroute(name, kind, instrument_uri, no_panner)
        local len = e - s
        if BOUNCE_SHORT then len = len - math.floor(SR / 2) end  -- one beat at 120
        local w = mkregion(len, 0, 0)
-       for _, x in ipairs(pl.regions) do  -- the bounce carries what the playlist plays
-         for _, n in ipairs(x._model.notes) do w._model.notes[#w._model.notes+1] = n end
+       -- the bounce carries what the playlist plays in [s, e): live 8.12
+       -- (2026-10-17), a bounce of [0, 4 beats) on a track whose only region
+       -- starts at beat 16 came back empty
+       local s_t, e_t = map_s2t(s), map_s2t(e)
+       for _, x in ipairs(pl.regions) do
+         for _, n in ipairs(x._model.notes) do
+           local abs = x._pos + (n:time():to_ticks() - (x._start or 0))
+           if abs >= s_t and abs < e_t then w._model.notes[#w._model.notes+1] = n end
+         end
        end
        w._opaque = false
        w._whole_file = true
@@ -953,7 +960,10 @@ Editor = {
                    local pl = r._pl
                    if commit then hist_begin("create region", "ARDOUR_BEGIN:") end
                    pl.to_stateful().clear_changes()
-                   pl:add_region(mkregion(len.s))
+                   -- the region starts at pos (midi_time_axis.cc add_region
+                   -- places it there; live 9.8, 2026-10-17)
+                   local p = pos and (pos.ticks or map_s2t(pos.s)) or 0
+                   pl:add_region(mkregion(len.s, p))
                    hist_add(stateful_diff(pl))
                    if commit then hist_commit(nil, "ARDOUR_COMMIT") end
                end }

@@ -113,17 +113,25 @@ def test_a_users_own_note_reads_back_at_its_session_beat(tmp_path):
 
 
 @requires_lua
-def test_note_before_the_region_is_refused_and_nothing_changes(tmp_path):
+def test_note_before_the_region_gets_a_region_of_its_own(tmp_path):
+    """Was refused ("move or extend that region to the left in Ardour
+    first"). Since 2026-10-17 a note before every region gets a new region
+    on its bar, ending where the first region starts; one undo takes the
+    notes and that region away."""
     steps, _ = run_script(tmp_path, [
         user("draw_region", track="Chords", samples=8 * BEAT, position_beats=4.0),
         call("ping"),
         call("insert_midi_notes", {"track_id": "Chords", "notes": [note(60, 4.0), note(62, 1.0)]}),
+        call("undo"),
     ])
-    before, failed = steps[1], steps[2]
-    assert failed.error and "before the MIDI region on Chords begins (beat 4" in failed.error
-    assert failed.state["routes"] == before.state["routes"]
-    assert failed.state["journal_depth"] == before.state["journal_depth"]
-    assert clean(failed)
+    before, done, undone = steps[1], steps[2], steps[3]
+    assert done.error is None, done.response
+    regs = done.track("Chords")["regions"]
+    assert sorted((r["pos"], r["length"]) for r in regs) == [(0, 4 * BEAT), (4 * TPB, 8 * BEAT)]
+    assert clean(done)
+    assert undone.error is None, undone.response
+    assert undone.state["routes"] == before.state["routes"]
+    assert clean(undone)
 
 
 @requires_lua

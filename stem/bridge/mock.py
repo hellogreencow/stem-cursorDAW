@@ -353,25 +353,36 @@ class MockBridge(Bridge):
 
     # ---- arrangement ----
     def _midi_regions(self, track_id: str) -> list:
-        """The track's MIDI regions, materialised. The last one grows to
-        cover notes written past it (the live bridge grows it on insert),
-        sized max(4, end) + 1 beat of headroom like the live bridge."""
+        """The track's MIDI regions, materialised. Like the live bridge: the
+        first region starts on the bar line at or before the earliest note
+        (not at beat 0) and ends on a bar line; notes written before every
+        region get a region of their own in front, ending no later than the
+        first one starts; the last one grows to cover notes written past it."""
+        import math
         notes = self.notes.get(track_id, [])
         regs = self.regions.get(track_id)
+        bpb = beats_per_bar(self.meter)
         if not regs:
             if not notes:
                 return []
-            bpb = beats_per_bar(self.meter)
+            pos = math.floor(min(n.start_beat for n in notes) / bpb + 1e-9) * bpb
             end = max(_needed_end_new(n, bpb) for n in notes)
             # the implicit region's id is fixed, so it is the same id
             # whenever it is materialised (also after an undo)
-            regs = [{"start": 0.0, "length": _bar_ceil(end, bpb),
+            regs = [{"start": float(pos), "length": _bar_ceil(end - pos, bpb),
                      "id": f"{track_id}/r0"}]
             self.regions[track_id] = regs
         for reg in regs:
             if not reg.get("id"):      # state saved before regions had ids
                 reg["id"] = self._new_region_id(track_id)
         regs.sort(key=lambda r: r["start"])
+        early = [n for n in notes if n.start_beat < regs[0]["start"] - 1e-9]
+        if early:
+            pos = math.floor(min(n.start_beat for n in early) / bpb + 1e-9) * bpb
+            end = max(_needed_end_new(n, bpb) for n in early)
+            length = min(_bar_ceil(end - pos, bpb), regs[0]["start"] - pos)
+            regs.insert(0, {"start": float(pos), "length": length,
+                            "id": self._new_region_id(track_id)})
         last = regs[-1]
         tail = [_needed_end(n, last["start"], last["length"]) for n in notes
                 if n.start_beat >= last["start"]]
