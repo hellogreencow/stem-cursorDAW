@@ -224,3 +224,10 @@ Phase 0/1 build lives in this repo (~/Desktop/stem), agent-first as planned:
   gets its own region, and markers are told apart by name and position
   (LIVE_ARDOUR.md). Still open: no tool to mute or remove one region; add_marker
   takes seconds; one meter from the start; sends unreported
+- ✅ (2026-10-18) Drops and breaks: `set_region_muted`, `remove_region` and
+  `split_region`, one undo each (undo of a remove or a split puts the same region
+  back, same id and layer). The song's drop on 8.12 and 9.8 is now a split and a
+  mute instead of gain curves: keys and bass silent in bars 13-14 from the
+  exports, nothing else changed; "no bass in the chorus" and its undo, and
+  removing the last drum copy and its undo, checked too (LIVE_ARDOUR.md). Still
+  open: add_marker takes seconds; one meter from the start; sends unreported

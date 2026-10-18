@@ -192,6 +192,13 @@ its own. Section markers (Intro, Verse, Chorus, Drop, Outro) each keep their
 name and undo. A song with those sections, a fill and a drums-only drop was
 checked end to end on 8.12 and 9.8 (LIVE_ARDOUR.md).
 
+A part can drop out of a section: `set_region_muted` silences one region and
+keeps its notes, `split_region` cuts a region at a beat (so a 2-bar drop can sit
+inside a 4-bar loop copy), and `remove_region` deletes one. Each is one undo; undo
+of a remove or a split brings back the same region. A drums-only drop and "no
+bass in the chorus" were checked from exported audio on 8.12 and 9.8
+(LIVE_ARDOUR.md).
+
 `ping` reports the capabilities of whatever build you are on, so the agent can
 tell you what it cannot do before it promises it.
 

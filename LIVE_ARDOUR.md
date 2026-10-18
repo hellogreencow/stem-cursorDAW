@@ -877,7 +877,77 @@ Save worked on both.
 private fork the first region on an empty track still comes from its own helper when it starts at beat 0
 (not run here). `add_marker` still takes seconds; the agent converted bars at one tempo, which was exact here,
 but a marker at "bar 9" after a tempo change needs the conversion at the right tempo. The drop was made with
-gain automation; there is no tool to mute or remove a single region. Nothing was listened to.
+gain automation, as there was no tool to mute or remove a single region then (since 2026-10-18 there is,
+below). Nothing was listened to.
+
+## Drops and breaks with region tools, live (2026-10-18)
+
+**Why.** On 2026-10-17 the song's 2-bar drop (keys and bass out for bars 13-14) had to be faked with -90 dB
+gain curves on whole tracks, because no tool could mute or remove a single region. That leaves automation a
+user did not ask for on two faders, and "do a drop", "no bass in the chorus" or "end on keys" are ordinary
+asks. New tools, each one undoable step:
+- `set_region_muted` (region by id or index, `muted` true/false): `Region:set_muted` in a reversible command,
+  read back, refused if Ardour did not take it. It answers with the beats and bars it covers ("silent from
+  beat 48 to 56 (bars 13-14)").
+- `remove_region`: `Playlist:remove_region`. Undo puts the same Region object back with `add_region` at the
+  same position, then lowers it to its old layer (`add_region` puts it on top), so the same id comes back
+  and what was buried stays buried.
+- `split_region` (`at_beat` strictly inside the region): `Playlist:split_region`, what the editor's split
+  does. The two pieces get new ids and are returned in timeline order. Undo takes them off and puts the
+  original back. A 2-bar drop inside a 4-bar loop copy is a split, then a mute of one piece.
+
+A note written into a muted region was already refused; the message now names `set_region_muted`. The tool
+fingerprint counts a mute change, so the result says "1 region(s) muted or unmuted". The agent's prompt now
+says to mute regions for a drop, and no longer suggests gain automation for it.
+
+**Measured live before writing it** (both versions the same): `split_region`, `add_region`, `remove_region`,
+`set_muted`, `lower` and `lower_to_bottom` are bound. A split of a 0-8 region at 4 gives two new regions,
+0-4 and 4-8, that read the same MIDI model. Pieces of a region lying under another stay on its layer. A copy
+(`clone_region`) of a muted region is muted, and so are the pieces of a split muted region. `Region:lower`
+moves a region down one layer. The Lua test mock now does all of these.
+
+**Run** (`live/scen_drop.py`, fresh sessions `dropb8` / `dropb9`, Dummy backend, avldrums.lv2). The same
+song as 2026-10-17 (100 bpm, keys from bar 1, bass and drums in at bar 5 and looped, a fill in bar 8, five
+markers), with the drop done the new way: `list_regions` on Keys and Bass, `split_region` of the 48-64
+region at beat 56, `set_region_muted` on the 48-56 piece. Then exports (mix and each track solo, 17 bars),
+then an edit round: "no bass in the chorus" (`set_region_muted` on the 32-48 bass region, bass solo export,
+undo, export again); "end without drums" (`remove_region` on the last drum copy, undo); and undo back through
+the markers and the four drop actions.
+
+**Results, identical on 8.12 and 9.8.** Level per bar from the exports, dB RMS (exports are peak-normalised;
+-87 is digital silence):
+
+| Bars | 1-4 | 5-8 | 9-12 | **13-14 (drop)** | 15-16 |
+|---|---|---|---|---|---|
+| Keys solo | -19 to -20 | -20 | -20 | **-87, -87** | -19, -20 |
+| Bass solo | -87 | -8 | -8 | **-44.5\*, -87** | -8 |
+| Drums solo | -87 | -22 to -18 (fill) | -22 to -20 | -22, -22 | -22 |
+| Mix | -26 | -18 to -16 | -17 to -18 | -21.5, -21.4 | -18 |
+| Bass solo, chorus muted | -87 | -8 | **-44.5\*, -87, -87, -87** | -87 | -8 |
+| Bass solo, after its undo | -87 | -8 | -8 | -44.5\*, -87 | -8 |
+
+\* only the first 50 ms of the bar: the release of the last bass note before it (it ends 0.1 beat before
+the bar line). From 50 ms on the bar is at -87.
+
+| Step | Result (both versions) |
+|---|---|
+| `split_region` Keys 48-64 at 56 / Bass 48-64 at 56 | regions 4 -> 5 / 3 -> 4; pieces 48-56 and 56-64 with new ids |
+| `set_region_muted` on the 48-56 pieces | "silent from beat 48 to 56 (bars 13-14)"; Keys notes read 48 -> 42, Bass 48 -> 40 |
+| Automation in the saved session | none: every lane Off, no events (the drop is no longer automation) |
+| `set_region_muted` bass 32-48, then undo | silent bars 9-12, then back to -8 dB. The undo said `restored: false` only because the harness had muted the Drums and Keys tracks in between to solo the bass; the bass region itself came back |
+| `remove_region` last drum copy (56-64), then undo | 42 notes removed, regions 6 -> 5; undo: same 6 region ids, notes 244 again, region dump identical, `restored: true` |
+| 5 marker undos, then 4 drop undos | each `restored: true`; Keys and Bass region dumps identical to before the drop |
+
+A second check per version on a new track (`live/probe_layers.py`, output beside it): a copy laid over the
+original at beat 0 (layer 1); `remove_region` on the original (layer 0), then undo: it came back at layer 0
+with the copy still on top. Muting the top copy and splitting it at beat 4 gave two muted pieces, both on
+layer 1, and `get_midi_notes` read only the 8 notes below them. `split_region` at the region's end beat was
+refused ("not inside that region").
+
+**Not covered.** Only MIDI regions were run; the tools take audio regions too (the same Ardour calls),
+untested. After a split, the two pieces read one shared MIDI model, as in Ardour's own split; an edit in one
+piece is written to that model at a time outside the other piece, so it is not heard there, but that was
+not run. A note that crosses a split point plays up to the split only. Nothing was listened to.
 
 ## Limits
 
