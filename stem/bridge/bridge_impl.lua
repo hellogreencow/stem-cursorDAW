@@ -1869,6 +1869,219 @@ function handlers.duplicate_region (args)
              copy_start_beats = placed, end_beat = end_ticks / TPB }
 end
 
+
+-- The region's layer, or nil where Ardour cannot say.
+local function region_layer (r)
+    local ok, l = pcall (function () return r:layer () end)
+    if ok then return l end
+    return nil
+end
+
+-- Puts a region Stem took off the playlist back where it was: the same
+-- Region object (so the same id and the same notes) at the same position.
+-- Playlist:add_region puts it on the top layer; when it was lower than that
+-- before, it is lowered back to its old layer, so what was buried under
+-- another region is buried again and what covered it covers it again.
+local function put_back_region (pl, r, pos, layer, label)
+    in_transaction (label, function (tx)
+        tx.before (pl)
+        pl:add_region (r, pos, 1, false)
+        if layer ~= nil then
+            if layer == 0 then
+                pcall (function () r:lower_to_bottom () end)
+            else
+                for _ = 1, 64 do
+                    local now = region_layer (r)
+                    if now == nil or now <= layer then break end
+                    r:lower ()
+                end
+            end
+        end
+        tx.after (pl)
+    end)
+end
+
+-- remove_region(track_id, region_id | region_index): takes one region off
+-- the track (its notes with it), as one reversible command. Undo puts the
+-- same region back, at the same position and layer, with the same id. For
+-- "take the bass out of the chorus" when a whole region is the chorus; to
+-- silence a region but keep it, set_region_muted is the gentler edit.
+function handlers.remove_region (args)
+    local track = track_or_fail (args.track_id)
+    local region, idx = region_ref (track, args, "remove_region")
+    assert_no_open_command ()
+    local key = region_key (region)
+    local info = region_info (region, idx)
+    local pos = region:position ()
+    local layer = region_layer (region)
+    local pl = track:playlist ()
+    in_transaction ("Stem: remove region", function (tx)
+        tx.before (pl)
+        pl:remove_region (region)
+        tx.after (pl)
+    end)
+    if find_region_by_key (track, key) then
+        fail ("remove_region: Ardour did not remove the region")
+    end
+    local action_id = journal_push ("remove region " .. region:name (), {
+        check = function ()
+            if find_region_by_key (track, key) then
+                return false, "that region is back on the track already"
+            end
+            return true
+        end,
+        inverse = function ()
+            put_back_region (pl, region, pos, layer, "Stem: undo remove region")
+            if not find_region_by_key (track, key) then
+                error ("Ardour did not put the region back", 0)
+            end
+        end,
+    })
+    return { ok = true, action_id = action_id, undoable = true, removed = true, region_id = key,
+             from_beat = info.position_beat, to_beat = info.end_beat,
+             notes_removed = info.midi_notes or 0, regions_left = #track_regions (track) }
+end
+
+-- set_region_muted(track_id, region_id | region_index, muted = true): a
+-- muted region stays where it is, with its notes, and plays nothing (and
+-- hides nothing under it). One reversible command (StatefulDiffCommand on
+-- the region); read back, and refused if Ardour did not take it. For a
+-- drop, a break, or "no bass in the chorus" without deleting anything.
+function handlers.set_region_muted (args)
+    local track = track_or_fail (args.track_id)
+    local want = args.muted ~= false
+    local region, idx = region_ref (track, args, "set_region_muted")
+    assert_no_open_command ()
+    local key = region_key (region)
+    local was = region:muted ()
+    local info = region_info (region, idx)
+    if was == want then
+        return { ok = true, changed = false, undoable = true, region_id = key, muted = want,
+                 from_beat = info.position_beat, to_beat = info.end_beat,
+                 action_id = journal_noop ((want and "mute" or "unmute") .. " region (already)") }
+    end
+    local function set_to (r, v, label)
+        in_transaction (label, function (tx)
+            tx.before (r)
+            r:set_muted (v)
+            if r:muted () ~= v then
+                error (string.format ("Ardour did not %s the region", v and "mute" or "unmute"), 0)
+            end
+            tx.after (r)
+        end)
+    end
+    set_to (region, want, want and "Stem: mute region" or "Stem: unmute region")
+    local action_id = journal_push ((want and "mute region " or "unmute region ") .. region:name (), {
+        check = function ()
+            local r = find_region_by_key (track, key)
+            if not r then return false, "that region is no longer on the track" end
+            if r:muted () ~= want then
+                return false, "the region's mute has been changed since; not undoing over your change"
+            end
+            return true
+        end,
+        inverse = function ()
+            set_to (find_region_by_key (track, key), was, "Stem: undo " .. (want and "mute" or "unmute") .. " region")
+        end,
+    })
+    return { ok = true, changed = true, action_id = action_id, undoable = true, region_id = key, muted = want,
+             from_beat = info.position_beat, to_beat = info.end_beat, notes = info.midi_notes or 0 }
+end
+
+-- split_region(track_id, region_id | region_index, at_beat): Ardour's own
+-- split (Playlist:split_region, what the editor's S key does) at a session
+-- beat strictly inside the region. The region is replaced by two new ones
+-- with new ids, returned in timeline order; a note that crosses the split
+-- point stops at it. One reversible command; undo takes the two pieces off
+-- and puts the original region back (same id). So a 2-bar drop inside a
+-- 4-bar loop copy is a split, then set_region_muted on one piece.
+function handlers.split_region (args)
+    local track = track_or_fail (args.track_id)
+    local at = tonumber (args.at_beat)
+    if not finite (at) or at < 0 then fail ("split_region: bad at_beat " .. tostring (args.at_beat)) end
+    local region, idx = region_ref (track, args, "split_region")
+    assert_no_open_command ()
+    local key = region_key (region)
+    local start_ticks = region_pos_ticks (region)
+    local end_ticks = start_ticks + region_len_ticks (region)
+    local at_ticks = beats_to_ticks (at)
+    if at_ticks <= start_ticks + ONE_TICK or at_ticks >= end_ticks - ONE_TICK then
+        fail (string.format ("split_region: beat %s is not inside that region (it runs from beat %s to %s)",
+            tostring (at), tostring (start_ticks / TPB), tostring (end_ticks / TPB)))
+    end
+    local pos = region:position ()
+    local layer = region_layer (region)
+    local pl = track:playlist ()
+    local existing = {}
+    for r in pl:region_list ():iter () do existing[region_key (r)] = true end
+    in_transaction ("Stem: split region", function (tx)
+        tx.before (pl)
+        pl:split_region (region, timepos_for (region, at_ticks))
+        tx.after (pl)
+    end)
+    local pieces = {}
+    for r in pl:region_list ():iter () do
+        local k = region_key (r)
+        if not existing[k] then
+            pieces[#pieces + 1] = { key = k, pos = region_pos_ticks (r), len = region_len_ticks (r) }
+        end
+    end
+    table.sort (pieces, function (a, b) return a.pos < b.pos end)
+    local function undo_split (label)
+        in_transaction (label, function (tx)
+            tx.before (pl)
+            for k = #pieces, 1, -1 do
+                local r = find_region_by_key (track, pieces[k].key)
+                if r then pl:remove_region (r) end
+            end
+            tx.after (pl)
+        end)
+        if not find_region_by_key (track, key) then
+            put_back_region (pl, region, pos, layer, label)
+        end
+    end
+    local bad
+    if find_region_by_key (track, key) then
+        bad = "the original region is still there"
+    elseif #pieces ~= 2 then
+        bad = string.format ("%d new regions appeared instead of 2", #pieces)
+    elseif math.abs (pieces[1].pos - start_ticks) > ONE_TICK + 1
+        or math.abs (pieces[2].pos - at_ticks) > ONE_TICK + 1
+        or math.abs (pieces[2].pos + pieces[2].len - end_ticks) > ONE_TICK + 1 then
+        bad = string.format ("the pieces are at beats %s+%s and %s+%s",
+            tostring (pieces[1].pos / TPB), tostring (pieces[1].len / TPB),
+            tostring (pieces[2].pos / TPB), tostring (pieces[2].len / TPB))
+    end
+    if bad then
+        pcall (undo_split, "Stem: roll back split region")
+        fail ("split_region: " .. bad .. "; the split was undone")
+    end
+    local action_id = journal_push ("split region " .. region:name (), {
+        check = function ()
+            for _, p in ipairs (pieces) do
+                local r = find_region_by_key (track, p.key)
+                if not r then return false, "a piece of the split is no longer on the track" end
+                if math.abs (region_pos_ticks (r) - p.pos) > ONE_TICK
+                    or math.abs (region_len_ticks (r) - p.len) > ONE_TICK then
+                    return false, "a piece of the split has been moved or resized since; not undoing over your change"
+                end
+            end
+            return true
+        end,
+        inverse = function ()
+            undo_split ("Stem: undo split region")
+            if not find_region_by_key (track, key) then error ("Ardour did not put the region back", 0) end
+        end,
+    })
+    local ids = {}
+    for _, p in ipairs (pieces) do ids[#ids + 1] = p.key end
+    return { ok = true, action_id = action_id, undoable = true, region_id = key, at_beat = at_ticks / TPB,
+             new_region_ids = ids,
+             pieces = { { region_id = pieces[1].key, from_beat = pieces[1].pos / TPB, to_beat = at_ticks / TPB },
+                        { region_id = pieces[2].key, from_beat = at_ticks / TPB,
+                          to_beat = (pieces[2].pos + pieces[2].len) / TPB } } }
+end
+
 function handlers.repair_midi_region (args)
     local track = find_track (args.track_id)
     if not track or track:isnil () then fail ("no such track") end
@@ -2430,7 +2643,8 @@ local function plan_groups (regs, values, track_id, what)
         local idx, why = region_index_for (regs, v.start)
         if not idx and why == "muted" then
             fail (string.format ("%s: note %d at beat %s would land in a muted region on %s, "
-                .. "where Ardour plays nothing; unmute that region in Ardour first, or place "
+                .. "where Ardour plays nothing; unmute that region first (set_region_muted with muted "
+                .. "false), or place "
                 .. "the note somewhere else", what, i, fmt_beat (v.start), tostring (track_id)))
         end
         if not idx then

@@ -395,6 +395,33 @@ class ArdourBridge(Bridge):
         out["action_id"] = self._record_action(r)
         return out
 
+    def set_region_muted(self, track_id: str, region_index: Optional[int],
+                         muted: bool = True, region_id: Optional[str] = None) -> dict:
+        args = self._region_args(track_id, region_index, region_id)
+        args["muted"] = bool(muted)
+        r = self._mutate("set_region_muted", args)
+        out = dict(r)
+        out["action_id"] = self._record_action(r)
+        return out
+
+    def remove_region(self, track_id: str, region_index: Optional[int],
+                      region_id: Optional[str] = None) -> dict:
+        r = self._mutate("remove_region", self._region_args(track_id, region_index, region_id))
+        out = dict(r)
+        out["action_id"] = self._record_action(r)
+        return out
+
+    def split_region(self, track_id: str, region_index: Optional[int],
+                     at_beat: float, region_id: Optional[str] = None) -> dict:
+        args = self._region_args(track_id, region_index, region_id)
+        args["at_beat"] = at_beat
+        r = self._mutate("split_region", args)
+        out = dict(r)
+        if not isinstance(out.get("new_region_ids", []), list):
+            out["new_region_ids"] = []
+        out["action_id"] = self._record_action(r)
+        return out
+
     # ---- automation ----
     def get_automation(self, track_id: str) -> dict:
         result = self._call("get_automation", {"track_id": track_id})

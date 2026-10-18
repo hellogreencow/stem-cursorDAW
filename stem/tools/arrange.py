@@ -1,4 +1,4 @@
-"""Arrangement tools: see a track's regions, move one, copy one.
+"""Arrangement tools: see a track's regions; move, copy, split, mute or remove one.
 
 This is the "arrange this loop into a full track structure" layer from
 PLAN.md (``duplicate_region`` / ``move_region``). A region is addressed by
@@ -56,6 +56,14 @@ class DuplicateRegion(RegionRef):
     at_beat: Optional[float] = Field(
         default=None, ge=0,
         description="Where the first copy starts; default: right where the region ends")
+
+
+class MuteRegion(RegionRef):
+    muted: bool = Field(default=True, description="true mutes the region, false unmutes it")
+
+
+class SplitRegion(RegionRef):
+    at_beat: float = Field(gt=0, description="Session beat to split at; must be inside the region")
 
 
 def _bridge_call(fn, *args, **kwargs):
@@ -143,6 +151,80 @@ def duplicate_region(args, ctx):
     result, err = _bridge_call(ctx.bridge.duplicate_region, args.track_id,
                                args.region_index, times=args.times,
                                at_beat=args.at_beat, region_id=args.region_id)
+    if err:
+        return {"error": err}
+    out = {k: v for k, v in result.items() if v is not None and k != "ok"}
+    return _with_layering(ctx, args.track_id, before, out)
+
+
+def _bar_span(ctx, a, b):
+    """'bars 13-14' for the beats [a, b) when both are on bar lines of the
+    session meter, else ''."""
+    from .core import _parse_meter
+    try:
+        bpb = float(_parse_meter(ctx.bridge.get_session_overview().meter)[0]) or 4.0
+    except Exception:
+        bpb = 4.0
+    first, last = a / bpb + 1, b / bpb
+    if abs(first - round(first)) > 1e-6 or abs(last - round(last)) > 1e-6:
+        return ""
+    first, last = int(round(first)), int(round(last))
+    return f"bar {first}" if first == last else f"bars {first}-{last}"
+
+
+@registry.register(
+    "set_region_muted",
+    "Mute (or with muted=false unmute) one region: it stays where it is with "
+    "its notes and plays nothing. The way to take a part out of a section: "
+    "a drop, a break, \"no bass in the chorus\". Undoable. If the region is "
+    "longer than the section, split_region it at the section's edges first "
+    "and mute the piece. Returns the beats it covers (from_beat-to_beat).",
+    MuteRegion, mutates=True)
+def set_region_muted(args, ctx):
+    result, err = _bridge_call(ctx.bridge.set_region_muted, args.track_id,
+                               args.region_index, muted=args.muted,
+                               region_id=args.region_id)
+    if err:
+        return {"error": err}
+    out = {k: v for k, v in result.items() if v is not None and k != "ok"}
+    a, b = out.get("from_beat"), out.get("to_beat")
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        bars = _bar_span(ctx, a, b)
+        out["span_note"] = (f"{'silent' if args.muted else 'playing again'} from beat "
+                            f"{a:g} to {b:g}" + (f" ({bars})" if bars else ""))
+    return out
+
+
+@registry.register(
+    "remove_region",
+    "Delete one region and the notes in it from a track. Undo puts the same "
+    "region back (same region_id). Prefer set_region_muted when the part "
+    "should only be silent for a while; use this when it should be gone.",
+    RegionRef, mutates=True)
+def remove_region(args, ctx):
+    before = _hidden_total(ctx, args.track_id)
+    result, err = _bridge_call(ctx.bridge.remove_region, args.track_id,
+                               args.region_index, region_id=args.region_id)
+    if err:
+        return {"error": err}
+    out = {k: v for k, v in result.items() if v is not None and k != "ok"}
+    return _with_layering(ctx, args.track_id, before, out)
+
+
+@registry.register(
+    "split_region",
+    "Split one region in two at at_beat (a session beat inside it), like "
+    "Ardour's split. The region is replaced by two with new ids "
+    "(new_region_ids, in timeline order; pieces gives each one's beats). A "
+    "note crossing the split stops there. Undo puts the original back. Use "
+    "it to mute or remove just part of a loop, e.g. a 2-bar drop inside a "
+    "4-bar region: split at both edges, then set_region_muted the middle.",
+    SplitRegion, mutates=True)
+def split_region(args, ctx):
+    before = _hidden_total(ctx, args.track_id)
+    result, err = _bridge_call(ctx.bridge.split_region, args.track_id,
+                               args.region_index, at_beat=args.at_beat,
+                               region_id=args.region_id)
     if err:
         return {"error": err}
     out = {k: v for k, v in result.items() if v is not None and k != "ok"}

@@ -158,7 +158,8 @@ def fingerprint(bridge, track_ids=None) -> dict:
             continue
         fp.setdefault("regions", {})[track_id] = [
             (round(float(r.get("position_beat", 0)), 6),
-             round(float(r.get("length_beats", 0)), 6)) for r in regs]
+             round(float(r.get("length_beats", 0)), 6),
+             bool(r.get("muted"))) for r in regs]
     # automation lanes of the tracks in scope: a written curve changes no
     # note, region or fader value, and without this a write_automation that
     # landed would verify as "nothing measurable changed"
@@ -283,8 +284,12 @@ def diff(before: Optional[dict], after: Optional[dict]) -> dict:
         if len(b_list) != len(a_list):
             out["details"].append(f"{track_id}: regions {len(b_list)} -> {len(a_list)}")
         else:
-            moved = sum(1 for x, y in zip(b_list, a_list) if x != y)
-            out["details"].append(f"{track_id}: {moved} region(s) moved or resized")
+            moved = sum(1 for x, y in zip(b_list, a_list) if x[:2] != y[:2])
+            muted = sum(1 for x, y in zip(b_list, a_list) if x[:2] == y[:2] and x[2:] != y[2:])
+            if moved:
+                out["details"].append(f"{track_id}: {moved} region(s) moved or resized")
+            if muted:
+                out["details"].append(f"{track_id}: {muted} region(s) muted or unmuted")
 
     b_auto, a_auto = before.get("automation", {}), after.get("automation", {})
     for track_id in sorted(set(b_auto) & set(a_auto)):

@@ -505,8 +505,8 @@ local function mkregion(len_samples, pos_ticks, start_ticks, len_ticks)
     _model = mdl,
   }
   r._len_samples = function() return map_t2s(r._pos + r._lt) - map_t2s(r._pos) end
-  r._get_state = function() return { lt = r._lt, pos = r._pos } end
-  r._set_state = function(s) r._lt = s.lt; r._pos = s.pos end
+  r._get_state = function() return { lt = r._lt, pos = r._pos, muted = r._muted } end
+  r._set_state = function(s) r._lt = s.lt; r._pos = s.pos; if s.muted ~= nil then r._muted = s.muted end end
   -- Region::set_position (bound in both). Beat-time positions keep ticks.
   r.set_position = function(self, tp)
     rec("region:set_position")
@@ -530,10 +530,26 @@ local function mkregion(len_samples, pos_ticks, start_ticks, len_ticks)
   r.set_muted = function(self, yn) r._muted = yn and true or false end
   r.lower_to_bottom = function() if r._in_pl then r._in_pl._to_end(r, -1) end end
   r.raise_to_top = function() if r._in_pl then r._in_pl._to_end(r, 1) end end
+  -- Region::lower: one layer down, under the region(s) it overlaps on the
+  -- layer below (measured live 8.12 and 9.8: a top region at layer 1 over a
+  -- split pair went to 0 and the pair to 1)
+  r.lower = function()
+    if not r._in_pl then return end
+    local me = r:layer()
+    if me == 0 then return end
+    local lo
+    for _, o in ipairs(r._in_pl.regions) do
+      if o ~= r and o:layer() == me - 1 and o._pos < r._pos + r._lt and r._pos < o._pos + o._lt then
+        lo = math.min(lo or o._li, o._li)
+      end
+    end
+    if lo then r._li = lo - 0.5 end
+  end
   r._clone = function(fork)
     local c = mkregion(nil, r._pos, r._start, r._lt)
     c._cloned = true
     c._opaque = r._opaque   -- region properties travel with a copy
+    c._muted = r._muted     -- measured live (8.12, 9.8): a copy of a muted region is muted
     if fork then
       for _, n in ipairs(r._model.notes) do
         c._model.notes[#c._model.notes+1] = mknote(n:channel(), n:time(), n:length(), n:note(), n:velocity())
@@ -633,6 +649,31 @@ local function mkplaylist()
       lo = math.min(lo, o._li or 0); hi = math.max(hi, o._li or 0)
     end
     r._li = (dir < 0) and (lo - 1) or (hi + 1)
+  end
+  -- Playlist::split_region (region, timepos_t): the region is replaced by
+  -- two new ones (new ids) sharing its source, on its layer, its properties
+  -- copied. Measured live on 8.12 and 9.8: pieces 0-4 / 4-8 of a 0-8
+  -- region, both reading the same model; a split under a region on top
+  -- stays under it; a split of a muted region gives muted pieces.
+  pl.split_region = function(self, r, tp)
+    rec("playlist:split_region")
+    local at = tp.ticks or map_s2t(tp.s)
+    if at <= r._pos or at >= r._pos + r._lt then return end
+    local function piece(pos, start, lt)
+      local c = r._clone(false)
+      c._cloned = nil
+      c._pos, c._start, c._lt = pos, start, lt
+      c._muted = r._muted
+      c._li = r._li
+      c._in_pl = pl
+      return c
+    end
+    local left = piece(r._pos, r._start, at - r._pos)
+    local right = piece(at, r._start + (at - r._pos), r._pos + r._lt - at)
+    for i, x in ipairs(pl.regions) do if x == r then table.remove(pl.regions, i) break end end
+    r._in_pl = nil
+    pl.regions[#pl.regions+1] = left
+    pl.regions[#pl.regions+1] = right
   end
   pl.remove_region = function(self, r)
      rec("playlist:remove_region")

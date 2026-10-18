@@ -231,6 +231,27 @@ class Bridge(ABC):
         ``times`` is."""
         raise NotImplementedError("this bridge cannot duplicate regions")
 
+    def set_region_muted(self, track_id: str, region_index: Optional[int],
+                         muted: bool = True, region_id: Optional[str] = None) -> dict:
+        """Mute (or unmute) one region: it stays where it is, with its notes,
+        and plays nothing. Returns a dict carrying action_id, region_id,
+        muted, changed, from_beat and to_beat (the span it covers)."""
+        raise NotImplementedError("this bridge cannot mute a single region")
+
+    def remove_region(self, track_id: str, region_index: Optional[int],
+                      region_id: Optional[str] = None) -> dict:
+        """Take one region (and its notes) off the track. Undo puts the same
+        region back with the same id. Returns a dict carrying action_id,
+        region_id, from_beat, to_beat and notes_removed."""
+        raise NotImplementedError("this bridge cannot remove a single region")
+
+    def split_region(self, track_id: str, region_index: Optional[int],
+                     at_beat: float, region_id: Optional[str] = None) -> dict:
+        """Split one region in two at a session beat strictly inside it.
+        Returns a dict carrying action_id, new_region_ids (timeline order)
+        and pieces ([{region_id, from_beat, to_beat}] x2)."""
+        raise NotImplementedError("this bridge cannot split regions")
+
     # ---- automation (concrete defaults; bridges that can, override) ----
     def get_automation(self, track_id: str) -> dict:
         """The track's fader and pan automation lanes, in one read::

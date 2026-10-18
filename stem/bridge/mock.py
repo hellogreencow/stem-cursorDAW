@@ -183,6 +183,8 @@ class MockBridge(Bridge):
             raise KeyError(f"no such track: {track_id}")
         if self.tracks[track_id].kind != "midi":
             raise ValueError(f"track {track_id} is not a MIDI track")
+        self._refuse_muted(track_id, [n.start_beat + start_beat for n in notes],
+                           "insert_midi_notes")
         action_id = self._checkpoint()
         # Same rule as the Ardour bridge: a note on the same pitch and tick
         # as another (already on the track, or earlier in this call; any
@@ -245,6 +247,8 @@ class MockBridge(Bridge):
                 raise ValueError(f"note starts before beat 0: {n.start_beat}")
             if n.length_beats <= 0:
                 raise ValueError(f"note length must be > 0: {n.length_beats}")
+        self._refuse_muted(track_id, [n.start_beat for n in incoming],
+                           "replace_midi_notes")
 
         def in_range(n):
             return n.start_beat >= start_beat and (
@@ -369,8 +373,12 @@ class MockBridge(Bridge):
             end = max(_needed_end_new(n, bpb) for n in notes)
             # the implicit region's id is fixed, so it is the same id
             # whenever it is materialised (also after an undo)
+            # (a track whose regions were all removed gets a fresh id: Ardour
+            # never hands an id out twice)
+            rid = (self._new_region_id(track_id) if track_id in self.regions
+                   else f"{track_id}/r0")
             regs = [{"start": float(pos), "length": _bar_ceil(end - pos, bpb),
-                     "id": f"{track_id}/r0"}]
+                     "id": rid}]
             self.regions[track_id] = regs
         for reg in regs:
             if not reg.get("id"):      # state saved before regions had ids
@@ -464,8 +472,10 @@ class MockBridge(Bridge):
                 "name": f"region-{i}",
                 "position_beat": reg["start"], "length_beats": reg["length"],
                 "end_beat": reg["start"] + reg["length"],
-                "midi_notes": sum(1 for n in self.notes.get(track_id, [])
-                                  if self._in_region(n, reg)),
+                "midi_notes": (len(reg.get("held", [])) if reg.get("muted") else
+                               sum(1 for n in self.notes.get(track_id, [])
+                                   if self._in_region(n, reg))),
+                "muted": bool(reg.get("muted")),
             })
         return out
 
@@ -481,6 +491,9 @@ class MockBridge(Bridge):
         self.notes[track_id] = rest + [
             MidiNote(n.pitch, n.start_beat + delta, n.length_beats, n.velocity,
                      n.channel) for n in moved]
+        if reg.get("held"):
+            reg["held"] = [MidiNote(n.pitch, n.start_beat + delta, n.length_beats,
+                                    n.velocity, n.channel) for n in reg["held"]]
         from_beat = reg["start"]
         reg["start"] = float(to_beat)
         regs = self._midi_regions(track_id)
@@ -505,18 +518,97 @@ class MockBridge(Bridge):
             at = start + k * reg["length"]
             starts.append(at)
             delta = at - reg["start"]
-            self.notes[track_id].extend(
-                MidiNote(n.pitch, n.start_beat + delta, n.length_beats,
-                         n.velocity, n.channel) for n in source)
             new_id = self._new_region_id(track_id)
             ids.append(new_id)
-            self.regions[track_id].append({"start": at, "length": reg["length"],
-                                           "id": new_id})
+            copy_reg = {"start": at, "length": reg["length"], "id": new_id}
+            if reg.get("muted"):
+                # a copy of a muted region is muted too (Ardour copies the
+                # region's properties), its notes held with it
+                copy_reg["muted"] = True
+                copy_reg["held"] = [MidiNote(n.pitch, n.start_beat + delta, n.length_beats,
+                                             n.velocity, n.channel) for n in reg["held"]]
+            else:
+                self.notes[track_id].extend(
+                    MidiNote(n.pitch, n.start_beat + delta, n.length_beats,
+                             n.velocity, n.channel) for n in source)
+            self.regions[track_id].append(copy_reg)
         self.regions[track_id].sort(key=lambda r: r["start"])
         return {"action_id": action_id, "copies": times,
                 "region_id": reg.get("id"), "copy_region_ids": ids,
                 "copy_start_beats": starts,
                 "end_beat": start + times * reg["length"]}
+
+    # ---- one region: mute, remove, split ----
+    # A muted region keeps its notes "held" in the region itself, out of
+    # self.notes: like the live bridge, get_midi_notes leaves them out and
+    # edits do not touch them; unmuting puts them back.
+    def _refuse_muted(self, track_id: str, beats: list, what: str) -> None:
+        regs = self.regions.get(track_id) or []
+        for i, b in enumerate(beats):
+            for reg in regs:
+                if reg.get("muted") and reg["start"] - 1e-9 <= b < reg["start"] + reg["length"] - 1e-9:
+                    raise ValueError(
+                        f"{what}: note {i + 1} at beat {b:g} would land in a muted region on "
+                        f"{track_id}, where Ardour plays nothing; unmute that region first "
+                        "(set_region_muted with muted false), or place the note somewhere else")
+
+    def set_region_muted(self, track_id: str, region_index: Optional[int],
+                         muted: bool = True, region_id: Optional[str] = None) -> dict:
+        reg, _ = self._check_region(track_id, region_index, region_id)
+        span = {"region_id": reg.get("id"), "muted": bool(muted),
+                "from_beat": reg["start"], "to_beat": reg["start"] + reg["length"]}
+        if bool(reg.get("muted")) == bool(muted):
+            return {"action_id": self._checkpoint(), "changed": False, **span}
+        action_id = self._checkpoint()
+        if muted:
+            held = [n for n in self.notes[track_id] if self._in_region(n, reg)]
+            self.notes[track_id] = [n for n in self.notes[track_id]
+                                    if not self._in_region(n, reg)]
+            reg["muted"], reg["held"] = True, held
+        else:
+            self.notes[track_id].extend(reg.pop("held", []))
+            reg["muted"] = False
+        return {"action_id": action_id, "changed": True,
+                "notes": len(reg.get("held", [])) if muted else
+                sum(1 for n in self.notes[track_id] if self._in_region(n, reg)),
+                **span}
+
+    def remove_region(self, track_id: str, region_index: Optional[int],
+                      region_id: Optional[str] = None) -> dict:
+        reg, _ = self._check_region(track_id, region_index, region_id)
+        action_id = self._checkpoint()
+        gone = (len(reg.get("held", [])) if reg.get("muted") else
+                sum(1 for n in self.notes[track_id] if self._in_region(n, reg)))
+        if not reg.get("muted"):
+            self.notes[track_id] = [n for n in self.notes[track_id]
+                                    if not self._in_region(n, reg)]
+        self.regions[track_id] = [g for g in self.regions[track_id] if g is not reg]
+        return {"action_id": action_id, "removed": True, "region_id": reg.get("id"),
+                "from_beat": reg["start"], "to_beat": reg["start"] + reg["length"],
+                "notes_removed": gone, "regions_left": len(self.regions[track_id])}
+
+    def split_region(self, track_id: str, region_index: Optional[int],
+                     at_beat: float, region_id: Optional[str] = None) -> dict:
+        reg, _ = self._check_region(track_id, region_index, region_id)
+        start, end = reg["start"], reg["start"] + reg["length"]
+        if not start + 1e-6 < at_beat < end - 1e-6:
+            raise ValueError(f"beat {at_beat:g} is not inside that region (it runs "
+                             f"from beat {start:g} to {end:g})")
+        action_id = self._checkpoint()
+        left = {"start": start, "length": at_beat - start, "id": self._new_region_id(track_id)}
+        right = {"start": float(at_beat), "length": end - at_beat,
+                 "id": self._new_region_id(track_id)}
+        if reg.get("muted"):
+            for piece in (left, right):
+                piece["muted"] = True
+                piece["held"] = [n for n in reg["held"] if self._in_region(n, piece)]
+        regs = [g for g in self.regions[track_id] if g is not reg] + [left, right]
+        regs.sort(key=lambda r: r["start"])
+        self.regions[track_id] = regs
+        return {"action_id": action_id, "region_id": reg.get("id"), "at_beat": float(at_beat),
+                "new_region_ids": [left["id"], right["id"]],
+                "pieces": [{"region_id": left["id"], "from_beat": start, "to_beat": float(at_beat)},
+                           {"region_id": right["id"], "from_beat": float(at_beat), "to_beat": end}]}
 
     # ---- automation ----
     def _lane(self, track_id: str, parameter: str) -> dict:

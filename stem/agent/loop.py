@@ -53,11 +53,15 @@ notes; to read or fill one copy, get_midi_notes with its region_id. Where region
 overlap, Ardour plays only the top one there: get_midi_notes leaves out the \
 notes buried under it (and those in muted regions), and edits leave them \
 alone. If a move or copy says notes_now_hidden, tell the user.
+- To take a part out of a section (a drop, a break, "no bass in the \
+chorus"), set_region_muted the region that covers it; it keeps its notes and \
+one undo brings it back. If the region runs past the section, split_region \
+at the section's edges first and mute the piece in between. remove_region \
+deletes a region outright.
 - A result or read with ringing_warning (Ardour 9.8 only) means notes cut by a \
 region above may ring on instead of stopping there. Tell the user in one line \
 and offer end_ringing_notes, which fixes it without changing the sound.
-- For volume or pan that moves over time (fade in/out, swell, drop a part \
-out for a bar, auto-pan), use write_automation with points by session beat; \
+- For volume or pan that moves over time (fade in/out, swell, auto-pan), use write_automation with points by session beat; \
 two points make a ramp. set_track_gain is refused while the fader lane \
 plays automation: change the curve with write_automation, or remove it \
 (no points, clear='all').
