@@ -219,6 +219,8 @@ class MockBridge(Bridge):
             "duplicates_in_call": len(notes) - len(incoming),
             "replaced_near_onset": near}
         self.notes[track_id] = kept + list(incoming.values())
+        self.last_insert.update({k: v for k, v in self._room_past_hidden(
+            track_id, list(incoming.values())).items() if v})
         self.last_insert["tails_trimmed"] = self._trim_tails(
             track_id, list(incoming.values()))
         return action_id
@@ -272,7 +274,8 @@ class MockBridge(Bridge):
             else:
                 changed.append(n)
         self.notes[track_id] = kept + incoming
-        self.last_replace = {"tails_trimmed": self._trim_tails(track_id, changed)}
+        hidden = {k: v for k, v in self._room_past_hidden(track_id, changed).items() if v}
+        self.last_replace = {"tails_trimmed": self._trim_tails(track_id, changed), **hidden}
         return action_id
 
     def set_tempo(self, bpm: float) -> str:
@@ -356,6 +359,37 @@ class MockBridge(Bridge):
                 "undoable": True}
 
     # ---- arrangement ----
+    def _room_past_hidden(self, track_id: str, written: list) -> dict:
+        """Like the live bridge (hidden_source_limit): the last region does
+        not grow over source it hides (the left piece of a split, or a copy
+        of one). New notes past its end get a region of their own from its
+        end; a written tail running past the end is cut there."""
+        # the stored regions, before _midi_regions would grow the last one
+        regs = sorted(self.regions.get(track_id) or [], key=lambda r: r["start"])
+        out = {"new_region_past_hidden": 0, "tails_cut_at_hidden": 0}
+        if not regs or not regs[-1].get("hides_after") or not written:
+            return out
+        last = regs[-1]
+        end = last["start"] + last["length"]
+        past = [n for n in written if n.start_beat >= end - 1e-9]
+        keep = []
+        for n in self.notes[track_id]:
+            if (any(n is w for w in written) and n.start_beat < end - 1e-9
+                    and n.start_beat >= last["start"] - 1e-9
+                    and n.start_beat + n.length_beats > end + 1e-9):
+                n = MidiNote(n.pitch, n.start_beat, end - n.start_beat, n.velocity, n.channel)
+                out["tails_cut_at_hidden"] += 1
+            keep.append(n)
+        self.notes[track_id] = keep
+        if past:
+            bpb = beats_per_bar(self.meter)
+            far = max(_needed_end_new(n, bpb) for n in past)
+            self.regions[track_id].append({"start": end, "length": _bar_ceil(far - end, bpb),
+                                           "id": self._new_region_id(track_id)})
+            self.regions[track_id].sort(key=lambda r: r["start"])
+            out["new_region_past_hidden"] = 1
+        return out
+
     def _midi_regions(self, track_id: str) -> list:
         """The track's MIDI regions, materialised. Like the live bridge: the
         first region starts on the bar line at or before the earliest note
@@ -521,6 +555,8 @@ class MockBridge(Bridge):
             new_id = self._new_region_id(track_id)
             ids.append(new_id)
             copy_reg = {"start": at, "length": reg["length"], "id": new_id}
+            if reg.get("hides_after"):
+                copy_reg["hides_after"] = True     # a copy carries the whole source
             if reg.get("muted"):
                 # a copy of a muted region is muted too (Ardour copies the
                 # region's properties), its notes held with it
@@ -595,7 +631,10 @@ class MockBridge(Bridge):
             raise ValueError(f"beat {at_beat:g} is not inside that region (it runs "
                              f"from beat {start:g} to {end:g})")
         action_id = self._checkpoint()
-        left = {"start": start, "length": at_beat - start, "id": self._new_region_id(track_id)}
+        # the pieces read one MIDI source in Ardour, so the left one has
+        # notes past its end that it does not show (see _room_past_hidden)
+        left = {"start": start, "length": at_beat - start, "id": self._new_region_id(track_id),
+                "hides_after": True}
         right = {"start": float(at_beat), "length": end - at_beat,
                  "id": self._new_region_id(track_id)}
         if reg.get("muted"):

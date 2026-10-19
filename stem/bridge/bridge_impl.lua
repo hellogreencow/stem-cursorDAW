@@ -2188,15 +2188,22 @@ local function bounce_blank_midi_region (route, mt, required_ticks, pos_ticks, b
     if not track or track:isnil () or type (track.bounce_range) ~= "function" then
         return nil, "this Ardour has no Track:bounce_range binding"
     end
-    local len = to_int (tick_to_sample (required_ticks))
-    if not len or len <= 0 then
+    -- The bounce carries what the track plays in the range it reads, so it
+    -- reads the range the new region will cover, which callers keep clear of
+    -- other regions. Until 2026-10-19 it read [0, len): blank only on an empty
+    -- track or in front of the first region. A region made after another one
+    -- (see hidden_source_limit) would have come back holding a copy of the
+    -- notes at the start of the song.
+    local p0 = (pos_ticks and pos_ticks > 0) and to_int (tick_to_sample (pos_ticks)) or 0
+    local p1 = to_int (tick_to_sample ((pos_ticks or 0) + required_ticks))
+    if not p0 or not p1 or p1 <= p0 then
         return nil, "could not convert the region length to samples"
     end
     -- typed null Processor: no endpoint, so the MIDI playlist itself is
     -- bounced (MIDI in, MIDI out), whatever instrument the track carries
     local none = track:nth_plugin (999999)
     local okb, made = pcall (function ()
-        return track:bounce_range (0, len, ARDOUR.InterThreadInfo (), none, false,
+        return track:bounce_range (p0, p1, ARDOUR.InterThreadInfo (), none, false,
                                    route:name (), false)
     end)
     if not okb then
@@ -2360,9 +2367,8 @@ local function make_midi_region_at (route, mt, pos_ticks, len_ticks)
         return nil, "add_region did not produce a MIDI region"
     end
 
-    -- Ardour 8: a bounce of the track's start, placed at the position. The
-    -- bounce reads [0, len_ticks), which is empty: the track has no region
-    -- yet, or (a lead-in) len_ticks ends before its first region starts.
+    -- Ardour 8: a bounce of the range the region will cover, placed at the
+    -- position. Callers keep that range clear of regions, so it is empty.
     local r, why = bounce_blank_midi_region (route, mt, len_ticks, pos_ticks, before)
     if r then return finish (r, "bounce") end
     return nil, "cannot create a MIDI region at beat " .. tostring (pos_ticks / TPB)
@@ -2635,10 +2641,75 @@ local function trim_all_tails (groups, track_id, what)
     return n
 end
 
+
+-- ----------------------------------------------------------------------
+-- How far a region may grow without showing source it did not show
+-- ----------------------------------------------------------------------
+-- LIVE (2026-10-19, 8.12 and 9.8, LIVE_ARDOUR.md "Editing after a split"):
+-- Playlist:split_region gives two regions that read ONE MIDI source, each
+-- showing its own part of it, and a copy (clone_region) of a piece carries
+-- the whole source, the other piece's notes too. Growing a region shows more
+-- of its source, so before 2026-10-19:
+--   * split 0-8 at 4, remove 4-8, add a hit at beat 5: 0-4 grew to 8 and the
+--     4 deleted notes came back ("notes 4 -> 9" for one note inserted);
+--   * split, move 4-8 to 12, add a note at 5: 0-4 grew over the moved piece's
+--     notes, which then played twice (4-7 and 12-15), and the new note,
+--     written into the shared source, also played at 13;
+--   * a copy of a piece grown later brought back the other piece's notes.
+-- Edits inside a piece stayed in it (a piece's notes are written at source
+-- times only it shows). So a region grows only over source that holds no
+-- note start and that no other region with the same source shows.
+-- Region:source(0):to_stateful():id() reads the source's id on both
+-- versions (MidiRegion:midi_source(0):to_stateful():id() does not: it read
+-- 0 or garbage there).
+local function region_source_key (region)
+    local ok, k = pcall (function () return region:source (0):to_stateful ():id ():to_s () end)
+    if ok and type (k) == "string" and k ~= "" and k ~= "0" then return k end
+    return nil
+end
+
+-- Region-relative ticks at which the region's source stops being free past
+-- its current end (len): the first note start there, or where another region
+-- reading the same source starts showing it. nil when the source is free.
+local function hidden_source_limit (g, len)
+    if not g.frame.ok or g.frame.start == nil then return nil end
+    local s_end = g.frame.start + len
+    local best = nil
+    local function at (src)
+        local rel = math.max (src, s_end) - g.frame.start
+        if best == nil or rel < best then best = rel end
+    end
+    local mm = region_model (g.mr)
+    if mm then
+        for note in ARDOUR.LuaAPI.note_list (mm):iter () do
+            local t = note:time ():to_ticks ()
+            if t >= s_end then at (t) end
+        end
+    end
+    local key = region_source_key (g.region)
+    if key then
+        local me = region_key (g.region)
+        for route in Session:get_routes ():iter () do
+            local tr = route:to_track ()
+            if not tr:isnil () then
+                for r in tr:playlist ():region_list ():iter () do
+                    if region_key (r) ~= me and is_midi_region (r) and region_source_key (r) == key then
+                        local f = region_frame (r)
+                        local l = f.len or region_len_ticks (r)
+                        if f.ok and f.start + l > s_end then at (f.start) end
+                    end
+                end
+            end
+        end
+    end
+    return best
+end
+
 -- Group session-absolute values by target region and work out how far each
 -- region must grow. Raises (nothing changed yet) if a note cannot be placed.
 local function plan_groups (regs, values, track_id, what)
     local groups, order = {}, {}
+    local overflow, cut = {}, 0
     for i, v in ipairs (values) do
         local idx, why = region_index_for (regs, v.start)
         if not idx and why == "muted" then
@@ -2669,27 +2740,53 @@ local function plan_groups (regs, values, track_id, what)
         -- grow to the next bar line, not "end + 1 beat" (see bar_ceil_beats)
         if need > len then need = math.floor (bar_ceil_beats (need / TPB) * TPB + 0.5) end
         local limit = regs[idx + 1] and (regs[idx + 1].frame.pos - g.frame.pos) or nil
+        local hidden = nil
+        if need > len then
+            hidden = hidden_source_limit (g, len)
+            if hidden and hidden >= need then hidden = nil end
+            if hidden and limit and limit <= hidden then hidden = nil end
+        end
         local new_len = nil
         if need > len then
             new_len = need
             if limit and new_len > limit then new_len = limit end
+            if hidden and new_len > hidden then new_len = hidden end
             if new_len <= len then new_len = nil end
         end
         local reach = new_len or len
+        local inside, past = {}, {}
         for i, v in ipairs (grp.values) do
-            if v.start - g.frame.pos >= reach then
-                fail (string.format ("%s: a note at beat %s falls in the gap before the region at "
-                    .. "beat %s on %s, and growing the region before it would run into that region; "
-                    .. "place it inside a region or move the regions apart", what, fmt_beat (v.start),
-                    fmt_beat (regs[idx + 1].frame.pos), tostring (track_id)))
+            local s = v.start - g.frame.pos
+            if s >= reach then
+                if not hidden then
+                    fail (string.format ("%s: a note at beat %s falls in the gap before the region at "
+                        .. "beat %s on %s, and growing the region before it would run into that region; "
+                        .. "place it inside a region or move the regions apart", what, fmt_beat (v.start),
+                        fmt_beat (regs[idx + 1].frame.pos), tostring (track_id)))
+                end
+                past[#past + 1] = v
+            else
+                -- growth stopped where the source holds notes this region
+                -- hides: a tail past that point would only sound up to the
+                -- region's end, so it is cut there, as Ardour plays it
+                if hidden and s + v.length > reach then
+                    v.length = reach - s
+                    cut = cut + 1
+                end
+                inside[#inside + 1] = v
             end
         end
+        grp.values = inside
         grp.src = to_source_frame (grp.values, g.frame, track_id, what)
         grp.grow_ticks = new_len
         grp.reach = reach
-        out[#out + 1] = grp
+        if #inside > 0 then out[#out + 1] = grp end
+        if #past > 0 then
+            overflow[#overflow + 1] = { values = past, from = g.frame.pos + reach,
+                                        limit = regs[idx + 1] and regs[idx + 1].frame.pos or nil }
+        end
     end
-    return out
+    return out, overflow, cut
 end
 
 -- One journal entry's check/inverse for one region (was journal_note_edit).
@@ -2809,7 +2906,7 @@ end
 -- The region starts on the bar line at or before the earliest note, not at
 -- beat 0 (see make_midi_region_at), and ends on a bar line; `limit` (ticks)
 -- caps its end, for a region made in front of the track's first one.
-local function groups_on_new_region (route, mt, values, track_id, what, limit)
+local function groups_on_new_region (route, mt, values, track_id, what, limit, min_pos)
     local bar = math.floor (beats_per_bar () * TPB + 0.5)
     local first = nil
     for _, v in ipairs (values) do
@@ -2817,6 +2914,7 @@ local function groups_on_new_region (route, mt, values, track_id, what, limit)
     end
     local pos = 0
     if first and bar > 0 then pos = math.floor (first / bar) * bar end
+    if min_pos and pos < min_pos then pos = min_pos end
     local needed = beats_per_bar ()   -- at least one bar
     for _, v in ipairs (values) do
         local e = (needed_end_new (v) - pos) / TPB
@@ -2847,12 +2945,20 @@ local function plan_with_lead_in (route, mt, regs, values, track_id, what)
     for _, v in ipairs (values) do
         if first_pos and v.start < first_pos then early[#early + 1] = v else rest[#rest + 1] = v end
     end
-    local groups = (#rest > 0) and plan_groups (regs, rest, track_id, what) or {}
+    local groups, overflow, cut = {}, {}, 0
+    if #rest > 0 then groups, overflow, cut = plan_groups (regs, rest, track_id, what) end
     if #early > 0 then
         local lead = groups_on_new_region (route, mt, early, track_id, what, first_pos)
         table.insert (groups, 1, lead[1])
     end
-    return groups
+    -- notes past where a region could grow without showing source it hides
+    -- (see hidden_source_limit) get a region of their own from that point
+    for _, o in ipairs (overflow) do
+        local made = groups_on_new_region (route, mt, o.values, track_id, what, o.limit, o.from)
+        groups[#groups + 1] = made[1]
+    end
+    table.sort (groups, function (a, b) return a.g.frame.pos < b.g.frame.pos end)
+    return groups, { new_regions = #overflow, tails_cut = cut }
 end
 
 local function summary (groups)
@@ -2998,9 +3104,10 @@ function handlers.insert_midi_notes (args)
     local regs = midi_regions (mt)
     local groups
     local removals, replaced, near = nil, 0, 0
+    local hid = { new_regions = 0, tails_cut = 0 }
     if #regs > 0 then
-        groups = plan_with_lead_in (find_route (args.track_id), mt, regs, values,
-                                    args.track_id, "insert_midi_notes")
+        groups, hid = plan_with_lead_in (find_route (args.track_id), mt, regs, values,
+                                         args.track_id, "insert_midi_notes")
         removals, replaced, near = same_onset_removals (groups)
     else
         groups = groups_on_new_region (find_route (args.track_id), mt, values,
@@ -3013,6 +3120,7 @@ function handlers.insert_midi_notes (args)
     return { ok = true, inserted = #values, action_id = action_id, undoable = true,
              asked = asked, duplicates_in_call = collapsed, replaced_same_onset = replaced,
              replaced_near_onset = near, tails_trimmed = trimmed,
+             new_region_past_hidden = hid.new_regions, tails_cut_at_hidden = hid.tails_cut,
              region_start_beat = starts[1], regions_written = #groups,
              region_start_beats = starts, positions_verified = verified }
 end
@@ -3066,12 +3174,16 @@ function handlers.replace_midi_notes (args)
     end
 
     local groups
+    local hid = { new_regions = 0, tails_cut = 0 }
     if #regs == 0 then
         groups = groups_on_new_region (find_route (args.track_id), mt, values,
                                        args.track_id, "replace_midi_notes")
     else
-        groups = (#values > 0) and plan_with_lead_in (find_route (args.track_id), mt, regs, values,
-                                                      args.track_id, "replace_midi_notes") or {}
+        groups = {}
+        if #values > 0 then
+            groups, hid = plan_with_lead_in (find_route (args.track_id), mt, regs, values,
+                                             args.track_id, "replace_midi_notes")
+        end
     end
 
     -- what each region loses: its visible notes whose session start is in [lo, hi)
@@ -3172,6 +3284,7 @@ function handlers.replace_midi_notes (args)
     local starts, verified = summary (groups)
     return { ok = true, removed = removed, added = #values - kept, unchanged = kept,
              hidden_left = kept_hidden, tails_trimmed = trimmed,
+             new_region_past_hidden = hid.new_regions, tails_cut_at_hidden = hid.tails_cut,
              action_id = action_id, undoable = true,
              region_start_beat = starts[1], regions_written = #groups,
              region_start_beats = starts, positions_verified = verified }

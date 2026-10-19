@@ -387,14 +387,32 @@ def tail_trim_report(info) -> dict:
     hair (under a 16th note) past their region's end instead of growing the
     region a whole bar, which would have pushed every later loop copy off the
     bar grid."""
-    trimmed = int((info or {}).get("tails_trimmed") or 0)
-    if not trimmed:
-        return {}
-    return {"tails_trimmed": trimmed,
-            "tail_note": (f"{trimmed} note(s) ended less than a 16th past the end of "
-                          "their region and were shortened to end with it, so the "
-                          "region keeps its length and loop copies stay on the bar "
-                          "grid. Notes that start past the end still grow the region.")}
+    info = info or {}
+    out = {}
+    trimmed = int(info.get("tails_trimmed") or 0)
+    if trimmed:
+        out.update({"tails_trimmed": trimmed,
+                    "tail_note": (f"{trimmed} note(s) ended less than a 16th past the end of "
+                                  "their region and were shortened to end with it, so the "
+                                  "region keeps its length and loop copies stay on the bar "
+                                  "grid. Notes that start past the end still grow the region.")})
+    made = int(info.get("new_region_past_hidden") or 0)
+    cut = int(info.get("tails_cut_at_hidden") or 0)
+    if made or cut:
+        parts = []
+        if made:
+            out["new_regions"] = made
+            parts.append(f"{made} new region(s) were made for the notes past the end of a "
+                         "region that could not grow")
+        if cut:
+            out["tails_cut"] = cut
+            parts.append(f"{cut} note(s) running past that end were cut there, as they "
+                         "would only sound up to it")
+        out["region_note"] = ("; ".join(parts) + ". That region's MIDI is shared with "
+                              "another region (the other half of a split, or a copy of "
+                              "one) or holds notes trimmed off its end, and growing it "
+                              "would have brought those notes back or doubled them.")
+    return out
 
 
 @registry.register("insert_midi_notes",

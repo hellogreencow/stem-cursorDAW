@@ -411,8 +411,11 @@ local function note_eq_value(a, b)
      and a:time():to_ticks() == b:time():to_ticks() and a:length():to_ticks() == b:length():to_ticks()
 end
 
+MODEL_SOURCE_IDS = 0
 local function mkmodel()
-  local m = { notes = {} }
+  MODEL_SOURCE_IDS = MODEL_SOURCE_IDS + 1
+  -- one model per MIDI source: the id stands for the source's
+  local m = { notes = {}, _src_id = "src" .. MODEL_SOURCE_IDS }
   local function remove_note(n)
     for i, x in ipairs(m.notes) do if x == n then table.remove(m.notes, i) return true end end
     for i, x in ipairs(m.notes) do if note_eq_value(x, n) then table.remove(m.notes, i) return true end end
@@ -501,6 +504,14 @@ local function mkregion(len_samples, pos_ticks, start_ticks, len_ticks)
     isnil=function() return false end,
     model=function() return mdl end,
     midi_source=function() return { model=function() return mdl end } end,
+    -- Region:source(0):to_stateful():id():to_s() is the source's id (live
+    -- 8.12 and 9.8: the two pieces of a split give the same id, a copy a
+    -- new one)
+    source=function(self, i)
+      local id = r._model._src_id
+      return { to_stateful=function() return { id=function() return { to_s=function() return id end } end } end,
+               isnil=function() return false end }
+    end,
     _lt = len_ticks,
     _model = mdl,
   }
@@ -864,7 +875,11 @@ local function mkroute(name, kind, instrument_uri, no_panner)
        for _, x in ipairs(pl.regions) do
          for _, n in ipairs(x._model.notes) do
            local abs = x._pos + (n:time():to_ticks() - (x._start or 0))
-           if abs >= s_t and abs < e_t then w._model.notes[#w._model.notes+1] = n end
+           -- only what the region shows, moved to the bounce's own start
+           local inwin = n:time():to_ticks() >= (x._start or 0) and n:time():to_ticks() < (x._start or 0) + x._lt
+           if inwin and abs >= s_t and abs < e_t then
+             w._model.notes[#w._model.notes+1] = mknote(n:channel(), mkbeats_ticks(abs - s_t), n:length(), n:note(), n:velocity())
+           end
          end
        end
        w._opaque = false

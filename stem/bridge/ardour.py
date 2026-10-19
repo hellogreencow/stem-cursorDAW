@@ -66,6 +66,16 @@ GENERAL_MIDI_PROGRAMS = (
 )
 
 
+
+def _hidden_source_fields(r: dict) -> dict:
+    """A region that would have had to grow over notes its MIDI source holds
+    but it does not show (the other half of a split, or a trimmed-off part)
+    stays its size: new notes past its end get a region of their own, and a
+    tail running past it is cut where the region ends (see the Lua handler's
+    hidden_source_limit)."""
+    return {"new_region_past_hidden": int(r.get("new_region_past_hidden") or 0),
+            "tails_cut_at_hidden": int(r.get("tails_cut_at_hidden") or 0)}
+
 class ArdourBridge(Bridge):
     def __init__(self, osc_host: str = "127.0.0.1", osc_port: int = 3819,
                  rpc_timeout: float = 5.0):
@@ -263,7 +273,8 @@ class ArdourBridge(Bridge):
             "replaced_same_onset": int(r.get("replaced_same_onset") or 0),
             "duplicates_in_call": int(r.get("duplicates_in_call") or 0),
             "replaced_near_onset": int(r.get("replaced_near_onset") or 0),
-            "tails_trimmed": int(r.get("tails_trimmed") or 0)}
+            "tails_trimmed": int(r.get("tails_trimmed") or 0),
+            **_hidden_source_fields(r)}
         return self._record_action(r)
 
     def replace_midi_notes(self, track_id: str, notes: list,
@@ -290,7 +301,8 @@ class ArdourBridge(Bridge):
         r = self._mutate("replace_midi_notes", args)
         # tails nudged a hair past their region's end are trimmed there rather
         # than growing the region a bar (see the Lua handler)
-        self.last_replace = {"tails_trimmed": int(r.get("tails_trimmed") or 0)}
+        self.last_replace = {"tails_trimmed": int(r.get("tails_trimmed") or 0),
+                             **_hidden_source_fields(r)}
         return self._record_action(r)
 
     def set_tempo(self, bpm: float) -> str:
