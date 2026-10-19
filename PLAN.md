@@ -231,3 +231,11 @@ Phase 0/1 build lives in this repo (~/Desktop/stem), agent-first as planned:
   exports, nothing else changed; "no bass in the chorus" and its undo, and
   removing the last drum copy and its undo, checked too (LIVE_ARDOUR.md). Still
   open: add_marker takes seconds; one meter from the start; sends unreported
+- ✅ (2026-10-19) Editing after a split. Edits inside either half stay in it on
+  8.12 and 9.8, but a half that grew to fit a note showed the other half's notes
+  again (the halves share one MIDI source): a removed half came back, a moved
+  half played twice and a new note echoed in it. A region now grows only over
+  source nothing else shows; past that point new notes get their own region. On
+  8.x a new region's blank bounce now reads the range it covers (LIVE_ARDOUR.md).
+  Still open: add_marker takes seconds; one meter from the start; sends
+  unreported; replace_midi_notes doesn't de-duplicate

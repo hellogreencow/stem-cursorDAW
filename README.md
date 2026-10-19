@@ -197,7 +197,9 @@ keeps its notes, `split_region` cuts a region at a beat (so a 2-bar drop can sit
 inside a 4-bar loop copy), and `remove_region` deletes one. Each is one undo; undo
 of a remove or a split brings back the same region. A drums-only drop and "no
 bass in the chorus" were checked from exported audio on 8.12 and 9.8
-(LIVE_ARDOUR.md).
+(LIVE_ARDOUR.md). Editing one half of a split leaves the other alone, also after
+the other half is moved or removed: a region never grows over MIDI it hides, and
+notes past that point get a region of their own.
 
 `ping` reports the capabilities of whatever build you are on, so the agent can
 tell you what it cannot do before it promises it.

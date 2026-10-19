@@ -945,9 +945,68 @@ layer 1, and `get_midi_notes` read only the 8 notes below them. `split_region` a
 refused ("not inside that region").
 
 **Not covered.** Only MIDI regions were run; the tools take audio regions too (the same Ardour calls),
-untested. After a split, the two pieces read one shared MIDI model, as in Ardour's own split; an edit in one
-piece is written to that model at a time outside the other piece, so it is not heard there, but that was
-not run. A note that crosses a split point plays up to the split only. Nothing was listened to.
+untested. After a split, the two pieces read one shared MIDI model, as in Ardour's own split (edits after a
+split: next section). A note that crosses a split point plays up to the split only. Nothing was listened to.
+
+## Editing after a split, live (2026-10-19)
+
+**Why.** The two pieces of a split read one MIDI source, each showing its own part of it. A drop is a split
+and a mute, so the next thing a user says is often an edit right next to it ("end on keys, one last hit on
+beat 5", "move that half to the outro"). Whether an edit in one piece leaks into the other had not been run.
+
+**Probe** (`live/probe_halves.py`, fresh sessions `halves8` / `halves9`, track P with one note per beat 0-7,
+pitches 60-67, split at beat 4). What plays was read as a MIDI bounce of the track (`Track:bounce_range` with
+no processor), as well as with `get_midi_notes`. Results identical on 8.12 and 9.8:
+
+| Step after the split | Before the fix |
+|---|---|
+| add a note at 1.5; transpose beats 0-4; delete beats 4-8 (each then undone) | stays in its half. No leak |
+| mute the second half, add a note in the first | stays in the first half |
+| **remove the second half, add one hit at beat 5** | the first half grew to beat 8 and the 4 deleted notes came back: "notes 4 -> 9" for 1 inserted |
+| **move the second half to beat 12, add a note at beat 5** | the first half grew over the moved half's notes: 64-67 played at 4-7 **and** 12-15, and the new note played at 5 **and** 13 |
+| copy the first half to beat 16 | the copy's own source holds all 8 notes (4 hidden), so growing it later brings back the other half's |
+
+Edits inside a piece cannot leak, since a piece's notes are written at source times only it shows. The leak is
+a piece **growing** over source it did not show. Also measured: `Region:source(0):to_stateful():id():to_s()`
+reads the source id on both versions (both pieces give the same id, a copy a new one);
+`MidiRegion:midi_source(0):to_stateful():id()` read 0 or garbage.
+
+**Fix.** A region now grows only over source that holds no note start and that no other region with the same
+source shows. Past that point the new notes get a region of their own (on 8.x the same blank bounce as a
+first region), and a tail running into it is cut at the region's end. Tool results say `new_regions` /
+`tails_cut` with a `region_note` saying why. Found while doing it: on 8.x that blank bounce read `[0, len)` of
+the track, which is only blank on an empty track or before the first region. It now reads the range the new
+region will cover. A plain region (nothing hidden past its end) still grows as before.
+
+**Run with the fix** (`live/probe_halves_fixed.py`, sessions `fixa8` / `fixa9`; the same steps on the old
+bridge in `befa8` / `befa9`). Identical on 8.12 and 9.8:
+
+| Step | Plays (MIDI bounce) |
+|---|---|
+| remove second half, hit at 5 | 60-63 at 0-3, 84 at 5. Regions 0-4 and a new 4-8 holding only the hit. Undo: back to 0-4 |
+| remove second half, 2-beat note from beat 3 | no growth; the note is cut to end at beat 4, where it stopped sounding anyway (before: the region grew and the 4 removed notes came back) |
+| move second half to 12, note at 5 | 60-63 at 0-3, 84 at 5, 64-67 at 12-15 only. No echo at 13 |
+| copy first half to 16, note at 21 | copy 60-63 at 16-19, 84 at 21. The hidden 64-67 stay hidden |
+| plain region 16-24, note at 25; pickup at 15 | grows to 28; the pickup gets its own 12-16 region holding only it |
+| undo everything back through the split | the original 0-8 region and its 8 notes |
+
+From the exports (track solo, 120 bpm, dB RMS of the first 0.4 s of each beat, peak-normalised):
+
+| Beat | 4 | 5 | 6 | 7 | 12-15 |
+|---|---|---|---|---|---|
+| remove + hit, before | -11 | -8.3 (two notes) | -11 | -11 | -90 |
+| remove + hit, fixed | **-90** | -7.1 | **-90** | **-90** | -90 |
+| move + note, before | -11 | -8.3 | -11 | -11 | -11, **-8.3**, -11, -11 |
+| move + note, fixed | **-90** | -7.1 | **-90** | **-90** | -7.1 each |
+
+At beat 13 of "move + note", the band around the new note's pitch (C6, 1047 Hz) was level with the F4
+there before (63.3 vs 63.2 dB), and 16 dB under it after (51.8 vs 67.8; what is left is the F4's own third
+harmonic, 1048 Hz). Mock tests in `tests/test_split_halves.py` (bridge under the Lua mock, which now gives
+regions a source id and shifts bounced notes to the bounce's start; and the Python mock).
+
+**Not covered.** A user's own trim in Ardour leaves hidden notes past a region's end too; Stem now stops at
+them the same way, but that was only run through the mock. Growing to the left is not something Stem does.
+Audio regions untested. Nothing was listened to.
 
 ## Limits
 
