@@ -1070,6 +1070,62 @@ crash is an acoustic Black Pearl sample in an electronic kit; the riser is
 one wind patch, not a designed sweep; there is no master bus processing in
 Stem itself (the limiter is ffmpeg).
 
+## Heavy drop, live (2026-10-20)
+
+Stock Ardour 9.8 (Debian forky chroot, headless, dummy backend), the same
+LV2s as "Deep house" plus `python -m stem.kits install` from this branch
+(three kits now, with Stem's synthesized FX). Oli heard v1 and asked for "a
+heavy drop inspired by Daft Punk". 8.12 was not run for these tools.
+
+**The track.** `examples/deep_house_track.py` (v2), 119 Stem calls, 0 errors
+on the final run (earlier runs: two set_track_gain refusals on faders the
+riser automates, which led to add_riser's level arguments). 122 bpm, A
+minor, 80 bars: Intro 16, Groove 16 (kept from v1), Breakdown 8, Build 8,
+Drop 16, Outro 16. 2:39, 256k MP3 at /home/user/tab/files/stem_deep_house_v2.mp3;
+no ffmpeg processing besides the encode (the limiter is Stem's).
+
+| Mix LUFS (MP3) | Intro | Groove | Break | Build | Drop | Outro |
+|---|---|---|---|---|---|---|
+| final | -16.9 | -14.4 | -19.8 | -15.1 | -11.8 | -16.0 |
+| before the master chain | -21.6 | -18.9 | -24.7 | -19.7 | -16.9 | -20.6 |
+
+So the arrangement alone puts the breakdown 5.8 LU under the groove and the
+drop 2.0 over; the limiter, driven 3.8 dB harder in the drop (automation on
+its Input Gain), makes it 2.6. True peak -1.2 dBTP after the encode; the
+pre-master mix peaks at -2.75 dBFS (no clipping before the limiter). Build
+rises bar by bar (-22 to -15.5 dB RMS), the vacuum beat is -31.8, the drop's
+first beat -11.8.
+
+**Pump, measured from audio**: the music bus exported with the pump on and
+with its gain plugin bypassed (master chain off for both); the ratio of the
+two envelopes per 16th of a beat is the gain the pump applied: -9.6 dB on the
+kick, -3.6 after a 16th... back to 0 by the second 8th (drop, depth set 10);
+-6.0 in the groove (set 6). Measuring a pumped bus against itself alone
+reads 17 dB in the groove: the rolling bass is off the kick anyway.
+
+**Low end.** The riff (Calf Monosynth, two saws an octave apart, 24 dB
+low-pass with an envelope, Calf Saturator heavy + ZynDistortion, Stereo
+Balance mono) sounds at the written pitch (A2 peak at 110.8 Hz, the second
+oscillator at 53 Hz) and is 1.00 correlated; the mix is 0.98 under 150 Hz.
+
+**Found live.**
+- `Session:new_audio_route` needs `ARDOUR.RouteGroup ()` on 9.8 like
+  new_midi_track: a bare nil segfaulted Ardour twice.
+- Ports have no `get_connections` in Lua; what an output feeds is read with
+  `Port:connected_to` against every route's inputs. `IO:disconnect_all (nil)`
+  then `Port:connect (name)` re-routes; a new bus auto-connects to the Master.
+- A low-pass on the music bus does not take the riff out of the build (its
+  fundamental is under the cutoff): the riff needs its own gain curve there.
+- A -1.2 dB true-peak ceiling came out at -0.56 dBTP after 256k MP3; -2.0
+  gave -1.2.
+- A fresh Ardour home shows the first-run wizard and ignores `-N`; one run
+  through it (or a copied config) fixes that. The float export preset names
+  files by timespan, so the preset needs `timespan` enabled, not `label`.
+
+**Not covered.** No Lua-mock tests for the bus handlers (checked live
+only); undo of create_bus was run through the mock, not live. Nothing was
+listened to.
+
 ## Limits
 
 - Debian's builds, not the ardour.org binaries.

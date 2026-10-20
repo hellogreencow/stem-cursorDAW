@@ -1,16 +1,18 @@
-"""The deep house proof track (2026-10-20), as the Stem tool calls that made it.
+"""The deep house proof track, v2 (2026-10-20): the same intro and groove,
+then a heavy, French house build and drop, as the Stem tool calls that made it.
 
-Run against a live Ardour 9.8 session with the Stem bridge loaded
-(LIVE_ARDOUR.md "Deep house"):
+Run against a live Ardour 9.8 session with the Stem bridge loaded and the
+Debian LV2s from LIVE_ARDOUR.md ("Heavy drop") installed, plus
+`python -m stem.kits install`:
 
     python examples/deep_house_track.py
 
-122 bpm, A minor, 80 bars: Intro 16, Groove 16, Breakdown 12, Build 4,
-Drop 16, Outro 16. Every musical decision goes through a tool (no raw MIDI
-except the crash cymbals and the riser's two held notes). The gains at the
-end came from measuring solo exports of the first pass; the bass is folded
-to mono with the pump's balance plugin. Export and mastering are outside
-Stem (Ardour export, then ffmpeg to -13 LUFS).
+122 bpm, A minor, 80 bars: Intro 16, Groove 16, Breakdown 8, Build 8,
+Drop 16 (a robot lead joins for the second 8), Outro 16. Every musical and
+mixing decision goes through a tool, including the music bus, the pump, the
+drive, the riser and the master chain; the only things outside Stem are
+Ardour's export and the MP3 encode. Measured (LIVE_ARDOUR.md): groove -14.4
+LUFS, breakdown -19.8, drop -11.8, true peak -1.2 dBTP after MP3.
 """
 import json
 
@@ -31,104 +33,150 @@ def S(tool, **kw):
 
 
 BPM = 122
+def sec(beat): return beat * 60.0 / BPM
+PROG = "Am9 | Dm9 | Fmaj7 Em7 | Dm9"
 
-
-def sec(beat):
-    return beat * 60.0 / BPM
-
-# ---- the playbook and the palette
+# ---- playbooks
 g = S("get_style_guide", style="deep house")
-print("guide instruments:", json.dumps(g.get("instruments"))[:900], "missing:", g.get("missing"), flush=True)
-S("list_instruments", query="bass")
-S("list_effects")
+fh = S("get_style_guide", style="french house")
+print("fh instruments:", json.dumps(fh.get("instruments"))[:1500], "missing:", fh.get("missing"), flush=True)
+S("list_effects", query="saturat")
 S("set_tempo", bpm=BPM)
+I, F = g["instruments"], fh["instruments"]
 
-I = g["instruments"]
+# ---- tracks: the deep house parts Oli liked, plus the drop's
 S("create_midi_track", name="Drums", instrument_id=I["drums"]["instrument_id"], preset=I["drums"]["preset"])
+S("create_midi_track", name="Heavy", instrument_id=F["drums"]["instrument_id"], preset=F["drums"]["preset"])
 S("create_midi_track", name="Bass", instrument_id=I["bass"]["instrument_id"], preset=I["bass"]["preset"])
+S("create_midi_track", name="Riff", instrument_id=F["bass"]["instrument_id"], preset=F["bass"]["preset"])
 S("create_midi_track", name="Keys", instrument_id=I["keys"]["instrument_id"], preset=I["keys"]["preset"])
-S("create_midi_track", name="Organ", instrument_id=I["organ"]["instrument_id"], preset=I["organ"]["preset"])
+S("create_midi_track", name="Stabs", instrument_id=F["stabs"]["instrument_id"], preset=F["stabs"]["preset"])
+S("create_midi_track", name="Lead", instrument_id=F["lead"]["instrument_id"], preset=F["lead"]["preset"])
 S("create_midi_track", name="Pad", instrument_id=I["pad"]["instrument_id"], preset=I["pad"]["preset"])
-S("create_midi_track", name="Riser", instrument_id=I["riser"]["instrument_id"], preset=I["riser"]["preset"])
+S("create_midi_track", name="Riser", instrument_id=F["noise"]["instrument_id"], preset=F["noise"]["preset"])
+S("create_midi_track", name="Glide", instrument_id=F["pitch_riser"]["instrument_id"], preset=F["pitch_riser"]["preset"])
 
-# ---- drums, section by section
+# the riff bass: Calf Monosynth set up from the playbook's sound_setup
+for p, v in fh["sound_setup"]["bass"].items():
+    S("set_plugin_parameter", track_id="Riff", plugin=0, parameter=p, value=v)
+for p, v in {"Osc1 Wave": 0, "Osc2 Wave": 0, "O1<>2 Detune": 22, "Filter": 1, "Cutoff": 600,
+             "Resonance": 2.5, "Env->Cutoff": 0, "Volume": 0.5}.items():
+    S("set_plugin_parameter", track_id="Glide", plugin=0, parameter=p, value=v)
+
+# ---- drums: deep house kit for intro / groove / breakdown / outro
 S("insert_drum_pattern", track_id="Drums", style="deep_house_minimal", bars=8, start_beat=0, seed=1)
 S("insert_drum_pattern", track_id="Drums", style="deep_house", bars=8, start_beat=32, seed=2)
 S("insert_drum_pattern", track_id="Drums", style="deep_house", bars=16, start_beat=64, seed=3)
 S("humanize", track_id="Drums", start_beat=64, end_beat=128, timing_beats=0.012, velocity=4, seed=7, lock_pitches=[35, 36])
-S("insert_drum_pattern", track_id="Drums", style="deep_house_break", bars=12, start_beat=128, seed=4)
-S("insert_drum_pattern", track_id="Drums", style="house_build", bars=4, start_beat=176, seed=5)
-S("insert_drum_pattern", track_id="Drums", style="deep_house_shuffle", bars=16, start_beat=192, seed=6)
-S("insert_midi_notes", track_id="Drums", notes=[{"pitch": 49, "start_beat": 192, "length_beats": 2, "velocity": 96, "channel": 9},
-                                                 {"pitch": 49, "start_beat": 256, "length_beats": 2, "velocity": 80, "channel": 9}])
+S("insert_drum_pattern", track_id="Drums", style="french_house_break", bars=8, start_beat=128, seed=4)
 S("insert_drum_pattern", track_id="Drums", style="deep_house", bars=8, start_beat=256, seed=8)
 S("insert_drum_pattern", track_id="Drums", style="deep_house_minimal", bars=8, start_beat=288, seed=9)
+S("insert_midi_notes", track_id="Drums", notes=[{"pitch": 49, "start_beat": 256, "length_beats": 2, "velocity": 84, "channel": 9}])
+# heavy kit: the roll, then the drop
+S("insert_drum_pattern", track_id="Heavy", style="snare_roll", bars=8, start_beat=160, velocity_scale=0.6)
+S("insert_drum_pattern", track_id="Heavy", style="french_house", bars=16, start_beat=192, seed=12)
+S("insert_midi_notes", track_id="Heavy", notes=[
+    {"pitch": 55, "start_beat": 188, "length_beats": 4, "velocity": 110, "channel": 9},   # reverse crash into the one
+    {"pitch": 57, "start_beat": 192, "length_beats": 2, "velocity": 120, "channel": 9},   # impact
+    {"pitch": 49, "start_beat": 192, "length_beats": 2, "velocity": 112, "channel": 9},   # electronic crash
+    {"pitch": 55, "start_beat": 220, "length_beats": 4, "velocity": 90, "channel": 9},
+    {"pitch": 49, "start_beat": 224, "length_beats": 2, "velocity": 104, "channel": 9}])
+# weight: a second, sub-heavy kick under the punchy one on every beat of the drop
+S("insert_midi_notes", track_id="Heavy", notes=[{"pitch": 35, "start_beat": 192 + i, "length_beats": 0.25, "velocity": 104, "channel": 9} for i in range(64)])
 
-# ---- keys: stabs that open up, close for the breakdown, open into the drop
+# ---- keys (kept from v1), pad
 S("insert_chords", track_id="Keys", chords="Am9 | Dm9", rhythm="stabs", push=True, repeat_to_bars=24, start_beat=32, velocity=84)
-S("insert_chords", track_id="Keys", chords="Fmaj7 | Em7 | Dm9 | Am9", rhythm="deep", repeat_to_bars=12, start_beat=128, velocity=78)
-S("insert_chords", track_id="Keys", chords="Dm9 | Dm9 | E7#9 | E7#9", rhythm="pulse8", repeat_to_bars=4, start_beat=176, velocity=80, gate=0.7)
-S("insert_chords", track_id="Keys", chords="Am9 | Dm9 | Fmaj7 Em7 | Dm9", rhythm="stabs", push=True, repeat_to_bars=16, start_beat=192, velocity=88)
+S("insert_chords", track_id="Keys", chords="Fmaj7 | Em7 | Dm9 | Am9", rhythm="deep", repeat_to_bars=8, start_beat=128, velocity=78)
+S("insert_chords", track_id="Keys", chords="Dm9 | Dm9 | E7#9 | E7#9", rhythm="pulse8", repeat_to_bars=8, start_beat=160, velocity=62, gate=0.6)
+S("insert_chords", track_id="Keys", chords=PROG, rhythm="stabs", push=True, repeat_to_bars=16, start_beat=192, velocity=80)
 S("insert_chords", track_id="Keys", chords="Am9 | Dm9", rhythm="deep", repeat_to_bars=16, start_beat=256, velocity=76)
 S("humanize", track_id="Keys", timing_beats=0.008, velocity=6, seed=11)
+S("insert_chords", track_id="Pad", chords="Fmaj7 | Em7 | Dm9 | Am9 | Dm9 | Dm9 | E7#9 | E7#9 | Dm9 | Dm9 | E7#9 | E7#9", rhythm="sustain", start_beat=128, velocity=86, low=52, high=76)
 
-# ---- bass: rolling line locked to the kick
+# ---- basses: the rolling line for the groove and outro; the riff for build and drop
 S("insert_bassline", track_id="Bass", chords="Am9 | Dm9", style="deep_house", octave=1, repeat_to_bars=16, start_beat=64)
-S("insert_bassline", track_id="Bass", chords="Fmaj7 | Em7 | Dm9 | Am9", style="sub", octave=1, repeat_to_bars=8, start_beat=144)
-S("insert_bassline", track_id="Bass", chords="Am9 | Dm9 | Fmaj7 Em7 | Dm9", style="deep_house", octave=1, repeat_to_bars=16, start_beat=192)
 S("insert_bassline", track_id="Bass", chords="Am9 | Dm9", style="deep_house", octave=1, repeat_to_bars=8, start_beat=256)
+S("insert_bassline", track_id="Riff", chords="Dm9 | Dm9 | E7#9 | E7#9", style="french_riff", octave=2, repeat_to_bars=8, start_beat=160)
+S("insert_bassline", track_id="Riff", chords=PROG, style="french_riff", octave=2, repeat_to_bars=16, start_beat=192)
 
-# ---- the extra layer for the drop: organ chops on the off-beats
-S("insert_chords", track_id="Organ", chords="Am9 | Dm9 | Fmaj7 Em7 | Dm9", rhythm="offbeat", gate=0.55, low=55, high=76, repeat_to_bars=16, start_beat=192, velocity=100)
+# ---- saw chops and the robot lead
+S("insert_chords", track_id="Stabs", chords=PROG, rhythm="chop", repeat_to_bars=8, start_beat=192, velocity=104, low=57, high=81, gate=0.85)
+S("insert_chords", track_id="Stabs", chords=PROG, rhythm="anthem", repeat_to_bars=8, start_beat=224, velocity=106, low=57, high=81, gate=0.9)
+motif = [(69, 0.0, 0.5), (72, 0.75, 0.25), (76, 1.5, 0.5), (74, 2.5, 0.25), (72, 3.0, 0.5), (69, 3.5, 0.4),
+         (76, 4.0, 0.75), (74, 5.0, 0.25), (72, 5.5, 0.5), (71, 6.25, 0.25), (69, 6.5, 1.25)]
+lead = []
+for k in range(4):
+    for p, st, ln in motif:
+        if k == 3 and st >= 6.0:
+            p = 79 if st == 6.25 else 81           # the last phrase answers up high
+        lead.append({"pitch": p, "start_beat": 224 + k * 8 + st, "length_beats": ln, "velocity": 100 + (6 if st == 0 else 0)})
+S("insert_midi_notes", track_id="Lead", notes=lead)
 
-# ---- pad and riser for the breakdown and build
-S("insert_chords", track_id="Pad", chords="Fmaj7 | Em7 | Dm9 | Am9 | Fmaj7 | Em7 | Dm9 | Am9 | Fmaj7 | Em7 | Dm9 | Dm9 | Dm9 | Dm9 | E7#9 | E7#9", rhythm="sustain", start_beat=128, velocity=86, low=52, high=76)
-S("insert_midi_notes", track_id="Riser", notes=[{"pitch": 57, "start_beat": 176, "length_beats": 16, "velocity": 100},
-                                                 {"pitch": 64, "start_beat": 176, "length_beats": 16, "velocity": 100}])
+# ---- the riser: designed sweep, cut on the one
+S("add_riser", track_id="Riser", start_beat=160, end_beat=192, pitch_track_id="Glide", from_pitch=45, rise_semitones=24, from_db=-26, noise_db=3, pitch_db=-15)
 
-# ---- movement
-S("add_filter_sweep", track_id="Keys", kind="lowpass", resonance=1.6, sweeps=[
-    {"start_beat": 32, "end_beat": 64, "from_hz": 300, "to_hz": 18000},
-    {"start_beat": 128, "end_beat": 144, "from_hz": 18000, "to_hz": 450},
-    {"start_beat": 176, "end_beat": 192, "from_hz": 450, "to_hz": 18000},
-    {"start_beat": 256, "end_beat": 320, "from_hz": 18000, "to_hz": 600}])
-S("add_filter_sweep", track_id="Keys", kind="lowpass", resonance=1.6, curve="ease_in", sweeps=[
-    {"start_beat": 176, "end_beat": 192, "from_hz": 450, "to_hz": 18000}])
-S("add_filter_sweep", track_id="Pad", kind="lowpass", resonance=1.2, sweeps=[
-    {"start_beat": 128, "end_beat": 160, "from_hz": 700, "to_hz": 5000},
-    {"start_beat": 176, "end_beat": 192, "from_hz": 5000, "to_hz": 16000}])
-S("add_filter_sweep", track_id="Riser", kind="highpass", resonance=2.5, curve="ease_in", sweeps=[
-    {"start_beat": 176, "end_beat": 192, "from_hz": 150, "to_hz": 7000}])
-S("write_automation", track_id="Riser", parameter="gain", points=[
-    {"beat": 176, "value": -30}, {"beat": 191.9, "value": 0}, {"beat": 192.0, "value": -90}])
-S("add_sidechain_pump", track_id="Bass", start_beat=64, end_beat=320, depth_db=5, release_beats=0.5, kick_track_id="Drums")
-S("add_sidechain_pump", track_id="Keys", start_beat=32, end_beat=320, depth_db=7, release_beats=0.6, kick_track_id="Drums")
-S("add_sidechain_pump", track_id="Organ", start_beat=192, end_beat=256, depth_db=8, release_beats=0.6, kick_track_id="Drums")
-
-# ---- space
+# ---- sound design on the parts
+S("add_drive", track_id="Riff", amount="heavy", distort=True)
+S("add_effect", track_id="Riff", effect_id="Stereo Balance Control")
+S("set_plugin_parameter", track_id="Riff", plugin="Stereo Balance Control", parameter="Channel Assignment", value=4)
+S("write_automation", track_id="Riff", parameter="plugin", plugin=0, plugin_parameter="Cutoff", points=[
+    {"beat": 192, "value": 380}, {"beat": 208, "value": 1100}, {"beat": 223.9, "value": 420},
+    {"beat": 240, "value": 1600}, {"beat": 255.9, "value": 520}])
+S("add_effect", track_id="Stabs", effect_id="Calf Phaser")
+S("set_plugin_parameter", track_id="Stabs", plugin="Calf Phaser", parameter="Mod rate", value=0.18)
+S("set_plugin_parameter", track_id="Stabs", plugin="Calf Phaser", parameter="Amount", value=0.8)
+S("add_filter_sweep", track_id="Stabs", kind="lowpass", resonance=1.8, sweeps=[
+    {"start_beat": 192, "end_beat": 208, "from_hz": 2200, "to_hz": 16000},
+    {"start_beat": 208, "end_beat": 224, "from_hz": 16000, "to_hz": 3500},
+    {"start_beat": 224, "end_beat": 240, "from_hz": 3500, "to_hz": 18000},
+    {"start_beat": 240, "end_beat": 256, "from_hz": 18000, "to_hz": 5000}])
+S("add_effect", track_id="Lead", effect_id="Stereo Balance Control")
+S("set_plugin_parameter", track_id="Lead", plugin="Stereo Balance Control", parameter="Channel Assignment", value=4)
+S("add_effect", track_id="Lead", effect_id="urn:ardour:a-delay")
+S("set_plugin_parameter", track_id="Lead", plugin="ACE Delay", parameter="Sync BPM", value=1)
+S("set_plugin_parameter", track_id="Lead", plugin="ACE Delay", parameter="Divisor", value=3)
+S("set_plugin_parameter", track_id="Lead", plugin="ACE Delay", parameter="Dotted", value=1)
+S("set_plugin_parameter", track_id="Lead", plugin="ACE Delay", parameter="Dry/Wet", value=20)
 S("add_effect", track_id="Keys", effect_id="urn:dragonfly:room")
 S("set_plugin_parameter", track_id="Keys", plugin="Dragonfly Room Reverb", parameter="Decay", value=1.8)
-S("set_plugin_parameter", track_id="Keys", plugin="Dragonfly Room Reverb", parameter="Late Level", value=28)
 S("set_plugin_parameter", track_id="Keys", plugin="Dragonfly Room Reverb", parameter="Low Cut", value=150)
-S("add_effect", track_id="Organ", effect_id="urn:ardour:a-delay")
-S("set_plugin_parameter", track_id="Organ", plugin="ACE Delay", parameter="Sync BPM", value=1)
-S("set_plugin_parameter", track_id="Organ", plugin="ACE Delay", parameter="Divisor", value=3)
-S("set_plugin_parameter", track_id="Organ", plugin="ACE Delay", parameter="Dotted", value=1)
-S("set_plugin_parameter", track_id="Organ", plugin="ACE Delay", parameter="Dry/Wet", value=22)
-S("set_plugin_parameter", track_id="Organ", plugin="ACE Delay", parameter="Feedback", value=35)
-S("add_effect", track_id="Organ", effect_id="urn:dragonfly:room")
-S("set_plugin_parameter", track_id="Organ", plugin="Dragonfly Room Reverb", parameter="Low Cut", value=200)
 S("add_effect", track_id="Pad", effect_id="Dragonfly Hall Reverb")
 S("add_effect", track_id="Riser", effect_id="Dragonfly Hall Reverb")
+S("add_compressor", track_id="Heavy", character="punch")
+S("add_drive", track_id="Heavy", amount="warm")
 
-# ---- starting balance (refined from measured stems)
-for t, db in {"Bass": 1.5, "Keys": -10, "Organ": -2, "Pad": -9}.items():   # from measured stems
+# ---- the music bus: everything melodic, filtered, driven, glued, pumped
+S("create_bus", name="Music", tracks=["Bass", "Riff", "Keys", "Stabs", "Lead", "Pad"])
+S("add_filter_sweep", track_id="Music", kind="lowpass", resonance=3.5, sweeps=[
+    {"start_beat": 128, "end_beat": 160, "from_hz": 18000, "to_hz": 1400},
+    {"start_beat": 160, "end_beat": 191.9, "from_hz": 1400, "to_hz": 240},
+    {"start_beat": 191.95, "end_beat": 192.0, "from_hz": 240, "to_hz": 18000},
+    {"start_beat": 288, "end_beat": 320, "from_hz": 18000, "to_hz": 700}])
+S("add_drive", track_id="Music", amount="gritty")
+S("add_compressor", track_id="Music", character="glue")
+S("add_sidechain_pump", track_id="Music", kick_track_id="Drums", start_beat=32, end_beat=128, depth_db=6, release_beats=0.6)
+S("add_sidechain_pump", track_id="Music", kick_track_id="Heavy", start_beat=192, end_beat=256, depth_db=10, release_beats=0.55)
+S("add_sidechain_pump", track_id="Music", kick_track_id="Drums", start_beat=256, end_beat=320, depth_db=6, release_beats=0.6)
+# the vacuum: the last beat before the drop
+S("write_automation", track_id="Music", parameter="gain", points=[
+    {"beat": 126, "value": 0}, {"beat": 128, "value": -4.5}, {"beat": 160, "value": -4.5},
+    {"beat": 190.98, "value": 0}, {"beat": 191.0, "value": -30}, {"beat": 191.97, "value": -30}, {"beat": 192.0, "value": 0}])
+
+# ---- balance (first pass; refined from measured stems)
+for t, db in {"Bass": 1.5, "Keys": -10, "Pad": -12, "Stabs": -12, "Lead": -7, "Heavy": -1.5}.items():
     S("set_track_gain", track_id=t, gain_db=db)
 
-S("set_plugin_parameter", track_id="Bass", plugin="Stereo Balance Control", parameter="Channel Assignment", value=4)  # mono bass
+# the riff: held back under the build's closing filter, full in the drop
+S("write_automation", track_id="Riff", parameter="gain", points=[
+    {"beat": 160, "value": -6}, {"beat": 191.9, "value": -1}, {"beat": 192, "value": 5}, {"beat": 256, "value": 5}])
+S("add_master_chain", drive_db=4.0)
+# the drop slams: the limiter is driven 4.5 dB harder for its 16 bars
+S("write_automation", track_id="Master", parameter="plugin", plugin="x42-dpl - Digital Peak Limiter Stereo", plugin_parameter="Input Gain", points=[
+    {"beat": 0, "value": 4}, {"beat": 191.95, "value": 4}, {"beat": 192, "value": 7.8}, {"beat": 255.95, "value": 7.8}, {"beat": 256, "value": 4}])
 
-# ---- markers
-for name, beat in (("Intro", 0), ("Groove", 64), ("Breakdown", 128), ("Build", 176), ("Drop", 192), ("Outro", 256)):
+# a short fade at the very end
+S("write_automation", track_id="Master", parameter="gain", points=[
+    {"beat": 312, "value": 0}, {"beat": 320, "value": -12}, {"beat": 323.5, "value": -90}])
+for name, beat in (("Intro", 0), ("Groove", 64), ("Breakdown", 128), ("Build", 160), ("Drop", 192), ("Outro", 256)):
     S("add_marker", name=name, position_seconds=sec(beat))
-
 print(len(CALLS), "tool calls")
