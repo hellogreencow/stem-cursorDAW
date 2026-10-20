@@ -54,7 +54,8 @@ STYLES = {
             "to ~400 Hz with resonance ~2, then opens over the build (curve ease_in)",
             "build: house_build clap roll for 4 bars, riser (noise + high-pass sweep up), "
             "the last beat empty, then everything back on the 1",
-            "add_effect reverb (Dragonfly Room, Decay 1.5-2.5 s) on keys/pad; a synced "
+            "add_effect reverb (Dragonfly Room Reverb, Decay 1.5-2.5 s, Low Cut 150) on keys, "
+            "Dragonfly Hall Reverb on pad and riser; a synced "
             "delay (ACE Delay, Sync BPM on, Divisor 3 for dotted 8ths) on the organ",
         ],
         "arrangement": [
@@ -72,7 +73,10 @@ STYLES = {
             "balance": "kick and bass lead (bass 0-3 LU under the drums), keys 4-6 LU under, "
                        "hats never the loudest thing above 5 kHz",
             "low_end": "one bass in the sub register; pads and keys stay above ~150 Hz "
-                       "(rootless voicings from D3 up)",
+                       "(rootless voicings from D3 up); fold the bass to mono: "
+                       "set_plugin_parameter Stereo Balance Control 'Channel Assignment' = 4 "
+                       "(the pump's plugin; measured: zyn's analog bass is 0.91 correlated "
+                       "below 150 Hz, mono after)",
         },
     },
 }

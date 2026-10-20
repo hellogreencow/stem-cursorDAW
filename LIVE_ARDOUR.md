@@ -1008,6 +1008,68 @@ regions a source id and shifts bounced notes to the bounce's start; and the Pyth
 them the same way, but that was only run through the mock. Growing to the left is not something Stem does.
 Audio regions untested. Nothing was listened to.
 
+## Deep house, live (2026-10-20)
+
+Stock Ardour 9.8 (Debian forky chroot, headless, dummy backend), with
+zynaddsubfx-lv2, setbfree, mda-lv2, calf-plugins, x42-plugins,
+dragonfly-reverb-lv2, drumkv1-lv2 and hydrogen-drumkits installed, and the
+two Stem house kits written by `python -m stem.kits install`.
+
+**The proof track.** `examples/deep_house_track.py` is the run as tool
+calls: 122 bpm, A minor, 80 bars (Intro 16, Groove 16, Breakdown 12, Build 4,
+Drop 16, Outro 16, one marker each), 79 Stem calls (3 refused with a clear
+reason and redone: two Dragonfly Hall ids I guessed wrong, and a fixed gain
+on a track whose fader follows a curve). Measured from float exports, then
+mastered with ffmpeg (high-pass 25 Hz, +6 dB into a peak limiter that touches
+0.2 % of samples by more than 1 dB): 2:39, -13.1 LUFS, -1.9 dBTP, LRA 5.8,
+no interior silence. Nobody has listened to it by ear.
+
+| Stem LUFS | Intro | Groove | Break | Build | Drop | Outro |
+|---|---|---|---|---|---|---|
+| Drums | -22.0 | -20.8 | -23.1 | -26.9 | -20.0 | -22.0 |
+| Bass | | -21.2 | -23.2 | | -20.9 | -20.8 |
+| Keys | -25.9 | -27.3 | -21.8 | -23.9 | -26.4 | -26.7 |
+| Organ | | | | | -27.6 | |
+| Pad | | | -24.3 | -24.3 | | |
+| Mix | -21.2 | -17.4 | -17.4 | -19.5 | -16.6 | -19.1 |
+
+In the mix, 20-120 Hz carries the most energy in every section with drums
+(2-3 dB under the total), 5-20 kHz sits 9-12 dB under it (hats not harsh),
+and below 150 Hz L/R correlate at 1.00 once the bass is folded to mono (it
+was 0.91: zyn's analog bass is slightly stereo).
+
+**Found live.**
+- `Session:simple_export()` uses the "CD (Red Book)" preset, which
+  **normalizes every file to 0 dBFS**. Every solo stem came out peaking at
+  1.0, so levels compared between exports were meaningless. Exports now use
+  a preset on Ardour's "BWAV 32float Export" format (no normalize); balances
+  measured from earlier harness exports should be read with that in mind.
+- Presets that sound an octave off (measured by exporting one note and
+  finding its fundamental): MDA JX10 basses -24, DX10 Sine Bass -24, synthv1
+  default -24, zyn Soft Saw Bass -24, zyn Basic Thick Bass -12, setBfree
+  default -12 (16' drawbar), Calf Organ Std Jimmy -12, Calf Monosynth Fat
+  Bass +12. `stem/sounds.py` holds them; the generators write those sounds
+  shifted and say so; `create_midi_track` reports it.
+- drumkv1 presets load through `state:state` (the base64 kit XML) plus port
+  values; DEF1_VELOCITY defaults to 0.2, which flattens ghost notes, so the
+  Stem kits set 0.7 and turn note-offs off.
+- A closed hat on the same 16th as an open hat (one choke group) cuts it
+  dead; the grooves never put them together.
+- The humanize bug from 2026-10-19 (an early downbeat kick made a 1-bar
+  region and the loop copies lost it) is fixed: after humanizing bars 17-32
+  with timing ±0.012 beats and the kick locked, the drum track is still one
+  region, 256 kicks, all on the grid.
+- Filter sweeps (Calf Filter "Frequency", log-spaced points) and the pump
+  (x42 Stereo Balance "Trim/Gain [dB]" ducked on each kick) were checked
+  earlier the same day: the sweep raised energy above 2 kHz by ~20 dB, the
+  pump ducks ~9 dB per beat.
+
+**Still basic or off.** The keys (MDA ePiano) have almost nothing above
+2 kHz, warm but dull; the breakdown measures as loud as the groove; the
+crash is an acoustic Black Pearl sample in an electronic kit; the riser is
+one wind patch, not a designed sweep; there is no master bus processing in
+Stem itself (the limiter is ffmpeg).
+
 ## Limits
 
 - Debian's builds, not the ardour.org binaries.

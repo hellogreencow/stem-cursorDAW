@@ -125,6 +125,27 @@ and 9.x alike: fades, swells, drop-outs and auto-pan sweeps, placed by beat
 on Ardour's own fader and pan lanes. They work on audio tracks and buses too,
 and -1 is left: checked against exported audio.
 
+Plugin parameters can be automated too (`write_automation` with
+`parameter="plugin"`), and effects added and set (`list_effects`,
+`add_effect`, `get_plugins`, `set_plugin_parameter`, all undoable).
+`add_filter_sweep` puts a Calf Filter on a track and draws log-spaced
+low-pass or high-pass sweeps; `add_sidechain_pump` ducks a track on every
+kick of another one (x42 Stereo Balance on the gain). Checked live on 9.8.
+
+Deep house and its cousins have their own tools. `get_style_guide("deep
+house")` returns tempo, swing, progressions, the installed instruments and
+presets to load for each part, the movement and an arrangement.
+`insert_drum_pattern` has a `deep_house` family with swing, velocity
+dynamics, 8-bar phrasing, `parts`/`exclude`, a breakdown style and a build
+roll. `insert_chords` voices chord symbols (`Am9 | Dm9 | Fmaj7#11`)
+rootless in the mid range with voice leading, as stabs, off-beat chops, pads
+or pushed changes. `insert_bassline` takes the same symbols with `deep_house`,
+`offbeat`, `rolling`, `octave` and `sub` lines that stay off the kick. Sounds
+known to play an octave away from the written note (MDA JX10/DX10 basses,
+setBfree) are written shifted. `python -m stem.kits install` writes two
+electronic house kits for drumkv1 from `hydrogen-drumkits`.
+`examples/deep_house_track.py` is the whole proof track as tool calls.
+
 Tempo changes keep the music on its beats. `set_tempo` puts every volume and
 pan curve back on its beats where Ardour leaves it in seconds (gain lanes on
 8.x and 9.x, pan lanes on 9.x), and undo puts them back again. Notes, regions
