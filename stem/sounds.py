@@ -83,6 +83,49 @@ ROLE_PICKS = {
     "fx": [
         (ZYN, "Noises: 0006-Wind.xiz", "swelling noise: put a filter sweep on it for a riser"),
     ],
+    # French house roles (2026-10-20, measured from Ardour 9.8 exports of one
+    # 4-bar stab pattern per candidate: band energy, decay, L/R correlation)
+    "french_kit": [
+        (DRUMKV1, "Stem French House Kit", "loud 56 Hz kick with a mid punch, big clap, tight "
+                                          "roll snare, electronic crash, reverse crash, impact"),
+        (DRUMKV1, "Stem Classic House Kit", "punchy house kit"),
+    ],
+    "saw_bass": [
+        (CALF_MONO, None, "mono saw synth with a filter envelope: set Osc1/Osc2 Sawtooth, "
+                          "24 dB low-pass, high resonance, short decay (FRENCH_BASS), then "
+                          "add_drive heavy + distort for the gritty riff"),
+        (ZYN, "Bass: 0003-Bass 3 _analog_.xiz", "softer analog bass if Calf is missing"),
+    ],
+    "saw_stabs": [
+        (ZYN, "Collection: 0034-Hard Saw.xiz", "thick, wide detuned saw (L/R 0.52) that "
+                                               "sustains: chopped chords, filter house loop"),
+        (ZYN, "Brass: 0066-Fat Brass.xiz", "brightest (air above 10 kHz), snappy 65 ms "
+                                           "decay: punchy stabs"),
+        (ZYN, "Collection: 0014-Super Square.xiz", "loudest, thick square stack"),
+    ],
+    "robot_lead": [
+        (ZYN, "Collection: 0035-Voiced Saw.xiz", "a saw through a formant (vowel) filter, energy "
+                                                 "at 1-5 kHz and nothing above: the robot/talkbox "
+                                                 "colour; it is very wide, fold it to mono"),
+    ],
+    "pitch_riser": [
+        (CALF_MONO, None, "saw that glides (add_riser sets legato + portamento)"),
+    ],
+}
+
+#: Calf Monosynth set up as a French house riff bass: two saws an octave
+#: apart (the lower one for weight), 24 dB low-pass with resonance, a fast
+#: filter envelope for the bite, a little glide only between legato notes.
+#: Parameter names as Calf reports them; set each with set_plugin_parameter
+#: on plugin 0.
+FRENCH_BASS = {
+    "Osc1 Wave": 0, "Osc2 Wave": 0, "Osc2 Transpose": -12, "O1<>2 Detune": 12,
+    "O1<>2 Mix": 0.45, "Filter": 1, "Cutoff": 420, "Resonance": 3.2,
+    "Env->Cutoff": 5200, "Env->Res": 0.3, "EG1 Attack": 1, "EG1 Decay": 190,
+    "EG1 Sustain": 0.18, "EG1 Release": 60, "Vel->Filter": 0.6, "Vel->Amp": 0.4,
+    "Legato Mode": 0, "Portamento": 1, "Volume": 0.6,
+    "EG2 Attack": 1, "EG2 Decay": 300, "EG2 Sustain": 0.8, "Release": 50,
+    "LFO1->Pitch": 0,
 }
 
 

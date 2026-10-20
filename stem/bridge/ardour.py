@@ -76,6 +76,22 @@ def _hidden_source_fields(r: dict) -> dict:
     return {"new_region_past_hidden": int(r.get("new_region_past_hidden") or 0),
             "tails_cut_at_hidden": int(r.get("tails_cut_at_hidden") or 0)}
 
+
+def _as_list(v):
+    """A Lua array arrives as a list, an empty Lua table as {}; None stays None."""
+    if v is None:
+        return None
+    if isinstance(v, dict):
+        return list(v.values())
+    return list(v)
+
+
+def _bus(b: dict) -> dict:
+    b = dict(b)
+    for k in ("plugins", "inputs", "feeds"):
+        b[k] = _as_list(b.get(k)) or []
+    return b
+
 class ArdourBridge(Bridge):
     def __init__(self, osc_host: str = "127.0.0.1", osc_port: int = 3819,
                  rpc_timeout: float = 5.0):
@@ -172,7 +188,8 @@ class ArdourBridge(Bridge):
                                     muted=t.get("muted", False),
                                     soloed=bool(t.get("soloed", False)),
                                     gain_db=t.get("gain_db", 0.0),
-                                    pan=pan, plugins=plugins))
+                                    pan=pan, plugins=plugins,
+                                    output=_as_list(t.get("output"))))
         markers = r.get("markers") or []
         if isinstance(markers, dict):
             markers = list(markers.values())
@@ -181,7 +198,8 @@ class ArdourBridge(Bridge):
             meter=r.get("meter") or "4/4",
             sample_rate=r.get("sample_rate", 48000),
             tracks=tracks, markers=markers,
-            playhead_seconds=r.get("playhead_seconds", 0.0))
+            playhead_seconds=r.get("playhead_seconds", 0.0),
+            buses=[_bus(b) for b in _as_list(r.get("buses")) or []])
 
     def get_midi_notes(self, track_id: str) -> list:
         r = self._call("get_midi_notes", {"track_id": track_id})
@@ -459,6 +477,25 @@ class ArdourBridge(Bridge):
         return out
 
     # ---- effect plugins ----
+    def create_bus(self, name: str, tracks: Optional[list] = None) -> dict:
+        r = self._mutate("create_bus", {"name": name, "tracks": list(tracks or [])})
+        out = dict(r)
+        out["action_id"] = self._record_action(r)
+        out["tracks"] = _as_list(out.get("tracks")) or []
+        out["feeds"] = _as_list(out.get("feeds")) or []
+        return out
+
+    def route_to_bus(self, tracks: list, bus_id: str) -> dict:
+        r = self._mutate("route_to_bus", {"tracks": list(tracks), "bus_id": bus_id})
+        out = dict(r)
+        out["action_id"] = self._record_action(r)
+        out["tracks"] = _as_list(out.get("tracks")) or []
+        return out
+
+    def get_buses(self) -> list:
+        r = self._call("get_buses", {})
+        return [_bus(b) for b in _as_list(r.get("buses")) or []]
+
     def list_effects(self) -> list:
         r = self._call("list_effects", {})
         return list(r.get("effects") or [])

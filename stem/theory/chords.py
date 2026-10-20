@@ -221,6 +221,15 @@ CHORD_RHYTHMS = {
     # sparse, syncopated: lets the bass and hats breathe
     "syncopated": [(0.0, 0.5, 1.0), (1.5, 0.5, 0.88), (2.75, 0.5, 0.9)],
     "pulse8": [(i * 0.5, 0.35, 1.0 if i % 2 == 0 else 0.8) for i in range(8)],
+    # the chopped disco loop of filter house: short 16th-syncopated hits
+    # that leave the kick's downbeats to the kick (pump it hard)
+    "chop": [(0.0, 0.2, 1.0), (0.5, 0.2, 0.82), (0.75, 0.2, 0.9), (1.25, 0.2, 0.86),
+             (1.75, 0.2, 0.92), (2.5, 0.2, 0.86), (3.0, 0.2, 0.96), (3.5, 0.2, 0.82),
+             (3.75, 0.2, 0.88)],
+    # big French house stabs: the one, the a of 1, the & of 2, then a held
+    # push into the next bar
+    "anthem": [(0.0, 0.3, 1.0), (0.75, 0.25, 0.86), (1.5, 0.3, 0.94),
+               (2.5, 0.3, 0.9), (3.25, 0.7, 0.96)],
 }
 
 

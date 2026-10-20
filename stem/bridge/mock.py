@@ -95,6 +95,42 @@ MOCK_EFFECTS = {
         "params": [("Sync BPM", 0.0, 1.0, 0.0, False), ("Divisor", 1.0, 48.0, 4.0, False),
                    ("Dry/Wet", 0.0, 100.0, 50.0, False), ("Feedback", 0.0, 100.0, 20.0, False),
                    ("LPF", 20.0, 20000.0, 6000.0, True)]},
+    # the producer-move plugins of stem/tools/mixing.py, with the parameter
+    # names and ranges Ardour 9.8 reported for them live (2026-10-20)
+    "http://calf.sourceforge.net/plugins/Saturator": {
+        "name": "Calf Saturator", "creator": "Calf Studio Gear", "category": "Distortion Plugin",
+        "params": [("Input Gain", 0.015625, 64.0, 1.0, True), ("Output Gain", 0.015625, 64.0, 1.0, True),
+                   ("Mix", 0.0, 1.0, 1.0, False), ("Saturation", 0.1, 10.0, 5.0, True),
+                   ("Blend", -10.0, 10.0, 10.0, False), ("Tone", 80.0, 8000.0, 2000.0, True)]},
+    "http://zynaddsubfx.sourceforge.net/fx#Distortion": {
+        "name": "ZynDistortion", "creator": "ZynAddSubFX", "category": "Distortion Plugin",
+        "params": [("L/R Cross", 0.0, 127.0, 35.0, False), ("Drive", 0.0, 127.0, 56.0, False),
+                   ("Level", 0.0, 127.0, 70.0, False), ("Type", 0.0, 13.0, 0.0, False),
+                   ("Low-Pass Filter", 0.0, 127.0, 96.0, False),
+                   ("High-Pass Filter", 0.0, 127.0, 0.0, False)]},
+    "urn:ardour:a-comp#stereo": {
+        "name": "ACE Compressor (stereo)", "creator": "Ardour Community", "category": "Compressor Plugin",
+        "params": [("Attack", 0.1, 100.0, 10.0, True), ("Release", 1.0, 2000.0, 80.0, True),
+                   ("Knee", 0.0, 8.0, 0.0, False), ("Ratio", 1.0, 20.0, 4.0, False),
+                   ("Threshold", -60.0, 0.0, 0.0, False), ("Makeup", 0.0, 30.0, 0.0, False),
+                   ("Sidechain", 0.0, 1.0, 0.0, False), ("Enable", 0.0, 1.0, 1.0, False)]},
+    "urn:ardour:a-comp": {
+        "name": "ACE Compressor", "creator": "Ardour Community", "category": "Compressor Plugin",
+        "params": [("Attack", 0.1, 100.0, 10.0, True), ("Release", 1.0, 2000.0, 80.0, True),
+                   ("Knee", 0.0, 8.0, 0.0, False), ("Ratio", 1.0, 20.0, 4.0, False),
+                   ("Threshold", -60.0, 0.0, 0.0, False), ("Makeup", 0.0, 30.0, 0.0, False)]},
+    "http://gareus.org/oss/lv2/dpl#stereo": {
+        "name": "x42-dpl - Digital Peak Limiter Stereo", "creator": "Robin Gareus",
+        "category": "Limiter Plugin",
+        "params": [("Enable", 0.0, 1.0, 1.0, False), ("Input Gain", -10.0, 30.0, 0.0, False),
+                   ("Threshold", -10.0, 0.0, -1.0, False), ("Release Time", 0.001, 1.0, 0.01, True),
+                   ("True Peak", 0.0, 1.0, 0.0, False)]},
+    "http://calf.sourceforge.net/plugins/Phaser": {
+        "name": "Calf Phaser", "creator": "Calf Studio Gear", "category": "Phaser Plugin",
+        "params": [("Center Freq", 20.0, 20000.0, 1000.0, True), ("Mod depth", 0.0, 10800.0, 4000.0, False),
+                   ("Mod rate", 0.01, 20.0, 0.1, True), ("Feedback", -0.99, 0.99, 0.5, False),
+                   ("# Stages", 1.0, 12.0, 6.0, False), ("Amount", 0.0, 4.0, 0.5, False),
+                   ("Dry Amount", 0.0, 4.0, 1.0, False)]},
 }
 
 
@@ -121,6 +157,10 @@ class MockBridge(Bridge):
         # Region ids only ever count up (an undo never hands an id out
         # again), like Ardour's PBD::ID.
         self._region_serial = 0
+        # Buses, and the Master as on the live bridge: effects, gain and
+        # automation address them by name like tracks ("Music", "Master").
+        self.buses: dict = {"Master": TrackInfo(track_id="Master", name="Master",
+                                                kind="bus", pan=None)}
 
     def connected(self) -> bool:
         return True
@@ -134,6 +174,7 @@ class MockBridge(Bridge):
             "audio": self.audio, "markers": self.markers,
             "regions": self.regions,
             "automation": self.automation,
+            "buses": self.buses,
         })
         self._undo_stack.append((action_id, state))
         return action_id
@@ -158,6 +199,7 @@ class MockBridge(Bridge):
         self.markers = state["markers"]
         self.regions = state.get("regions", {})
         self.automation = state.get("automation", {})
+        self.buses = state.get("buses", self.buses)
         return True
 
     # ---- read ----
@@ -168,7 +210,63 @@ class MockBridge(Bridge):
             tracks=list(self.tracks.values()),
             markers=list(self.markers),
             playhead_seconds=self.playhead,
+            buses=self.get_buses(),
         )
+
+    # ---- buses ----
+    def _routes(self) -> dict:
+        """Tracks and buses by id (the live bridge finds both by name)."""
+        return {**self.tracks, **self.buses}
+
+    def get_buses(self) -> list:
+        out = []
+        for b in self.buses.values():
+            if b.track_id == "Master":
+                continue
+            out.append({"bus_id": b.track_id, "name": b.name, "gain_db": b.gain_db,
+                        "muted": b.muted, "plugins": list(b.plugins),
+                        "inputs": [t.track_id for t in self._routes().values()
+                                   if (t.output or []) == [b.track_id]],
+                        "feeds": list(b.output or ["Master"])})
+        return out
+
+    def create_bus(self, name: str, tracks: Optional[list] = None) -> dict:
+        if not name:
+            raise ValueError("a bus needs a name")
+        if name in self._routes() or any(t.name == name for t in self._routes().values()):
+            raise ValueError(f'a track or bus named "{name}" already exists')
+        for t in tracks or []:
+            if t not in self._routes():
+                raise KeyError(f"no such track or bus: {t}")
+            if t == "Master":
+                raise ValueError("the Master cannot be routed into a bus")
+        action_id = self._checkpoint()
+        self.buses[name] = TrackInfo(track_id=name, name=name, kind="bus",
+                                     pan=None, output=["Master"])
+        for t in tracks or []:
+            self._routes()[t].output = [name]
+        return {"action_id": action_id, "bus_id": name, "tracks": list(tracks or []),
+                "feeds": ["Master"]}
+
+    def route_to_bus(self, tracks: list, bus_id: str) -> dict:
+        dest = self._routes().get(bus_id)
+        if dest is None:
+            raise KeyError(f"no such bus: {bus_id}")
+        if dest.kind != "bus":
+            raise ValueError(f"{bus_id} is a track, not a bus")
+        if not tracks:
+            raise ValueError("no tracks to route")
+        for t in tracks:
+            if t not in self._routes():
+                raise KeyError(f"no such track or bus: {t}")
+            if t == "Master":
+                raise ValueError("the Master cannot be routed")
+            if t == bus_id:
+                raise ValueError("a bus cannot feed itself")
+        action_id = self._checkpoint()
+        for t in tracks:
+            self._routes()[t].output = [bus_id]
+        return {"action_id": action_id, "bus_id": bus_id, "tracks": list(tracks)}
 
     def get_midi_notes(self, track_id: str) -> list:
         if track_id not in self.tracks:
@@ -317,7 +415,7 @@ class MockBridge(Bridge):
         return action_id
 
     def set_track_gain(self, track_id: str, gain_db: float) -> str:
-        if track_id not in self.tracks:
+        if track_id not in self._routes():
             raise KeyError(f"no such track: {track_id}")
         mode = self._lane(track_id, "gain")["mode"]
         if mode in ("play", "touch", "latch"):
@@ -329,14 +427,14 @@ class MockBridge(Bridge):
                 "value; set that lane to Manual first, or change the curve with "
                 "write_automation")
         action_id = self._checkpoint()
-        self.tracks[track_id].gain_db = gain_db
+        self._routes()[track_id].gain_db = gain_db
         return action_id
 
     def set_track_mute(self, track_id: str, muted: bool) -> str:
-        if track_id not in self.tracks:
+        if track_id not in self._routes():
             raise KeyError(f"no such track: {track_id}")
         action_id = self._checkpoint()
-        self.tracks[track_id].muted = muted
+        self._routes()[track_id].muted = muted
         return action_id
 
     def add_marker(self, name: str, position_seconds: float) -> str:
@@ -678,7 +776,7 @@ class MockBridge(Bridge):
             parameter, {"mode": "manual", "points": []})
 
     def get_automation(self, track_id: str) -> dict:
-        if track_id not in self.tracks:
+        if track_id not in self._routes():
             raise KeyError(f"no such track: {track_id}")
         out = {"track_id": track_id}
         for parameter in AUTOMATION_PARAMETERS:
@@ -693,11 +791,11 @@ class MockBridge(Bridge):
             if not key.startswith("plugin:") or not lane["points"]:
                 continue
             _, idx, name = key.split(":", 2)
-            p = self.tracks[track_id].plugins[int(idx)]
+            p = self._routes()[track_id].plugins[int(idx)]
             plugins.append({"plugin": p.get("name"), "plugin_index": int(idx),
                             "parameter": name, "mode": lane["mode"],
                             "points": [{"beat": b, "value": v} for b, v in lane["points"]]})
-        for i, p in enumerate(self.tracks[track_id].plugins):
+        for i, p in enumerate(self._routes()[track_id].plugins):
             for name, spec in (p.get("params") or {}).items():
                 values.append(f"{i}:{name}={spec['value']:.5g}")
         out["plugins"] = plugins
@@ -707,7 +805,7 @@ class MockBridge(Bridge):
     def write_automation(self, track_id: str, parameter: str, points: list,
                          clear: str = "range", play: bool = True,
                          plugin=None, plugin_parameter=None) -> dict:
-        if track_id not in self.tracks:
+        if track_id not in self._routes():
             raise KeyError(f"no such track: {track_id}")
         new = check_automation_points(parameter, points, clear)
         if parameter == "plugin":
@@ -731,7 +829,7 @@ class MockBridge(Bridge):
             lane["mode"] = "manual"
             # like Ardour: the control stays where the old curve had it at
             # the playhead
-            track = self.tracks[track_id]
+            track = self._routes()[track_id]
             if old and previous_mode != "manual":
                 at = self._lane_value(old, self.playhead * self.tempo / 60.0)
                 if parameter == "gain":
@@ -814,7 +912,7 @@ class MockBridge(Bridge):
         return out
 
     def _find_plugin(self, track_id: str, plugin):
-        plugins = self.tracks[track_id].plugins
+        plugins = self._routes()[track_id].plugins
         if isinstance(plugin, int) and not isinstance(plugin, bool):
             if not 0 <= plugin < len(plugins):
                 raise ValueError(f"{track_id} has {len(plugins)} plugin(s); there is "
@@ -844,7 +942,7 @@ class MockBridge(Bridge):
 
     def add_effect(self, track_id: str, effect_id: str,
                    preset: Optional[str] = None) -> dict:
-        if track_id not in self.tracks:
+        if track_id not in self._routes():
             raise KeyError(f"no such track: {track_id}")
         spec = MOCK_EFFECTS.get(effect_id) or next(
             (v for v in MOCK_EFFECTS.values() if v["name"] == effect_id), None)
@@ -857,7 +955,7 @@ class MockBridge(Bridge):
                  "params": {n: {"min": lo, "max": hi, "default": d, "value": d,
                                 "logarithmic": log or None}
                             for n, lo, hi, d, log in spec["params"]}}
-        plugins = self.tracks[track_id].plugins
+        plugins = self._routes()[track_id].plugins
         plugins.append(entry)
         return {"action_id": action_id, "track_id": track_id,
                 "plugin": self._plugin_entry(entry, len(plugins) - 1, True),
@@ -865,18 +963,18 @@ class MockBridge(Bridge):
 
     def get_plugins(self, track_id: str, plugin=None,
                     parameters: bool = False) -> dict:
-        if track_id not in self.tracks:
+        if track_id not in self._routes():
             raise KeyError(f"no such track: {track_id}")
         if plugin is not None:
             i, p = self._find_plugin(track_id, plugin)
             return {"track_id": track_id, "plugins": [self._plugin_entry(p, i, True)]}
         return {"track_id": track_id,
                 "plugins": [self._plugin_entry(p, i, parameters)
-                            for i, p in enumerate(self.tracks[track_id].plugins)]}
+                            for i, p in enumerate(self._routes()[track_id].plugins)]}
 
     def set_plugin_parameter(self, track_id: str, plugin, parameter: str,
                              value: float) -> dict:
-        if track_id not in self.tracks:
+        if track_id not in self._routes():
             raise KeyError(f"no such track: {track_id}")
         i, p = self._find_plugin(track_id, plugin)
         name = self._find_param(p, parameter)
@@ -887,7 +985,7 @@ class MockBridge(Bridge):
         if lane and lane["mode"] == "play" and lane["points"]:
             raise ValueError(f"{name} on {p['name']} plays an automation curve")
         action_id = self._checkpoint()
-        p = self.tracks[track_id].plugins[i]
+        p = self._routes()[track_id].plugins[i]
         before = p["params"][name]["value"]
         p["params"][name]["value"] = float(value)
         return {"action_id": action_id, "plugin": p["name"], "plugin_index": i,

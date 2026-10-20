@@ -972,6 +972,205 @@ local function session_markers (sr)
     return out
 end
 
+-- ======================================================================
+-- Buses: group tracks so one insert (a filter, a pump, a compressor, a
+-- saturator) works on all of them at once, the way a producer builds a
+-- "music bus" with everything but the kick on it.
+--
+-- LIVE (2026-10-20, 9.8): Session:new_audio_route takes the same route
+-- group argument as new_midi_track, and a bare nil there segfaults 9.8 like
+-- it did for tracks (no_route_group () above). Ports have no
+-- get_connections in Lua, so what an output feeds is read with
+-- Port:connected_to against every route's audio inputs. A new bus comes up
+-- connected to the Master (auto-connect).
+
+local function port_targets (p)
+    local cs = {}
+    for r in Session:get_routes ():iter () do
+        local inp = r:input ()
+        for i = 0, inp:n_ports ():n_audio () - 1 do
+            local q = inp:audio (i)
+            if p:connected_to (q:name ()) then cs[#cs + 1] = q:name () end
+        end
+    end
+    return cs
+end
+
+local function output_targets (route)
+    local saved = {}
+    local o = route:output ()
+    for i = 0, o:n_ports ():n_audio () - 1 do
+        saved[i] = port_targets (o:audio (i))
+    end
+    return saved
+end
+
+local function restore_outputs (route, saved)
+    local o = route:output ()
+    o:disconnect_all (nil)
+    for i = 0, o:n_ports ():n_audio () - 1 do
+        for _, name in ipairs (saved[i] or {}) do o:audio (i):connect (name) end
+    end
+end
+
+-- the routes a route's audio output feeds, by name ("Master", "Music")
+local function feeds (route)
+    local names, seen = {}, {}
+    local o = route:output ()
+    for i = 0, o:n_ports ():n_audio () - 1 do
+        for _, pn in ipairs (port_targets (o:audio (i))) do
+            local rn = pn:match ("^(.*)/[^/]*$") or pn
+            if not seen[rn] then seen[rn] = true; names[#names + 1] = rn end
+        end
+    end
+    return names
+end
+
+local function connect_into (route, dest)
+    local o, inp = route:output (), dest:input ()
+    local n_in = inp:n_ports ():n_audio ()
+    if n_in == 0 then fail (dest:name () .. " has no audio inputs") end
+    o:disconnect_all (nil)
+    for i = 0, o:n_ports ():n_audio () - 1 do
+        local rv = o:audio (i):connect (inp:audio (i % n_in):name ())
+        if rv ~= 0 then fail ("Ardour refused to connect " .. route:name () .. " to " .. dest:name ()) end
+    end
+end
+
+local function is_bus (r)
+    return r and not r:isnil () and r:to_track ():isnil () and not r:is_master ()
+           and not try (function () return r:is_monitor () end)
+end
+
+local function routes_for (ids, what)
+    local out = {}
+    for _, id in ipairs (ids or {}) do
+        local r = find_route (id)
+        if not r or r:isnil () then fail ("no such track or bus: " .. tostring (id)) end
+        if r:is_master () then fail ("the Master cannot be " .. what) end
+        out[#out + 1] = r
+    end
+    return out
+end
+
+local function bus_list ()
+    local out = {}
+    for r in Session:get_routes ():iter () do
+        if is_bus (r) then
+            local fed = {}
+            for t in Session:get_routes ():iter () do
+                if not t:sameinstance (r) then
+                    for _, n in ipairs (feeds (t)) do
+                        if n == r:name () then fed[#fed + 1] = t:name () end
+                    end
+                end
+            end
+            out[#out + 1] = {
+                bus_id  = r:name (), name = r:name (),
+                muted   = r:muted (),
+                gain_db = ARDOUR.DSP.accurate_coefficient_to_dB (r:gain_control ():get_value ()),
+                plugins = route_plugins (r),
+                inputs  = fed,
+                feeds   = feeds (r),
+            }
+        end
+    end
+    return out
+end
+
+function handlers.get_buses (args)
+    return { buses = bus_list () }
+end
+
+function handlers.create_bus (args)
+    local name = tostring (args.name or "")
+    if name == "" then fail ("a bus needs a name") end
+    if find_route (name) then fail ("a track or bus named \"" .. name .. "\" already exists") end
+    local members = routes_for (args.tracks, "routed into a bus")
+    assert_no_open_command ()
+    local okg, grp = pcall (function () return ARDOUR.RouteGroup () end)
+    if not okg then grp = nil end
+    local rl = Session:new_audio_route (2, 2, grp, 1, name,
+                                        ARDOUR.PresentationInfo.Flag.AudioBus,
+                                        ARDOUR.PresentationInfo.max_order)
+    local bus
+    for r in rl:iter () do bus = r end
+    if not bus or bus:isnil () then fail ("Ardour did not create the bus") end
+    local saved = {}
+    local ok, err = pcall (function ()
+        for _, r in ipairs (members) do
+            saved[#saved + 1] = { key = object_key (r), out = output_targets (r) }
+            connect_into (r, bus)
+        end
+    end)
+    if not ok then
+        for _, s in ipairs (saved) do
+            local r = route_by_key (s.key); if r then restore_outputs (r, s.out) end
+        end
+        Session:remove_route (bus)
+        fail (tostring (err))
+    end
+    local key = object_key (bus)
+    local action_id = journal_push ("create bus " .. name, {
+        check = function ()
+            if not route_by_key (key) then return false, "the bus is gone" end
+            return true
+        end,
+        inverse = function ()
+            for _, s in ipairs (saved) do
+                local r = route_by_key (s.key); if r then restore_outputs (r, s.out) end
+            end
+            local b = route_by_key (key)
+            if b then Session:remove_route (b) end
+        end,
+    })
+    local names = {}
+    for _, r in ipairs (members) do names[#names + 1] = r:name () end
+    return { ok = true, action_id = action_id, undoable = true, bus_id = bus:name (),
+             tracks = names, feeds = feeds (bus) }
+end
+
+function handlers.route_to_bus (args)
+    local dest = find_route (args.bus_id or "")
+    if not dest or dest:isnil () then fail ("no such bus: " .. tostring (args.bus_id)) end
+    if not dest:to_track ():isnil () then fail (tostring (args.bus_id) .. " is a track, not a bus") end
+    local members = routes_for (args.tracks, "routed")
+    if #members == 0 then fail ("no tracks to route") end
+    for _, r in ipairs (members) do
+        if r:sameinstance (dest) then fail ("a bus cannot feed itself") end
+    end
+    assert_no_open_command ()
+    local saved = {}
+    local ok, err = pcall (function ()
+        for _, r in ipairs (members) do
+            saved[#saved + 1] = { key = object_key (r), out = output_targets (r) }
+            connect_into (r, dest)
+        end
+    end)
+    if not ok then
+        for _, s in ipairs (saved) do
+            local r = route_by_key (s.key); if r then restore_outputs (r, s.out) end
+        end
+        fail (tostring (err))
+    end
+    local names = {}
+    for _, r in ipairs (members) do names[#names + 1] = r:name () end
+    local action_id = journal_push ("route " .. table.concat (names, ", ") .. " to " .. dest:name (), {
+        check = function ()
+            for _, s in ipairs (saved) do
+                if not route_by_key (s.key) then return false, "a routed track is gone" end
+            end
+            return true
+        end,
+        inverse = function ()
+            for _, s in ipairs (saved) do
+                local r = route_by_key (s.key); if r then restore_outputs (r, s.out) end
+            end
+        end,
+    })
+    return { ok = true, action_id = action_id, undoable = true, bus_id = dest:name (), tracks = names }
+end
+
 function handlers.get_session_overview (args)
     local tracks = {}
     for r in Session:get_routes ():iter () do
@@ -993,6 +1192,7 @@ function handlers.get_session_overview (args)
                 has_panner = route_pan (r) ~= nil,
                 plugins    = plugins,
                 instrument = instrument,
+                output     = try (function () return feeds (r) end),
             }
         end
     end
@@ -1004,6 +1204,7 @@ function handlers.get_session_overview (args)
         sample_rate      = sr,
         playhead_seconds = Session:transport_sample () / sr,
         tracks           = tracks,
+        buses            = try (bus_list),
         markers          = session_markers (sr),
     }
 end
@@ -3732,8 +3933,10 @@ local function refuse_if_automated (ctrl, what, track_id)
 end
 
 function handlers.set_track_gain (args)
-    local track = find_track (args.track_id)
-    if not track or track:isnil () then fail ("no such track: " .. tostring (args.track_id)) end
+    -- any route: a track, a bus or the Master (a bus's fader sets how hard
+    -- it drives what comes after it)
+    local track = find_route (args.track_id)
+    if not track or track:isnil () then fail ("no such track or bus: " .. tostring (args.track_id)) end
     local db = tonumber (args.gain_db)
     if not finite (db) then fail ("bad gain_db: " .. tostring (args.gain_db)) end
     local key   = object_key (track)

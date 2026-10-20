@@ -43,6 +43,9 @@ class TrackInfo:
     gain_db: float = 0.0
     pan: Optional[float] = 0.0   # -1..1; None = the track has no panner
     plugins: list = field(default_factory=list)
+    # what the track's output feeds, by route name (["Master"], ["Music"]);
+    # None when the bridge does not report routing
+    output: Optional[list] = None
 
 
 @dataclass
@@ -55,6 +58,9 @@ class SessionOverview:
     markers: list
     playhead_seconds: float
     snapshot_id: Optional[str] = None
+    # buses: [{bus_id, name, gain_db, muted, plugins, inputs: [track ids],
+    # feeds: [route names]}]
+    buses: list = field(default_factory=list)
 
 
 #: lanes write_automation / get_automation know, and their value ranges
@@ -321,6 +327,23 @@ class Bridge(ABC):
         """Set one plugin parameter (its own units). ONE undoable action.
         Refused while an automation curve plays on that parameter."""
         raise NotImplementedError("this bridge cannot set plugin parameters")
+
+    # ---- buses (concrete defaults; bridges that can, override) ----
+    def create_bus(self, name: str, tracks: Optional[list] = None) -> dict:
+        """Create a stereo audio bus feeding the Master and route the given
+        tracks' outputs into it (instead of the Master). ONE undoable action:
+        undo routes the tracks back where they went and removes the bus.
+        Returns action_id, bus_id, tracks and feeds."""
+        raise NotImplementedError("this bridge cannot create buses")
+
+    def route_to_bus(self, tracks: list, bus_id: str) -> dict:
+        """Route tracks (or buses) into a bus, or back to "Master". ONE
+        undoable action restoring the previous connections."""
+        raise NotImplementedError("this bridge cannot route tracks")
+
+    def get_buses(self) -> list:
+        """[{bus_id, name, gain_db, muted, plugins, inputs, feeds}]"""
+        return []
 
     # ---- audio health (concrete defaults; live bridge overrides) ----
     def diagnose_audio(self, track_id: Optional[str] = None) -> dict:

@@ -11,6 +11,85 @@ from typing import Optional
 from . import sounds
 
 STYLES = {
+    "french_house": {
+        "aliases": ["french house", "french-house", "filter house", "filter-house",
+                    "french touch", "disco house", "daft punk", "robot house",
+                    "heavy drop", "french"],
+        "tempo": 124, "tempo_range": [118, 128], "meter": "4/4", "swing_percent": 52,
+        "keys": ["A minor", "E minor", "F# minor", "G minor", "D minor"],
+        "progressions": [
+            {"chords": "Am9 | Dm9 | Fmaj7 Em7 | Dm9", "feel": "keeps a deep house intro's chords, "
+                                                          "heavier in the drop"},
+            {"chords": "Em7 | Am7 | D | G", "feel": "filtered disco loop, bright and looping"},
+            {"chords": "F#m | D | A | E", "feel": "big, anthemic, major lift"},
+            {"chords": "Gm | Gm | Eb | F", "feel": "dark, driving riff territory"},
+        ],
+        "roles": {
+            "drums": "french_kit", "bass": "saw_bass", "stabs": "saw_stabs",
+            "lead": "robot_lead", "keys": "keys", "pad": "pad", "noise": "fx",
+            "pitch_riser": "pitch_riser",
+        },
+        "parts": {
+            "drums": {"tool": "insert_drum_pattern",
+                      "styles": {"groove": "french_house", "breakdown": "french_house_break",
+                                 "build": "snare_roll", "drop": "french_house"},
+                      "tip": "the build is snare_roll (8ths -> 16ths -> 32nds, no kick, last "
+                             "beat empty); put 'impact' (57) and 'crash' (49) on the one of "
+                             "the drop and 'reverse_crash' (55) 4 beats before it; add_compressor "
+                             "punch on the drums"},
+            "bass": {"tool": "insert_bassline", "style": "french_riff", "octave": 1,
+                     "setup": "create_midi_track with the Calf Monosynth and no preset, then "
+                              "set_plugin_parameter plugin 0 for each FRENCH_BASS value "
+                              "(sound_setup.bass), then add_drive amount=heavy distort=true",
+                     "tip": "mono, saturated, the filter envelope bites; automate its Cutoff "
+                            "(write_automation plugin) across the drop for movement"},
+            "stabs": {"tool": "insert_chords", "rhythm": "chop", "gate": 0.8,
+                      "tip": "thick detuned saw (zyn Hard Saw); 'anthem' rhythm for the "
+                             "second half; Calf Phaser on it, slow Mod rate (0.1-0.3 Hz)"},
+            "lead": {"tool": "insert_midi_notes",
+                     "tip": "a short robot/talkbox line in the second half of the drop "
+                            "(zyn Voiced Saw, folded to mono with Stereo Balance)"},
+        },
+        "sound_setup": {"bass": "FRENCH_BASS"},
+        "movement": [
+            "create_bus 'Music' with every melodic track (bass, stabs, keys, lead, pad); the "
+            "drums and the riser stay out of it",
+            "build: add_filter_sweep on Music, lowpass, resonance 3-5, closing from 18 kHz to "
+            "~300 Hz over the build (curve exponential), then open (one sweep back to 18 kHz "
+            "in 0.05 beats) exactly on the drop",
+            "the vacuum: write_automation gain on Music to about -30 dB for the last beat of "
+            "the build, back to 0 dB on the one; the roll stops a beat early too",
+            "add_riser: noise swell + a saw gliding up two octaves, cut on the one",
+            "drop: add_sidechain_pump on Music, kick_track_id = Drums, depth 10-14 dB, release "
+            "~0.7 beats (the French house pump), add_drive gritty on Music, add_compressor "
+            "glue on Music",
+            "keep 16 drop bars moving: slow filter moves on Music (e.g. 18 kHz -> 2.5 kHz -> "
+            "18 kHz over 8 bars), a phaser on the stabs, a variation at bar 9 (lead or a "
+            "higher riff)",
+            "add_master_chain: glue + true-peak limiter, drive_db so the drop is the loudest "
+            "section; measure LUFS per section from the export",
+        ],
+        "arrangement": [
+            {"section": "Intro", "bars": 16, "what": "drums building, keys filtered"},
+            {"section": "Groove", "bars": 16, "what": "full groove, rolling bass, stabs"},
+            {"section": "Breakdown", "bars": 8, "what": "no kick, pad/keys, Music filter "
+                                                       "closing, 4-6 LU under the groove"},
+            {"section": "Build", "bars": 8, "what": "snare_roll, riser, the drop's riff heard "
+                                                   "through the closing filter, a beat of vacuum"},
+            {"section": "Drop", "bars": 16, "what": "everything opens at once: impact + crash, "
+                                                  "gritty saw riff, saw chops, pump; bar 9 "
+                                                  "adds the robot lead; 2-3 LU over the groove"},
+            {"section": "Outro", "bars": 16, "what": "strip back to drums and keys"},
+        ],
+        "mix": {
+            "balance": "kick and bass dominate; stabs 3-5 LU under the bass; the drop loudest "
+                       "(+2-3 LU over the groove), the breakdown 4-6 LU under it",
+            "low_end": "one mono bass (Stereo Balance 'Channel Assignment' = 4 on the bass); "
+                       "high-pass the stabs and lead around 150 Hz (Calf Filter highpass)",
+            "loudness": "drop around -10 to -12 LUFS after add_master_chain, true peak "
+                        "under -1 dBTP; measure, don't guess",
+        },
+    },
     "deep_house": {
         "aliases": ["deep house", "deep-house", "deephouse", "house", "lofi house",
                     "lo-fi house", "soulful house"],
@@ -118,12 +197,17 @@ def guide(style: str, instruments: list, effects: list) -> dict:
             missing.append(part)
     eff_names = {e.get("name"): e.get("id") for e in effects}
     fx = {n: eff_names[n] for n in ("Calf Filter", "Stereo Balance Control",
-                                     "Dragonfly Room Reverb", "ACE Delay") if n in eff_names}
+                                     "Dragonfly Room Reverb", "ACE Delay", "Calf Saturator",
+                                     "ZynDistortion", "Calf Phaser",
+                                     "x42-dpl - Digital Peak Limiter Stereo",
+                                     "ACE Compressor (stereo)") if n in eff_names}
     out = {"style": k, "tempo": s["tempo"], "tempo_range": s["tempo_range"],
            "meter": s["meter"], "swing_percent": s["swing_percent"], "keys": s["keys"],
            "progressions": s["progressions"], "instruments": picks, "parts": s["parts"],
            "movement": s["movement"], "arrangement": s["arrangement"], "mix": s["mix"],
            "effects_installed": fx}
+    if s.get("sound_setup"):
+        out["sound_setup"] = {k: dict(getattr(sounds, v)) for k, v in s["sound_setup"].items()}
     if missing:
         out["missing"] = missing
         out["install_hint"] = ("For the full sound on Debian/Ubuntu: apt install "

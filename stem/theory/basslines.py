@@ -33,6 +33,23 @@ BASS_PATTERNS = {
                + [(b + 0.75, 0.2, "R" if b % 2 else "O", 74) for b in range(4)]],
     # held sub roots, for breakdowns and intros
     "sub": [[(0.0, 3.9, "R", 96)]],
+    # a French house riff: a mid-register line that plays ON the kick as well
+    # as between, 16th syncopation, octave leaps and the minor third and
+    # seventh; call and answer bars. Meant for a saw synth with a filter
+    # envelope, driven into distortion (heavy, not polite); octave=1 or 2.
+    "french_riff": [
+        [(0.0, 0.22, "R", 118), (0.5, 0.2, "O", 104), (0.75, 0.2, "R", 86),
+         (1.25, 0.2, "7", 98), (1.5, 0.4, "O", 112), (2.25, 0.2, "R", 90),
+         (2.5, 0.2, "5", 100), (2.75, 0.2, "O", 94), (3.25, 0.2, "3", 96),
+         (3.5, 0.45, "R", 112)],
+        [(0.0, 0.22, "R", 118), (0.5, 0.2, "R", 96), (0.75, 0.2, "O", 106),
+         (1.5, 0.2, "7", 100), (1.75, 0.2, "O", 92), (2.0, 0.3, "5", 108),
+         (2.5, 0.2, "O", 100), (3.0, 0.2, "3", 94), (3.25, 0.2, "5", 98),
+         (3.5, 0.2, "O", 110), (3.75, 0.2, "7", 96)],
+    ],
+    # straight 8th octaves, the disco / French touch pulse under a filtered loop
+    "disco_octaves": [[(b * 0.5, 0.3, "R" if b % 2 == 0 else "O", 112 if b % 2 == 0 else 96)
+                       for b in range(8)]],
 }
 
 

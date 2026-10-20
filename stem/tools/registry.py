@@ -28,6 +28,13 @@ NO_UNDO_REASON = (
     "the change is only reversible with Ardour's own undo")
 
 
+
+def _dumped(args) -> dict:
+    try:
+        return args.model_dump()
+    except Exception:
+        return {}
+
 class Tool:
     def __init__(self, name: str, description: str,
                  schema: Type[BaseModel], handler: Callable, mutates: bool):
@@ -80,7 +87,9 @@ class ToolRegistry:
         bridge = getattr(ctx, "bridge", None)
         watching = bool(tool.mutates and bridge is not None
                         and verification_enabled())
-        scope = scope_from_input(raw_input) if watching else []
+        # the validated args too: a default (add_master_chain's track_id
+        # "Master") names a route the raw input does not
+        scope = scope_from_input({**_dumped(args), **raw_input}) if watching else []
         before = fingerprint(bridge, scope) if watching else None
 
         try:

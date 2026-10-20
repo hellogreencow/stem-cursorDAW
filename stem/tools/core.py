@@ -927,6 +927,10 @@ class DrumArgs(BaseModel):
     exclude: Optional[List[str]] = Field(
         default=None, description="Leave these lanes out, e.g. ['kick'] for a breakdown")
     seed: int = Field(default=0, description="Different seed, different velocity spread")
+    velocity_scale: float = Field(
+        default=1.0, ge=0.1, le=1.5,
+        description="Scale every velocity (0.8 = a softer take, e.g. a snare roll "
+                    "that should not drown the riser); the dynamics stay")
 
 
 @registry.register("insert_drum_pattern",
@@ -960,10 +964,11 @@ def insert_drum_pattern(args, ctx):
         meter_note = f"{args.style} is written for {own}; the session is {overview.meter}."
     theory_notes = pattern.to_midi_notes(bars=args.bars)
     sec_per_beat = 60.0 / overview.tempo
+    vs = getattr(args, "velocity_scale", 1.0) or 1.0
     notes = [MidiNote(pitch=n.midi_note,
                       start_beat=n.start_time / sec_per_beat,
                       length_beats=max(n.duration / sec_per_beat, 0.1),
-                      velocity=n.velocity, channel=9)
+                      velocity=max(1, min(127, int(round(n.velocity * vs)))), channel=9)
              for n in theory_notes]
     action_id, extra = _insert(ctx, args.track_id, notes, args.start_beat)
     out = {"action_id": action_id, "style": args.style,
@@ -984,8 +989,10 @@ def _insert_groove(args, ctx, overview):
                              exclude=args.exclude, seed=args.seed)
     if not g["notes"]:
         raise ValueError("those parts leave nothing to play in " + args.style)
+    vs = getattr(args, "velocity_scale", 1.0) or 1.0
     notes = [MidiNote(pitch=n["pitch"], start_beat=n["start_beat"],
-                      length_beats=n["length_beats"], velocity=n["velocity"],
+                      length_beats=n["length_beats"],
+                      velocity=max(1, min(127, int(round(n["velocity"] * vs)))),
                       channel=9) for n in g["notes"]]
     action_id, extra = _insert(ctx, args.track_id, notes, args.start_beat)
     out = {"action_id": action_id, "style": args.style,

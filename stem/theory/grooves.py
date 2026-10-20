@@ -28,6 +28,9 @@ DRUMS = {
     "hat": 42, "pedal_hat": 44, "open_hat": 46, "crash": 49, "ride": 51,
     "tambourine": 54, "cowbell": 56, "bongo_hi": 60, "bongo_lo": 61,
     "conga_mute": 62, "conga_hi": 63, "conga_lo": 64, "shaker": 82, "clave": 75,
+    # Stem's house kits put synthesized FX here (stem/kits.py); a GM kit
+    # plays a splash and a second crash instead
+    "reverse_crash": 55, "impact": 57,
 }
 
 
@@ -104,6 +107,44 @@ GROOVES: Dict[str, dict] = {
             "conga_hi": _s(".... .... ...o ..g."),
         },
     },
+    # French house: heavier and straighter than deep house. Clap and snare
+    # stacked on 2 and 4, driving straight 16th closed hats with accents,
+    # open hat on every off-beat, a ghost snare answering every other bar.
+    "french_house": {
+        "about": "heavy French house / filter house drive: punchy four on the floor, "
+                 "clap + snare on 2 and 4, straight driving 16th hats, open hats on "
+                 "the off-beats, ghost snares in the answer bars",
+        "swing": 52,
+        "lanes": {
+            "kick":     _s("X... X... X... X..."),
+            "clap":     _s(".... X... .... X..."),
+            "snare":    _s(".... x... .... x..."),
+            "open_hat": _s("..x. ..x. ..x. ..x."),
+            "hat":      _s("x5o6 x5o6 x5o6 x5o7"),
+            "shaker":   _s("4.4. 4.4. 4.4. 4.4."),
+        },
+        "answer": {
+            "snare":    _s(".... x... ...g x..g"),
+            "kick2":    _s(".... .... .... ..g."),
+        },
+    },
+    "french_house_break": {
+        "about": "French house breakdown: no kick, a soft clap on 2 and 4, quiet "
+                 "16th hats; the tension is left to the filter and the riser",
+        "swing": 52,
+        "lanes": {
+            "clap":     _s(".... o... .... o..."),
+            "hat":      _s("4.5. 4.5. 4.5. 4.6."),
+            "open_hat": _s(".... .... .... ..o."),
+        },
+    },
+    # A snare roll that accelerates: eighths for the first half of its bars,
+    # sixteenths for the next quarter, thirty-seconds for the last quarter,
+    # snare and clap stacked, crescendo from ghost to full; no kick, and the
+    # last beat empty (the breath before the drop). Built in _roll_notes.
+    "snare_roll": {"about": "build: snare + clap roll accelerating 8ths -> 16ths -> "
+                            "32nds with a crescendo, no kick, last beat empty",
+                   "swing": 50, "roll": True, "lanes": {}},
     # A build: claps getting denser over its bars (quarters, eighths,
     # sixteenths), crescendo, open hats on the off-beats; ends with a gap.
     "house_build": {"about": "builds into a drop: a clap roll that doubles in "
@@ -149,6 +190,25 @@ def _build_bars(bars: int, bar_steps: int):
     return out
 
 
+def _roll_notes(bars: int, beats_per_bar: int = 4, gap_beats: float = 1.0) -> list:
+    """(start_beat, lane, velocity) for snare_roll: the grid halves as the
+    roll goes, 8ths -> 16ths -> 32nds; velocity rises 46 -> 124."""
+    total = bars * beats_per_bar
+    end = total - gap_beats
+    half, three_q = total * 0.5, total * 0.75
+    if bars == 1:
+        half, three_q = total * 0.25, total * 0.5
+    out, t = [], 0.0
+    while t < end - 1e-9:
+        step = 0.5 if t < half - 1e-9 else 0.25 if t < three_q - 1e-9 else 0.125
+        v = int(round(46 + (124 - 46) * (t / max(end, 1e-9)) ** 1.3))
+        out.append((round(t, 4), "snare", v))
+        if step >= 0.25 or int(round(t / 0.125)) % 2 == 0:
+            out.append((round(t, 4), "clap", max(1, v - 18)))
+        t += step
+    return out
+
+
 def groove_notes(style: str, bars: int = 4, swing: Optional[float] = None,
                  phrasing: bool = True, parts: Optional[List[str]] = None,
                  exclude: Optional[List[str]] = None, seed: int = 0,
@@ -173,6 +233,16 @@ def groove_notes(style: str, bars: int = 4, swing: Optional[float] = None,
     keep = (lambda lane: lane in parts) if parts else (lambda lane: True)
     drop = set(exclude or [])
     notes = []
+    if g.get("roll"):
+        for start, lane, v in _roll_notes(bars, bar_steps // 4):
+            if not keep(lane) or lane in drop:
+                continue
+            notes.append({"pitch": DRUMS[lane], "start_beat": start,
+                          "length_beats": 0.1, "velocity": max(1, min(127, v)),
+                          "channel": 9})
+        notes.sort(key=lambda n: (n["start_beat"], n["pitch"]))
+        used = sorted({k for k in DRUMS if any(n["pitch"] == DRUMS[k] for n in notes)})
+        return {"notes": notes, "swing": 50.0, "lanes": used}
     build = _build_bars(bars, bar_steps) if g.get("build") else None
     for b in range(bars):
         if build is not None:

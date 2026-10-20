@@ -23,7 +23,7 @@ import weakref
 from typing import Optional
 
 #: fields of TrackInfo that are cheap to read and worth watching
-TRACK_FIELDS = ("name", "kind", "muted", "soloed", "gain_db", "pan")
+TRACK_FIELDS = ("name", "kind", "muted", "soloed", "gain_db", "pan", "output")
 
 
 def verification_enabled() -> bool:
@@ -41,13 +41,15 @@ def scope_from_input(raw_input) -> list:
     if not isinstance(raw_input, dict):
         return []
     ids = []
-    for key in ("track_id", "target_track_id", "source_track_id"):
+    for key in ("track_id", "target_track_id", "source_track_id", "bus_id",
+                "kick_track_id", "pitch_track_id"):
         value = raw_input.get(key)
         if isinstance(value, str) and value:
             ids.append(value)
-    extra = raw_input.get("track_ids")
-    if isinstance(extra, (list, tuple)):
-        ids.extend(t for t in extra if isinstance(t, str) and t)
+    for key in ("track_ids", "tracks"):
+        extra = raw_input.get(key)
+        if isinstance(extra, (list, tuple)):
+            ids.extend(t for t in extra if isinstance(t, str) and t)
     seen = set()
     return [t for t in ids if not (t in seen or seen.add(t))]
 
@@ -128,6 +130,25 @@ def fingerprint(bridge, track_ids=None) -> dict:
     for t in getattr(overview, "tracks", None) or []:
         fp["tracks"][t.track_id] = {f: getattr(t, f, None) for f in TRACK_FIELDS}
         fp["tracks"][t.track_id]["plugins"] = list(getattr(t, "plugins", []) or [])
+    # buses are routes too: their fader, plugins and what feeds them change
+    # with create_bus, route_to_bus, add_effect / add_drive on a bus
+    for b in getattr(overview, "buses", None) or []:
+        if not isinstance(b, dict) or not b.get("bus_id"):
+            continue
+        fp["tracks"][b["bus_id"]] = {
+            "name": b.get("name"), "kind": "bus", "muted": b.get("muted"),
+            "soloed": None, "gain_db": b.get("gain_db"), "pan": None,
+            "output": list(b.get("feeds") or []) or None,
+            "plugins": list(b.get("plugins") or []),
+            "inputs": sorted(b.get("inputs") or [])}
+    if "Master" in (track_ids or []) and "Master" not in fp["tracks"]:
+        try:
+            chain = bridge.get_plugins("Master").get("plugins") or []
+            fp["tracks"]["Master"] = {"name": "Master", "kind": "bus", "muted": None,
+                                      "soloed": None, "gain_db": None, "pan": None,
+                                      "output": None, "plugins": list(chain)}
+        except Exception:
+            pass
     for track_id in (track_ids or []):
         if track_id not in fp["tracks"]:
             continue                              # unknown id: nothing to read
@@ -148,6 +169,8 @@ def fingerprint(bridge, track_ids=None) -> dict:
     for track_id in (track_ids or []):
         if track_id not in fp["tracks"] or get_regions is None:
             continue
+        if fp["tracks"][track_id].get("kind") == "bus":
+            continue                              # a bus holds no regions
         try:
             regs = get_regions(track_id)
         except NotImplementedError:
@@ -257,13 +280,14 @@ def diff(before: Optional[dict], after: Optional[dict]) -> dict:
 
     b_tracks, a_tracks = before.get("tracks", {}), after.get("tracks", {})
     for track_id in sorted(set(a_tracks) - set(b_tracks)):
+        word = "bus" if a_tracks[track_id].get("kind") == "bus" else "track"
         out["details"].append(
-            f"track added: {a_tracks[track_id].get('name')} ({track_id})")
+            f"{word} added: {a_tracks[track_id].get('name')} ({track_id})")
     for track_id in sorted(set(b_tracks) - set(a_tracks)):
         out["details"].append(
             f"track removed: {b_tracks[track_id].get('name')} ({track_id})")
     for track_id in sorted(set(b_tracks) & set(a_tracks)):
-        for field in TRACK_FIELDS + ("plugins",):
+        for field in TRACK_FIELDS + ("plugins", "inputs"):
             b_val, a_val = b_tracks[track_id].get(field), a_tracks[track_id].get(field)
             if b_val != a_val:
                 if field == "plugins":

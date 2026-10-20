@@ -34,6 +34,12 @@ HYDROGEN_DIRS = (
 )
 
 EE = "ElectricEmpireKit"
+#: samples Stem synthesizes itself (stem/kits.py synth_fx), written into the
+#: bundle's samples/ folder at install: an electronic noise crash, the same
+#: crash reversed (a swell that peaks on the one) and a sub-drop impact.
+#: Hydrogen's free kits have no electronic crash; the only crashes are
+#: acoustic cymbals, which sound wrong in a house or French house kit.
+SYNTH = "stem-synth"
 HE = "HardElectro1"
 GH = "Gimme A Hand 1.0"
 BP = "The Black Pearl 1.0"
@@ -55,7 +61,9 @@ _PERC = {
     70: (GH, "Maraca-Soft.wav", {}),          # maracas
     75: (GH, "Clave-Soft.wav", {}),
     82: (GH, "Maraca-Med.wav", {}),           # shaker
-    49: (BP, None, {"GEN1_ENVTIME": 1.0}),    # crash, looked up by name
+    49: (SYNTH, "stem_noise_crash.wav", {}),   # electronic crash (synthesized)
+    55: (SYNTH, "stem_reverse_crash.wav", {}), # reverse crash: start it 4 beats early
+    57: (SYNTH, "stem_impact.wav", {}),        # sub-drop impact for the one
     51: (BP, None, {}),                       # ride, looked up by name
 }
 
@@ -89,6 +97,22 @@ KITS = {
             **_PERC,
         },
     },
+    "Stem French House Kit": {
+        "about": "heavy French house kit: loud 56 Hz kick with a mid punch, big wide "
+                 "clap, tight snare for rolls, bright closed hats, electronic crash, "
+                 "reverse crash and impact",
+        "notes": {
+            36: (HE, "HardHse_K_02.flac", {}),
+            35: (EE, "EE_Kick_Power.flac", {}),
+            38: (EE, "EE_Snare_3.flac", {}),
+            39: (HE, "Amp_Clap_1.flac", {}),
+            40: (EE, "EE_Clap_Hard.flac", {}),
+            42: (HE, "CHH_1.flac", HAT),
+            44: (HE, "PowR_HH_1.flac", HAT),
+            46: (HE, "Hard_Hse_OHH_1.flac", HAT),
+            **_PERC,
+        },
+    },
 }
 
 _BY_NAME = {49: ("crash",), 51: ("ride",)}
@@ -99,7 +123,12 @@ def hydrogen_dirs():
             if os.path.isdir(d)]
 
 
-def _find(kit, filename, note, roots):
+def _find(kit, filename, note, roots, synth_dir=None):
+    if kit == SYNTH:
+        if not synth_dir:
+            return None
+        p = os.path.join(synth_dir, filename)
+        return p if os.path.isfile(p) else None
     for root in roots:
         d = os.path.join(root, kit)
         if not os.path.isdir(d):
@@ -117,19 +146,100 @@ def _find(kit, filename, note, roots):
     return None
 
 
-def kit_samples(name, roots=None):
+def kit_samples(name, roots=None, synth_dir=None):
     """{note: (path, params)} for a kit, or raise LookupError naming what is
-    missing. Optional notes (crash, ride) are dropped when not found."""
+    missing. Optional notes (ride, and the synthesized FX when synth_dir is
+    not given) are dropped when not found."""
     roots = roots if roots is not None else hydrogen_dirs()
     out, missing = {}, []
     for note, (kit, filename, params) in sorted(KITS[name]["notes"].items()):
-        p = _find(kit, filename, note, roots)
+        p = _find(kit, filename, note, roots, synth_dir)
         if p:
             out[note] = (p, params)
-        elif filename:
+        elif filename and kit != SYNTH:
             missing.append(f"{kit}/{filename}")
     if missing:
         raise LookupError("missing samples: " + ", ".join(missing))
+    return out
+
+
+# ---------------------------------------------------------------- synth FX
+
+def _write_wav(path, samples, sr=48000):
+    """16-bit mono WAV, peak-normalized to -3 dBFS."""
+    import struct
+    import wave
+    peak = max(1e-9, max(abs(v) for v in samples))
+    g = 0.708 / peak
+    data = struct.pack("<%dh" % len(samples),
+                       *(int(max(-32767, min(32767, v * g * 32767))) for v in samples))
+    with wave.open(path, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(sr)
+        w.writeframes(data)
+
+
+def _noise_crash(sr=48000, seconds=2.2, seed=49):
+    """An electronic crash: high-passed noise with six detuned square
+    partials (the metallic ring of a 909-style crash), a fast burst and a
+    0.55 s exponential tail."""
+    import math
+    import random
+    rng = random.Random(seed)
+    n = int(sr * seconds)
+    out, hp1, hp2, x1, x2 = [], 0.0, 0.0, 0.0, 0.0
+    a = math.exp(-2 * math.pi * 4500 / sr)          # one-pole high-pass at ~4.5 kHz
+    partials = (3312.0, 4187.0, 5066.0, 6123.0, 7388.0, 8710.0)
+    for i in range(n):
+        t = i / sr
+        x = rng.uniform(-1, 1)
+        hp1 = a * (hp1 + x - x1)
+        x1 = x
+        hp2 = a * (hp2 + hp1 - x2)
+        x2 = hp1
+        ring = sum(1.0 if math.sin(2 * math.pi * f * t) >= 0 else -1.0 for f in partials) / 6
+        env = math.exp(-t / 0.55) * (1 - math.exp(-t / 0.002))
+        burst = math.exp(-t / 0.04)
+        out.append(env * (0.8 * hp2 + 0.22 * ring * (0.35 + 0.65 * burst)))
+    return out
+
+
+def _impact(sr=48000, seconds=2.4, seed=57):
+    """A sub-drop impact: a sine falling from 110 Hz to 38 Hz with a 0.8 s
+    tail, a short low-passed noise thump on top, soft-clipped."""
+    import math
+    import random
+    rng = random.Random(seed)
+    n = int(sr * seconds)
+    out, ph, lp = [], 0.0, 0.0
+    b = 1 - math.exp(-2 * math.pi * 2500 / sr)
+    for i in range(n):
+        t = i / sr
+        f = 38 + 72 * math.exp(-t / 0.18)
+        ph += 2 * math.pi * f / sr
+        sub = math.sin(ph) * math.exp(-t / 0.8) * (1 - math.exp(-t / 0.003))
+        lp += b * (rng.uniform(-1, 1) - lp)
+        thump = lp * math.exp(-t / 0.09) * 1.6
+        out.append(math.tanh(1.8 * (sub + thump)))
+    return out
+
+
+def synth_fx(folder):
+    """Write Stem's synthesized one-shots into folder; returns their paths."""
+    os.makedirs(folder, exist_ok=True)
+    crash = _noise_crash()
+    swell_len = int(48000 * 1.95)                     # 4 beats at ~123 bpm
+    rev = list(reversed(crash[:swell_len]))
+    fade = int(48000 * 0.01)                          # no click at the start
+    rev = [v * min(1.0, i / fade) for i, v in enumerate(rev)]
+    files = {"stem_noise_crash.wav": crash, "stem_reverse_crash.wav": rev,
+             "stem_impact.wav": _impact()}
+    out = []
+    for fn, data in files.items():
+        p = os.path.join(folder, fn)
+        _write_wav(p, data)
+        out.append(p)
     return out
 
 
@@ -190,9 +300,11 @@ def install(dest=None, roots=None):
         "@prefix pset: <http://lv2plug.in/ns/ext/presets#> .",
         "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .", ""]
     files = {}
+    synth_dir = os.path.join(bundle, "samples")
+    synth_fx(synth_dir)
     for name in KITS:
         try:
-            samples = kit_samples(name, roots)
+            samples = kit_samples(name, roots, synth_dir)
         except LookupError as e:
             skipped[name] = str(e)
             continue
