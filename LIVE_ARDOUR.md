@@ -1122,9 +1122,12 @@ oscillator at 53 Hz) and is 1.00 correlated; the mix is 0.98 under 150 Hz.
   through it (or a copied config) fixes that. The float export preset names
   files by timespan, so the preset needs `timespan` enabled, not `label`.
 
+Undo, live (`live/bustest.py`): create_bus with a track, a bus fader move,
+then undo twice: the bus is gone and the track feeds the Master again;
+route_to_bus and its undo the same.
+
 **Not covered.** No Lua-mock tests for the bus handlers (checked live
-only); undo of create_bus was run through the mock, not live. Nothing was
-listened to.
+only). Nothing was listened to.
 
 ## Limits
 

@@ -58,7 +58,8 @@ def test_create_bus_routes_tracks_and_undo_puts_them_back():
     bus = ov.buses[0]
     assert bus["bus_id"] == "Music" and sorted(bus["inputs"]) == sorted([a, b])
     assert run(c, "get_buses")["count"] == 1
-    assert run(c, "undo")["undone"]
+    u = run(c, "undo")
+    assert u["undone"] and any("bus removed: Music" in x for x in u["changes"])
     assert c.bridge.get_session_overview().buses == []
     assert c.bridge.tracks[a].output is None
 

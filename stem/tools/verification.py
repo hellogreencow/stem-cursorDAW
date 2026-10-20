@@ -284,8 +284,9 @@ def diff(before: Optional[dict], after: Optional[dict]) -> dict:
         out["details"].append(
             f"{word} added: {a_tracks[track_id].get('name')} ({track_id})")
     for track_id in sorted(set(b_tracks) - set(a_tracks)):
+        word = "bus" if b_tracks[track_id].get("kind") == "bus" else "track"
         out["details"].append(
-            f"track removed: {b_tracks[track_id].get('name')} ({track_id})")
+            f"{word} removed: {b_tracks[track_id].get('name')} ({track_id})")
     for track_id in sorted(set(b_tracks) & set(a_tracks)):
         for field in TRACK_FIELDS + ("plugins", "inputs"):
             b_val, a_val = b_tracks[track_id].get(field), a_tracks[track_id].get(field)
