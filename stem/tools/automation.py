@@ -11,9 +11,9 @@ list_regions. Gain values are dB (-90 or lower means silence, +6 is the
 fader's top); pan runs -1 (hard left) to +1 (hard right). Each write is one
 undoable action that restores both the lane's points and its mode.
 """
-from typing import List, Literal
+from typing import List, Literal, Optional, Union
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from ..bridge.base import GAIN_MAX_DB, GAIN_SILENCE_DB
 from .arrange import _bridge_call
@@ -33,7 +33,14 @@ class AutomationPoint(BaseModel):
 
 class WriteAutomation(BaseModel):
     track_id: str = Field(description="Track id from get_session_overview")
-    parameter: Literal["gain", "pan"] = Field(description="Which lane: the fader (gain) or pan")
+    parameter: Literal["gain", "pan", "plugin"] = Field(
+        description="Which lane: the fader (gain), pan, or a parameter of a plugin "
+                    "on the track (plugin + plugin_parameter; values in its own "
+                    "units, e.g. Hz for a filter's Frequency)")
+    plugin: Optional[Union[int, str]] = Field(
+        default=None, description="plugin lanes: the plugin's index or name (get_plugins)")
+    plugin_parameter: Optional[str] = Field(
+        default=None, description="plugin lanes: the parameter's name, e.g. 'Frequency'")
     points: List[AutomationPoint] = Field(
         default_factory=list, max_length=512,
         description="The curve. Ardour draws a straight line between points, so "
@@ -48,12 +55,19 @@ class WriteAutomation(BaseModel):
         description="Put the lane in Play so the curve is heard (a removed curve "
                     "puts it back to Manual)")
 
+    @model_validator(mode="after")
+    def _plugin_lane(self):
+        if self.parameter == "plugin" and (self.plugin is None or not self.plugin_parameter):
+            raise ValueError("a plugin lane needs plugin (index or name) and "
+                             "plugin_parameter (its name, from get_plugins)")
+        return self
+
 
 @registry.register(
     "get_automation",
-    "Read a track's volume (gain, dB) and pan (-1 left .. 1 right) automation: "
-    "each lane's mode (manual/play/write/touch/latch) and its points by session "
-    "beat.",
+    "Read a track's volume (gain, dB) and pan (-1 left .. 1 right) automation, "
+    "and any plugin-parameter curves: each lane's mode (manual/play/write/touch/"
+    "latch) and its points by session beat.",
     TrackOnly)
 def get_automation(args, ctx):
     result, err = _bridge_call(ctx.bridge.get_automation, args.track_id)
@@ -64,8 +78,8 @@ def get_automation(args, ctx):
 
 @registry.register(
     "write_automation",
-    "Draw a volume or pan curve over time: fades, swells, drop-outs, auto-pan "
-    "sweeps. e.g. fade in over 4 bars = gain points (beat 0, -90) and "
+    "Draw a volume, pan or plugin-parameter curve over time: fades, swells, "
+    "drop-outs, auto-pan sweeps, a filter cutoff opening up (parameter='plugin'). e.g. fade in over 4 bars = gain points (beat 0, -90) and "
     "(beat 16, 0). By default the new points replace the lane between the first "
     "and last beat, and the lane is set to Play so it is heard. One undo "
     "restores the lane exactly. While the fader lane plays, set_track_gain is "
@@ -74,9 +88,12 @@ def get_automation(args, ctx):
     WriteAutomation, mutates=True)
 def write_automation(args, ctx):
     points = [{"beat": p.beat, "value": p.value} for p in args.points]
+    kwargs = {}
+    if args.parameter == "plugin":
+        kwargs = {"plugin": args.plugin, "plugin_parameter": args.plugin_parameter}
     result, err = _bridge_call(ctx.bridge.write_automation, args.track_id,
                                args.parameter, points, clear=args.clear,
-                               play=args.play)
+                               play=args.play, **kwargs)
     if err:
         return {"error": err}
     out = {k: v for k, v in result.items() if v is not None and k != "ok"}

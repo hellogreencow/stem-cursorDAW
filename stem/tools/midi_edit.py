@@ -524,6 +524,10 @@ class HumanizeArgs(BeatRange):
                           description="Most a velocity may drift, +/-")
     seed: Optional[int] = Field(default=None,
                                 description="Same seed, same result")
+    lock_pitches: Optional[List[int]] = Field(
+        default=None,
+        description="Pitches whose timing stays put (velocity still varies), "
+                    "e.g. [36] keeps a four-on-the-floor kick tight")
 
     @model_validator(mode="after")
     def _does_something(self):
@@ -553,17 +557,47 @@ def humanize(args, ctx):
         # bell-shaped, most notes close to where they were, none past limit
         return max(-limit, min(limit, rng.gauss(0.0, limit / 2.0)))
 
+    # A note never drifts out of the front of the region it plays in.
+    # LIVE (2026-10-19, Ardour 9.8): humanize nudged the downbeat kick of a
+    # 2-bar loop region a hair early; the insert put it in a new 1-bar region
+    # before the loop, so the loop and its ten copies lost that kick, and the
+    # only hint was "regions 1 -> 2".
+    try:
+        regions = [(float(g["position_beat"]), float(g["end_beat"]))
+                   for g in ctx.bridge.get_regions(args.track_id)]
+    except Exception:
+        regions = []
+    locked = set(args.lock_pitches or [])
+
+    def floor_of(beat):
+        inside = [s for s, e in regions if s - 1e-9 <= beat < e]
+        return max(inside) if inside else 0.0
+
     new_by_index = {}
+    held = 0
     for i in sorted(picked, key=lambda i: (current[i].start_beat,
                                            current[i].pitch)):
         n = current[i]
-        start = max(0.0, n.start_beat + drift(args.timing_beats))
+        d = drift(args.timing_beats)
+        if n.pitch in locked:
+            d = 0.0
+        start = n.start_beat + d
+        floor = floor_of(n.start_beat)
+        if start < floor:
+            start = floor
+            held += 1
+        start = max(0.0, start)
         vel = int(round(n.velocity + drift(args.velocity)))
         new_by_index[i] = _clone(n, start_beat=start,
                                  velocity=max(1, min(127, vel)))
 
     out = _apply(ctx, args.track_id, current, new_by_index)
     out.update({"track_id": args.track_id, "seed": seed})
+    if held:
+        out["held_at_region_start"] = held
+        out["held_note"] = (f"{held} note(s) on a region's first beat would have "
+                            "drifted out of the front of it (into a new region, "
+                            "out of its loop copies); they stay on the region start")
     return out
 
 

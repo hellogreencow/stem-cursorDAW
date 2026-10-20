@@ -197,6 +197,21 @@ def fingerprint(bridge, track_ids=None) -> dict:
                             round(float(p.get("value", 0)), 3))
                            for p in lane.get("points") or []],
             }
+        # plugin parameter lanes (a filter sweep, a pump) and the current
+        # value of every effect parameter (set_plugin_parameter moves no lane)
+        for lane in (auto or {}).get("plugins") or []:
+            if not isinstance(lane, dict):
+                continue
+            name = f"plugin {lane.get('plugin_index')} {lane.get('plugin')} {lane.get('parameter')}"
+            lanes[name] = {
+                "mode": lane.get("mode"),
+                "points": [(round(float(p.get("beat", 0)), 4),
+                            round(float(p.get("value", 0)), 3))
+                           for p in lane.get("points") or []],
+            }
+        values = (auto or {}).get("plugin_values")
+        if isinstance(values, list) and values:
+            fp.setdefault("plugin_values", {})[track_id] = sorted(map(str, values))
         fp.setdefault("automation", {})[track_id] = lanes
     return fp
 
@@ -305,6 +320,14 @@ def diff(before: Optional[dict], after: Optional[dict]) -> dict:
                 bits.append(f"mode {b_lane['mode']} -> {a_lane['mode']}")
             out["details"].append(f"{track_id}: {lane} automation " + ", ".join(bits))
 
+    b_vals, a_vals = before.get("plugin_values", {}), after.get("plugin_values", {})
+    for track_id in sorted(set(b_vals) | set(a_vals)):
+        b_set, a_set = set(b_vals.get(track_id, [])), set(a_vals.get(track_id, []))
+        if b_set != a_set and track_id in b_tracks and track_id in a_tracks:
+            moved = sorted(x.split("=")[0] for x in a_set - b_set)
+            if moved and len(b_set) == len(a_set):
+                out["details"].append(f"{track_id}: plugin setting changed: "
+                                      + ", ".join(moved[:6]))
     out["changed"] = bool(out["details"])
     return out
 

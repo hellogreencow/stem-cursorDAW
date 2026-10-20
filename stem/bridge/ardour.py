@@ -442,14 +442,55 @@ class ArdourBridge(Bridge):
         return dict(result)
 
     def write_automation(self, track_id: str, parameter: str, points: list,
-                         clear: str = "range", play: bool = True) -> dict:
+                         clear: str = "range", play: bool = True,
+                         plugin=None, plugin_parameter=None) -> dict:
         # validated here too, so a bad request never reaches Ardour and never
         # takes an action id
         pts = check_automation_points(parameter, points, clear)
-        r = self._mutate("write_automation", {
-            "track_id": track_id, "parameter": parameter,
-            "points": [{"beat": b, "value": v} for b, v in pts],
-            "clear": clear, "play": bool(play)})
+        args = {"track_id": track_id, "parameter": parameter,
+                "points": [{"beat": b, "value": v} for b, v in pts],
+                "clear": clear, "play": bool(play)}
+        if parameter == "plugin":
+            args["plugin"] = plugin
+            args["plugin_parameter"] = plugin_parameter
+        r = self._mutate("write_automation", args)
+        out = dict(r)
+        out["action_id"] = self._record_action(r)
+        return out
+
+    # ---- effect plugins ----
+    def list_effects(self) -> list:
+        r = self._call("list_effects", {})
+        return list(r.get("effects") or [])
+
+    def add_effect(self, track_id: str, effect_id: str,
+                   preset: Optional[str] = None) -> dict:
+        args = {"track_id": track_id, "effect_id": effect_id}
+        if preset:
+            args["preset"] = preset
+        r = self._mutate("add_effect", args)
+        out = dict(r)
+        out["action_id"] = self._record_action(r)
+        return out
+
+    def get_plugins(self, track_id: str, plugin=None,
+                    parameters: bool = False) -> dict:
+        args = {"track_id": track_id, "parameters": bool(parameters)}
+        if plugin is not None:
+            args["plugin"] = plugin
+        r = self._call("get_plugins", args)
+        if isinstance(r, dict) and r.get("error"):
+            raise RuntimeError(f"ardour bridge: {r['error']}")
+        out = dict(r)
+        if out.get("plugins") == {}:
+            out["plugins"] = []
+        return out
+
+    def set_plugin_parameter(self, track_id: str, plugin, parameter: str,
+                             value: float) -> dict:
+        r = self._mutate("set_plugin_parameter", {
+            "track_id": track_id, "plugin": plugin, "parameter": parameter,
+            "value": float(value)})
         out = dict(r)
         out["action_id"] = self._record_action(r)
         return out

@@ -67,12 +67,19 @@ GAIN_MAX_DB = 6.0
 AUTOMATION_MODES = ("manual", "play", "write", "touch", "latch")
 
 
+#: write_automation's third kind of lane: a parameter of a plugin on the
+#: track (a filter's cutoff, a gain plugin's level), in the parameter's own
+#: units. Its range is the plugin's, so the bridge checks it.
+PLUGIN_PARAMETER = "plugin"
+
+
 def check_automation_points(parameter: str, points: list, clear: str) -> list:
     """Validate and normalise a write_automation request the same way on
     every bridge. Returns the points sorted by beat as (beat, value) floats;
     raises ValueError with a sentence a producer can act on."""
-    if parameter not in AUTOMATION_PARAMETERS:
-        raise ValueError(f"parameter must be one of {', '.join(AUTOMATION_PARAMETERS)}, "
+    if parameter not in AUTOMATION_PARAMETERS + (PLUGIN_PARAMETER,):
+        raise ValueError(f"parameter must be one of "
+                         f"{', '.join(AUTOMATION_PARAMETERS + (PLUGIN_PARAMETER,))}, "
                          f"got {parameter!r}")
     if clear not in ("range", "all", "none"):
         raise ValueError(f"clear must be 'range', 'all' or 'none', got {clear!r}")
@@ -95,6 +102,8 @@ def check_automation_points(parameter: str, points: list, clear: str) -> list:
                 raise ValueError(f"gain points top out at +{GAIN_MAX_DB:g} dB (Ardour's fader "
                                  f"maximum), got {value:g}")
             value = max(value, GAIN_SILENCE_DB)
+        elif parameter == PLUGIN_PARAMETER:
+            pass                      # the plugin's own range, checked by the bridge
         elif not -1.0 - 1e-9 <= value <= 1.0 + 1e-9:
             raise ValueError(f"pan points run -1 (left) to 1 (right), got {value:g}")
         out.append((beat, value))
@@ -267,8 +276,12 @@ class Bridge(ABC):
         raise NotImplementedError("this bridge cannot read automation")
 
     def write_automation(self, track_id: str, parameter: str, points: list,
-                         clear: str = "range", play: bool = True) -> dict:
-        """Write a curve on the track's gain or pan lane.
+                         clear: str = "range", play: bool = True,
+                         plugin=None, plugin_parameter=None) -> dict:
+        """Write a curve on the track's gain or pan lane, or (parameter
+        "plugin") on one parameter of a plugin on the track: ``plugin`` is
+        its index in the track's plugin list or its name, ``plugin_parameter``
+        the parameter's name; values are in the parameter's own units.
 
         points: ``{"beat", "value"}`` dicts (units as in get_automation).
         clear: "range" removes the lane's existing points between the first
@@ -282,6 +295,32 @@ class Bridge(ABC):
         Returns a dict carrying action_id, points_written, points_removed,
         mode and previous_mode."""
         raise NotImplementedError("this bridge cannot write automation")
+
+    # ---- effect plugins (concrete defaults; bridges that can, override) ----
+    def list_effects(self) -> list:
+        """Installed effect plugins (not instruments): dicts with id, name,
+        creator, category, type and presets (a count)."""
+        raise NotImplementedError("this bridge cannot list effect plugins")
+
+    def add_effect(self, track_id: str, effect_id: str,
+                   preset: Optional[str] = None) -> dict:
+        """Insert an effect after the track's other plugins, before its
+        fader. ONE undoable action. Returns action_id and plugin: {index,
+        name, id, parameters: [{name, min, max, default, value, ...}]}."""
+        raise NotImplementedError("this bridge cannot add effect plugins")
+
+    def get_plugins(self, track_id: str, plugin=None,
+                    parameters: bool = False) -> dict:
+        """The track's plugin chain ({"plugins": [{index, name, id,
+        instrument, parameters?}]}); one plugin with its parameters when
+        ``plugin`` (index or name) is given."""
+        raise NotImplementedError("this bridge cannot read plugins")
+
+    def set_plugin_parameter(self, track_id: str, plugin, parameter: str,
+                             value: float) -> dict:
+        """Set one plugin parameter (its own units). ONE undoable action.
+        Refused while an automation curve plays on that parameter."""
+        raise NotImplementedError("this bridge cannot set plugin parameters")
 
     # ---- audio health (concrete defaults; live bridge overrides) ----
     def diagnose_audio(self, track_id: Optional[str] = None) -> dict:

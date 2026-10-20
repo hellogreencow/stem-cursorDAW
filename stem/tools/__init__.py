@@ -16,7 +16,8 @@ from . import ardour_tools  # noqa: F401 - registers ardour_help
 from . import midi_edit  # noqa: F401 - registers the note-editing tools
 from . import arrange  # noqa: F401 - registers the region tools
 from . import automation  # noqa: F401 - registers the automation tools
+from . import plugins  # noqa: F401 - registers the effect, filter and pump tools
 
 registry = core.registry
 
-__all__ = ["core", "ardour_tools", "midi_edit", "arrange", "automation", "registry"]
+__all__ = ["core", "ardour_tools", "midi_edit", "arrange", "automation", "plugins", "registry"]

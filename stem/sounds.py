@@ -1,0 +1,150 @@
+"""What Stem knows about how installed instruments actually sound.
+
+Two kinds of knowledge, both measured from Ardour exports (2026-10-20,
+stock Ardour 9.8 on Debian; method: one written note per sound, the
+exported audio's fundamental found by harmonic product spectrum):
+
+* SOUNDING_OFFSETS: presets that sound at another octave than the written
+  note. MDA JX10's bass presets sound two octaves down, DX10's upright
+  basses one, setBfree's default registration (16' drawbar) one. A bassline
+  written at A1 on JX10 "Analog Bass" comes out at 27 Hz, below most
+  speakers. Stem's generators (insert_bassline, insert_chords) write those
+  presets higher by the offset so they SOUND where the music is meant to
+  be, and say so; get_midi_notes then shows the written (shifted) notes.
+* ROLE_PICKS: for each role a groove needs, the installed sounds to try,
+  best first, with why. get_style_guide and list_instruments use them.
+"""
+from typing import Optional
+
+ZYN = "http://zynaddsubfx.sourceforge.net"
+JX10 = "http://drobilla.net/plugins/mda/JX10"
+DX10 = "http://drobilla.net/plugins/mda/DX10"
+EPIANO = "http://drobilla.net/plugins/mda/EPiano"
+BFREE = "http://gareus.org/oss/lv2/b_synth"
+CALF_MONO = "http://calf.sourceforge.net/plugins/Monosynth"
+CALF_ORGAN = "http://calf.sourceforge.net/plugins/Organ"
+SYNTHV1 = "http://synthv1.sourceforge.net/lv2"
+DRUMKV1 = "http://drumkv1.sourceforge.net/lv2"
+REASONABLE = "https://community.ardour.org/node/7596"
+
+# (instrument id, preset or None for "any / default") -> semitones heard
+# relative to written
+SOUNDING_OFFSETS = {
+    (JX10, "Analog Bass"): -24,
+    (JX10, "Analog Bass 2"): -24,
+    (JX10, "Fretless Bass"): -24,      # 2026-10-19 run (68c5df64)
+    (JX10, "Soft Pick Bass"): -24,     # 2026-10-19 run
+    (DX10, "Upright Bass 1"): -12,     # 2026-10-19 run
+    (DX10, "Upright Bass 2"): -12,     # 2026-10-19 run
+    (DX10, "Sine Bass"): -24,
+    (ZYN, "olivers-other: 0036-Soft Saw Bass.xiz"): -24,
+    (ZYN, "olivers-100: 0058-Basic Thick Bass.xiz"): -12,
+    (CALF_MONO, "Fat Bass"): 12,
+    (BFREE, None): -12,                # default registration: 16' drawbar out
+    (CALF_ORGAN, "Std Jimmy"): -12,
+    (SYNTHV1, None): -24,
+}
+
+# role -> [(instrument id, preset or None, why)], best first
+ROLE_PICKS = {
+    "house_drums": [
+        (DRUMKV1, "Stem Deep House Kit", "electronic kit: round 56 Hz kick, thick clap, "
+                                        "soft hats, shaker, congas (python -m stem.kits install)"),
+        (DRUMKV1, "Stem Classic House Kit", "punchier electronic kit"),
+        ("http://gareus.org/oss/lv2/avldrums#BlackPearl", None,
+         "acoustic kit: plays the groove, but sounds like a drummer, not a drum machine"),
+    ],
+    "bass": [
+        (ZYN, "Bass: 0003-Bass 3 _analog_.xiz", "warm analog bass at the written octave, "
+                                               "most energy under 120 Hz with a soft mid bite"),
+        (CALF_MONO, "Kill Dat Sub", "pure sub (84% of its energy under 120 Hz): layer or "
+                                    "for very deep lines"),
+        (ZYN, "Companion: 0054-Sub Phase Bass.xiz", "deep sub with movement"),
+        (JX10, "Analog Bass", "classic, but sounds 2 octaves under the written note "
+                              "(Stem compensates)"),
+        (REASONABLE, None, "Ardour's built-in synth: thin, a last resort"),
+    ],
+    "keys": [
+        (EPIANO, "Default", "warm Rhodes-style electric piano, the deep house chord sound"),
+        (ZYN, "Rhodes: 0041-Soft Rhodes.xiz", "softer, rounder electric piano"),
+        (ZYN, "Rhodes: 0033-FM Rhodes 1.xiz", "brighter FM piano that sustains"),
+    ],
+    "organ": [
+        (BFREE, None, "tonewheel organ (Hammond-style) for house organ stabs; its default "
+                      "registration sounds an octave under the written note (Stem compensates)"),
+        (ZYN, "Organ: 0065-Nice Organ 1.xiz", "brighter, M1-style organ"),
+        (CALF_ORGAN, "Std Jimmy", "drawbar organ"),
+    ],
+    "pad": [
+        (ZYN, "olivers-other: 0012-Warm Pad.xiz", "slow, warm swell (+13 dB over two "
+                                                  "beats) for breakdowns"),
+        (ZYN, "Pads: 0003-Analog Pad 1.xiz", "brighter analog pad"),
+    ],
+    "fx": [
+        (ZYN, "Noises: 0006-Wind.xiz", "swelling noise: put a filter sweep on it for a riser"),
+    ],
+}
+
+
+def sounding_offset(instrument_id: Optional[str], preset: Optional[str]) -> int:
+    if not instrument_id:
+        return 0
+    if (instrument_id, preset) in SOUNDING_OFFSETS:
+        return SOUNDING_OFFSETS[(instrument_id, preset)]
+    if not preset and (instrument_id, None) in SOUNDING_OFFSETS:
+        return SOUNDING_OFFSETS[(instrument_id, None)]
+    if (instrument_id, None) in SOUNDING_OFFSETS and preset in (None, "", "Default"):
+        return SOUNDING_OFFSETS[(instrument_id, None)]
+    return 0
+
+
+def track_instrument(ctx, track_id):
+    """(instrument id, preset) of a track's first instrument plugin, from the
+    session overview; (None, None) when unknown."""
+    try:
+        overview = ctx.bridge.get_session_overview()
+    except Exception:
+        return None, None
+    t = next((t for t in overview.tracks if t.track_id == track_id), None)
+    if t is None:
+        return None, None
+    plugins = [p for p in getattr(t, "plugins", None) or [] if isinstance(p, dict)]
+    for p in plugins:
+        if p.get("instrument") is True:
+            return p.get("id"), p.get("preset") or None
+    for p in plugins:
+        if p.get("instrument") is not False and not p.get("effect"):
+            return p.get("id"), p.get("preset") or None
+    return None, None
+
+
+def compensation(ctx, track_id) -> dict:
+    """How far to shift written notes so they sound as meant, and why."""
+    iid, preset = track_instrument(ctx, track_id)
+    off = sounding_offset(iid, preset)
+    if not off:
+        return {"semitones": 0}
+    what = f"{preset} ({iid})" if preset else iid
+    word = "under" if off < 0 else "over"
+    n = abs(off) // 12
+    return {"semitones": -off,
+            "note": f"{what} sounds {n} octave{'s' if n > 1 else ''} {word} the written "
+                    f"note (measured from Ardour exports), so the notes were written "
+                    f"{n} octave{'s' if n > 1 else ''} {'up' if off < 0 else 'down'} to "
+                    "sound in the intended register"}
+
+
+def annotate(entry: dict) -> dict:
+    """Add measured knowledge to a list_instruments entry."""
+    offs = {p: o for (i, p), o in SOUNDING_OFFSETS.items() if i == entry.get("id")}
+    if offs:
+        entry["sounding_octaves"] = {("(default)" if p is None else p): o // 12
+                                     for p, o in offs.items()}
+    good = []
+    for role, picks in ROLE_PICKS.items():
+        for iid, preset, why in picks:
+            if iid == entry.get("id"):
+                good.append({"role": role, "preset": preset, "why": why})
+    if good:
+        entry["good_for"] = good
+    return entry

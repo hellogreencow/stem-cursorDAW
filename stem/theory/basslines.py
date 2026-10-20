@@ -1,0 +1,98 @@
+"""Basslines that lock to a four-on-the-floor kick.
+
+A house bassline mostly stays off the kick: the kick owns the downbeats and
+the sub energy there, so the bass speaks on the off-beats and the 16ths in
+between, with short notes that leave room for the next kick. Movement comes
+from octave jumps and chord tones (fifth, seventh) on the weaker 16ths, and
+from answering bars that differ from the call. Each pattern here is a bar
+of (beat, length, tone, velocity) where tone is a chord-tone role:
+
+  R root   O octave above   L octave below   5 fifth   3 third   7 seventh
+"""
+from typing import List, Tuple
+
+# (beat, length, tone, velocity)
+BASS_PATTERNS = {
+    # rolling deep house line: off-beat roots, octave and fifth pickups
+    "deep_house": [
+        [(0.5, 0.35, "R", 108), (1.25, 0.2, "O", 78), (1.5, 0.35, "R", 100),
+         (2.25, 0.2, "5", 76), (2.5, 0.35, "R", 104), (3.25, 0.2, "7", 80),
+         (3.5, 0.4, "R", 98)],
+        [(0.0, 0.3, "R", 96), (0.5, 0.35, "R", 106), (1.5, 0.3, "O", 92),
+         (1.75, 0.2, "R", 72), (2.5, 0.35, "R", 104), (3.0, 0.2, "5", 74),
+         (3.5, 0.25, "O", 90), (3.75, 0.2, "7", 76)],
+    ],
+    # the classic: a short root on every off-beat 8th
+    "offbeat": [[(0.5, 0.35, "R", 105), (1.5, 0.35, "R", 98),
+                 (2.5, 0.35, "R", 104), (3.5, 0.35, "R", 96)]],
+    # 16ths between the kicks, octave bouncing
+    "rolling": [[(b + s, 0.18, t, v) for b in range(4)
+                 for s, t, v in ((0.25, "R", 86), (0.5, "O", 104), (0.75, "R", 80))]],
+    # off-beat octaves, a garage/disco bounce
+    "octave": [[(b + 0.5, 0.3, "O" if b % 2 else "R", 100) for b in range(4)]
+               + [(b + 0.75, 0.2, "R" if b % 2 else "O", 74) for b in range(4)]],
+    # held sub roots, for breakdowns and intros
+    "sub": [[(0.0, 3.9, "R", 96)]],
+}
+
+
+def tone_offset(tone: str, chord) -> int:
+    if tone == "R":
+        return 0
+    if tone == "O":
+        return 12
+    if tone == "L":
+        return -12
+    if tone == "5":
+        return chord.tone("fifth")
+    if tone == "3":
+        return chord.tone("third")
+    if tone == "7":
+        return chord.tone("seventh")
+    raise ValueError(tone)
+
+
+def bass_events(progression, style="deep_house", octave=1, beats_per_bar=4.0,
+                start_beat=0.0, repeat_to_bars=None, velocity_scale=1.0,
+                transpose=0) -> List[dict]:
+    """Notes for a progression (from chords.parse_progression). The root of
+    each chord (or its slash bass) is placed in the 12 notes from G of
+    ``octave`` up (octave 1: G1 to F#2, notes 31-42, the sub register a
+    house bass lives in). Bars
+    alternate between the style's call and answer bars."""
+    if style not in BASS_PATTERNS:
+        raise ValueError(f"unknown bass style {style!r}; one of {', '.join(BASS_PATTERNS)}")
+    bars_pat = BASS_PATTERNS[style]
+    scale = beats_per_bar / 4.0
+    span_total = max(s + l for _, s, l in progression)
+    loops = 1
+    if repeat_to_bars:
+        need = repeat_to_bars * beats_per_bar
+        loops = max(1, int(-(-need // span_total)))
+    out = []
+    for k in range(loops):
+        for ch, s, length in progression:
+            base = k * span_total + s
+            if repeat_to_bars and base >= repeat_to_bars * beats_per_bar - 1e-9:
+                break
+            root_pc = ch.bass if ch.bass is not None else ch.root
+            # roots sit in one 12-note window starting on G of the octave
+            # (octave 1: G1-F#2, 49-92 Hz), so a D does not drop to 37 Hz
+            # while an A sits at 55: the line stays in one register
+            low = (octave + 1) * 12 + 7
+            root = low + (root_pc - low) % 12
+            bar_no = int(round(base / beats_per_bar))
+            pat = bars_pat[bar_no % len(bars_pat)]
+            bar_off = s % beats_per_bar
+            for b, ln, tone, vel in pat:
+                b *= scale
+                if not (bar_off - 1e-9 <= b < bar_off + length - 1e-9):
+                    continue
+                at = base + (b - bar_off)
+                end_limit = base + length
+                ln = min(ln * scale, end_limit - at)
+                p = root + tone_offset(tone, ch) + transpose
+                out.append({"pitch": p, "start_beat": round(start_beat + at, 4),
+                            "length_beats": round(max(0.05, ln), 4),
+                            "velocity": max(1, min(127, int(round(vel * velocity_scale))))})
+    return out

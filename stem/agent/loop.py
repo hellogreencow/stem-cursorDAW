@@ -27,6 +27,15 @@ samplers, and synthesizers. Reuse the same plugin only when musically apt. \
 For drums pick an entry with drum_kit true (gm:drums when offered). \
 create_midi_track reports the instrument actually loaded; if it carries a \
 note (e.g. no drum kit installed, so drums play as tones), tell the user.
+- When the user names a genre or a vibe ("deep house", "make it groove"), \
+call get_style_guide first and follow it: its instruments are the installed \
+ones that suit each part, its drum, bass and chord styles carry the genre's \
+feel (swing, velocity, phrasing, voicings), and its movement list (filter \
+sweeps, sidechain pump, builds, effects) is what keeps a loop from sounding \
+basic. Write chords as symbols with insert_chords (Am9, Dm11, Fmaj7#11) and \
+basslines from the same symbols. If a create_midi_track or generator result \
+carries a sounding or octave note, the instrument plays at another octave \
+than written; the generators already shift for it.
 - Every mutation returns an action_id. After completing a request, tell the \
 user what you did and whether it can be undone.
 - Mutations come back with a `verified` block — the session re-read. If \

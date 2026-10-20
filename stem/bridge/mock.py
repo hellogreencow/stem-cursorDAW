@@ -75,6 +75,29 @@ def _needed_end_new(n, bpb: float = BEATS_PER_BAR) -> float:
     return e
 
 
+#: effect plugins the mock session "has installed": the ones Stem's mixing
+#: tools reach for on a Debian/Ubuntu Ardour (calf-plugins, x42-plugins,
+#: dragonfly-reverb) plus Ardour's own, with their real parameter ranges
+MOCK_EFFECTS = {
+    "http://calf.sourceforge.net/plugins/Filter": {
+        "name": "Calf Filter", "creator": "Calf Studio Gear", "category": "Filter Plugin",
+        "params": [("Frequency", 10.0, 20000.0, 2000.0, True), ("Resonance", 0.707, 32.0, 0.707, False),
+                   ("Mode", 0.0, 12.0, 0.0, False), ("Inertia", 5.0, 100.0, 20.0, True)]},
+    "http://gareus.org/oss/lv2/balance": {
+        "name": "Stereo Balance Control", "creator": "Robin Gareus", "category": "Spatial Plugin",
+        "params": [("Trim/Gain [dB]", -20.0, 20.0, 0.0, False), ("Balance L/R", -1.0, 1.0, 0.0, False)]},
+    "urn:dragonfly:room": {
+        "name": "Dragonfly Room Reverb", "creator": "Michael Willis", "category": "Reverb Plugin",
+        "params": [("Dry Level", 0.0, 100.0, 80.0, False), ("Late Level", 0.0, 100.0, 20.0, False),
+                   ("Size", 8.0, 32.0, 12.0, False), ("Decay", 0.1, 10.0, 0.4, False)]},
+    "urn:ardour:a-delay": {
+        "name": "ACE Delay", "creator": "Ardour Community", "category": "Delay Plugin",
+        "params": [("Sync BPM", 0.0, 1.0, 0.0, False), ("Divisor", 1.0, 48.0, 4.0, False),
+                   ("Dry/Wet", 0.0, 100.0, 50.0, False), ("Feedback", 0.0, 100.0, 20.0, False),
+                   ("LPF", 20.0, 20000.0, 6000.0, True)]},
+}
+
+
 class MockBridge(Bridge):
     def __init__(self, name: str = "mock-session", tempo: float = 120.0):
         self.name = name
@@ -665,13 +688,31 @@ class MockBridge(Bridge):
                 "unit": "dB" if parameter == "gain" else "-1 left .. +1 right",
                 "points": [{"beat": b, "value": v} for b, v in lane["points"]],
             }
+        plugins, values = [], []
+        for key, lane in sorted(self.automation.get(track_id, {}).items()):
+            if not key.startswith("plugin:") or not lane["points"]:
+                continue
+            _, idx, name = key.split(":", 2)
+            p = self.tracks[track_id].plugins[int(idx)]
+            plugins.append({"plugin": p.get("name"), "plugin_index": int(idx),
+                            "parameter": name, "mode": lane["mode"],
+                            "points": [{"beat": b, "value": v} for b, v in lane["points"]]})
+        for i, p in enumerate(self.tracks[track_id].plugins):
+            for name, spec in (p.get("params") or {}).items():
+                values.append(f"{i}:{name}={spec['value']:.5g}")
+        out["plugins"] = plugins
+        out["plugin_values"] = values
         return out
 
     def write_automation(self, track_id: str, parameter: str, points: list,
-                         clear: str = "range", play: bool = True) -> dict:
+                         clear: str = "range", play: bool = True,
+                         plugin=None, plugin_parameter=None) -> dict:
         if track_id not in self.tracks:
             raise KeyError(f"no such track: {track_id}")
         new = check_automation_points(parameter, points, clear)
+        if parameter == "plugin":
+            return self._write_plugin_lane(track_id, plugin, plugin_parameter,
+                                           new, clear, play)
         action_id = self._checkpoint()
         lane = copy.deepcopy(self._lane(track_id, parameter))
         previous_mode = lane["mode"]
@@ -709,6 +750,41 @@ class MockBridge(Bridge):
             out["value_now"] = value_now
         return out
 
+    def _write_plugin_lane(self, track_id, plugin, plugin_parameter, new,
+                           clear, play) -> dict:
+        if plugin is None or plugin_parameter is None:
+            raise ValueError("a plugin curve needs plugin and plugin_parameter")
+        i, p = self._find_plugin(track_id, plugin)
+        name = self._find_param(p, plugin_parameter)
+        spec = p["params"][name]
+        for b, v in new:
+            if not spec["min"] - 1e-6 <= v <= spec["max"] + 1e-6:
+                raise ValueError(f"{name} runs {spec['min']:g} to {spec['max']:g}, got {v:g}")
+        action_id = self._checkpoint()
+        key = f"plugin:{i}:{name}"
+        lanes = self.automation.setdefault(track_id, {})
+        lane = copy.deepcopy(lanes.get(key) or {"mode": "manual", "points": []})
+        previous_mode, old = lane["mode"], lane["points"]
+        if clear == "all":
+            kept = []
+        elif clear == "range":
+            lo, hi = new[0][0], new[-1][0]
+            kept = [(b, v) for b, v in old if not lo - 1e-9 <= b <= hi + 1e-9]
+        else:
+            beats = {round(b, 6) for b, _ in new}
+            kept = [(b, v) for b, v in old if round(b, 6) not in beats]
+        lane["points"] = sorted(kept + new)
+        if not new:
+            lane["mode"] = "manual"
+        elif play:
+            lane["mode"] = "play"
+        lanes[key] = lane
+        return {"action_id": action_id, "parameter": "plugin", "plugin": p["name"],
+                "plugin_index": i, "plugin_parameter": name,
+                "points_written": len(new), "points_removed": len(old) - len(kept),
+                "lane_points": len(lane["points"]),
+                "mode": lane["mode"], "previous_mode": previous_mode}
+
     @staticmethod
     def _lane_value(points: list, beat: float) -> float:
         """A lane's value at a beat: held before the first point and after
@@ -720,6 +796,102 @@ class MockBridge(Bridge):
             if b0 <= beat <= b1:
                 return v0 if b1 == b0 else v0 + (v1 - v0) * (beat - b0) / (b1 - b0)
         return pts[-1][1]
+
+
+    # ---- effect plugins ----
+    def list_effects(self) -> list:
+        return [{"id": k, "name": v["name"], "creator": v["creator"],
+                 "category": v["category"], "type": "LV2", "presets": 0}
+                for k, v in sorted(MOCK_EFFECTS.items(), key=lambda kv: kv[1]["name"])]
+
+    @staticmethod
+    def _plugin_entry(p: dict, index: int, with_params: bool) -> dict:
+        out = {"index": index, "name": p.get("name") or p.get("id"),
+               "id": p.get("id"), "instrument": not p.get("effect", False),
+               "active": True}
+        if with_params and p.get("params"):
+            out["parameters"] = [dict(v, name=k) for k, v in p["params"].items()]
+        return out
+
+    def _find_plugin(self, track_id: str, plugin):
+        plugins = self.tracks[track_id].plugins
+        if isinstance(plugin, int) and not isinstance(plugin, bool):
+            if not 0 <= plugin < len(plugins):
+                raise ValueError(f"{track_id} has {len(plugins)} plugin(s); there is "
+                                 f"no plugin {plugin}")
+            return plugin, plugins[plugin]
+        want = str(plugin).casefold()
+        for i, p in enumerate(plugins):
+            if str(p.get("name") or p.get("id")).casefold() == want:
+                return i, p
+        for i, p in enumerate(plugins):
+            if want and want in str(p.get("name") or p.get("id")).casefold():
+                return i, p
+        raise ValueError(f"no plugin {plugin!r} on {track_id}")
+
+    @staticmethod
+    def _find_param(p: dict, parameter: str):
+        params = p.get("params") or {}
+        want = str(parameter).casefold()
+        for k in params:
+            if k.casefold() == want:
+                return k
+        for k in params:
+            if want and want in k.casefold():
+                return k
+        raise ValueError(f"no parameter {parameter!r} on {p.get('name')} "
+                         f"(it has: {', '.join(params)})")
+
+    def add_effect(self, track_id: str, effect_id: str,
+                   preset: Optional[str] = None) -> dict:
+        if track_id not in self.tracks:
+            raise KeyError(f"no such track: {track_id}")
+        spec = MOCK_EFFECTS.get(effect_id) or next(
+            (v for v in MOCK_EFFECTS.values() if v["name"] == effect_id), None)
+        if spec is None:
+            raise ValueError(f"no effect plugin {effect_id!r} is installed")
+        eid = effect_id if effect_id in MOCK_EFFECTS else next(
+            k for k, v in MOCK_EFFECTS.items() if v["name"] == effect_id)
+        action_id = self._checkpoint()
+        entry = {"id": eid, "name": spec["name"], "effect": True, "preset": preset,
+                 "params": {n: {"min": lo, "max": hi, "default": d, "value": d,
+                                "logarithmic": log or None}
+                            for n, lo, hi, d, log in spec["params"]}}
+        plugins = self.tracks[track_id].plugins
+        plugins.append(entry)
+        return {"action_id": action_id, "track_id": track_id,
+                "plugin": self._plugin_entry(entry, len(plugins) - 1, True),
+                "preset": preset}
+
+    def get_plugins(self, track_id: str, plugin=None,
+                    parameters: bool = False) -> dict:
+        if track_id not in self.tracks:
+            raise KeyError(f"no such track: {track_id}")
+        if plugin is not None:
+            i, p = self._find_plugin(track_id, plugin)
+            return {"track_id": track_id, "plugins": [self._plugin_entry(p, i, True)]}
+        return {"track_id": track_id,
+                "plugins": [self._plugin_entry(p, i, parameters)
+                            for i, p in enumerate(self.tracks[track_id].plugins)]}
+
+    def set_plugin_parameter(self, track_id: str, plugin, parameter: str,
+                             value: float) -> dict:
+        if track_id not in self.tracks:
+            raise KeyError(f"no such track: {track_id}")
+        i, p = self._find_plugin(track_id, plugin)
+        name = self._find_param(p, parameter)
+        spec = p["params"][name]
+        if not spec["min"] - 1e-6 <= value <= spec["max"] + 1e-6:
+            raise ValueError(f"{name} runs {spec['min']:g} to {spec['max']:g}, got {value:g}")
+        lane = self.automation.get(track_id, {}).get(f"plugin:{i}:{name}")
+        if lane and lane["mode"] == "play" and lane["points"]:
+            raise ValueError(f"{name} on {p['name']} plays an automation curve")
+        action_id = self._checkpoint()
+        p = self.tracks[track_id].plugins[i]
+        before = p["params"][name]["value"]
+        p["params"][name]["value"] = float(value)
+        return {"action_id": action_id, "plugin": p["name"], "plugin_index": i,
+                "parameter": name, "previous": before, "value": float(value)}
 
     # ---- transport ----
     def transport_play(self) -> None:

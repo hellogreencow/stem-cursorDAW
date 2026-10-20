@@ -925,6 +925,10 @@ local function route_plugins (r)
             e.id = try (function () return pl:unique_id () end)
             e.instrument = try (function () return pl:get_info ():is_instrument () end)
             e.name = e.name or try (function () return pl:name () end)
+            -- the preset last loaded (Stem knows how some presets sound
+            -- against the written pitch: stem/sounds.py)
+            local lp = try (function () return pl:last_preset () end)
+            if lp and lp.valid and lp.label and lp.label ~= "" then e.preset = lp.label end
         end
         out[#out+1] = e
     end
@@ -1024,6 +1028,15 @@ local DRUM_KITS = {
     AVL_PREFIX .. "BuskmansHoliday",
 }
 
+-- drumkv1 plays whatever samples a preset loads; "Stem ... Kit" presets
+-- (written by `python -m stem.kits install` from Hydrogen's drum kits) map
+-- them to General MIDI drum notes, so they are drum kits like AVL's
+local DRUMKV1_URI = "http://drumkv1.sourceforge.net/lv2"
+local function is_stem_kit_preset (uri, preset)
+    return uri == DRUMKV1_URI and type (preset) == "string"
+        and string.sub (preset, 1, 5) == "Stem " and string.sub (preset, -4) == " Kit"
+end
+
 local function is_drum_kit_uri (uri)
     for _, k in ipairs (DRUM_KITS) do
         if uri == k then return true end
@@ -1082,6 +1095,22 @@ local function instrument_catalog ()
                     entry.note = "Multi-output drum kit (one output per drum, for "
                         .. "mixing drums separately); pick the stereo version for a "
                         .. "normal drum track."
+                elseif info.unique_id == DRUMKV1_URI then
+                    local kits = {}
+                    for _, p in ipairs (presets) do
+                        if is_stem_kit_preset (DRUMKV1_URI, p) then kits[#kits + 1] = p end
+                    end
+                    if #kits > 0 then
+                        entry.drum_kit_presets = kits
+                        entry.note = "Sample player. Its \"Stem ... Kit\" presets are electronic "
+                            .. "drum kits on GM drum notes (36 kick, 39 clap, 42/46 hats, 82 "
+                            .. "shaker, congas, bongos): pick one as the preset for house, "
+                            .. "techno and other electronic grooves. Silent with no preset."
+                    else
+                        entry.note = "Sample player: silent until samples are loaded. "
+                            .. "`python -m stem.kits install` (with hydrogen-drumkits "
+                            .. "installed) adds electronic drum kit presets."
+                    end
                 elseif info.unique_id == FLUID_URI then
                     entry.note = "Loads no sound by itself: it is silent until a "
                         .. "SoundFont (.sf2) is loaded in its window. Not a good pick."
@@ -1269,7 +1298,8 @@ function handlers.create_midi_track (args)
             pcall (function () Session:remove_route (t) end)
             fail ("track setup failed, track removed again: " .. tostring (setup_err))
         end
-        local is_kit = has_instrument and is_drum_kit_uri (instrument.unique_id)
+        local is_kit = has_instrument and (is_drum_kit_uri (instrument.unique_id)
+                       or (preset_loaded and is_stem_kit_preset (instrument.unique_id, args.preset)))
         local gm_downgraded = (gm_program or gm_drums) and not is_gm_synth and not is_kit
         -- A sampled kit starts its fader lower (KIT_START_GAIN_DB, why there).
         -- Set before the journal entry: undo of the creation removes the
@@ -3772,6 +3802,309 @@ end
 -- restores both; it refuses if the lane no longer holds exactly what Stem
 -- wrote (the user drew on it, or Ardour recorded over it in Write/Touch).
 
+-- ======================================================================
+-- effect plugins and plugin parameters
+-- ======================================================================
+-- An Ardour PluginInsert's controls are addressed by "parameter number" n:
+-- the n-th control port, as plugin:nth_parameter(n) counts them and as
+-- ARDOUR.LuaAPI.set_plugin_insert_param takes it. The port id behind it
+-- (cid) is what the descriptor and the automation control use. Stem names
+-- parameters by their label ("Frequency", "Trim/Gain [dB]"), matched without
+-- case, or by n.
+
+local function route_plugin_list (route)
+    local out = {}
+    for i = 0, 63 do
+        local p = try (function () return route:nth_plugin (i) end)
+        if not p or try (function () return p:isnil () end) ~= false then break end
+        out[#out + 1] = p
+    end
+    return out
+end
+
+local function plugin_of (proc)
+    local pi = try (function () return proc:to_insert () end)
+    if not pi or try (function () return pi:isnil () end) ~= false then return nil, nil end
+    local pl = try (function () return pi:plugin (0) end)
+    if not pl or try (function () return pl:isnil () end) ~= false then return pi, nil end
+    return pi, pl
+end
+
+local function plugin_params (pl)
+    local out = {}
+    for n = 0, 255 do
+        local ok, cid, okr = pcall (function () return pl:nth_parameter (n, true) end)
+        if not ok then break end
+        local found = okr
+        if type (okr) == "table" then found = okr[2] end
+        if not found then break end
+        if pl:parameter_is_input (cid) then
+            local _, t = pl:get_parameter_descriptor (cid, ARDOUR.ParameterDescriptor ())
+            local pd = t[2]
+            local e = {
+                n = n, cid = cid, name = pl:parameter_label (cid),
+                min = pd.lower, max = pd.upper, default = pd.normal,
+                logarithmic = pd.logarithmic or nil,
+                toggle = pd.toggled or nil,
+                integer = pd.integer_step or nil,
+            }
+            if pd.enumeration then
+                local okp, sp = pcall (function () return ARDOUR.LuaAPI.desc_scale_points (pd) end)
+                if okp and sp then
+                    local choices = {}
+                    for label, v in pairs (sp) do choices[#choices + 1] = { label = label, value = v } end
+                    table.sort (choices, function (a, b) return a.value < b.value end)
+                    e.choices = choices
+                end
+            end
+            out[#out + 1] = e
+        end
+    end
+    return out
+end
+
+-- plugin_ref: 0-based index in the track's plugin list (the instrument is
+-- usually 0), or a name matched without case (exact first, then contained).
+local function find_plugin (route, plugin_ref)
+    local list = route_plugin_list (route)
+    if type (plugin_ref) == "number" then
+        local p = list[math.floor (plugin_ref) + 1]
+        if not p then
+            fail (string.format ("%s has %d plugin(s); there is no plugin %d",
+                  route:name (), #list, plugin_ref))
+        end
+        return p, math.floor (plugin_ref)
+    end
+    local want = string.lower (tostring (plugin_ref or ""))
+    local hit, hit_i
+    for i, p in ipairs (list) do
+        local name = string.lower (try (function () return p:display_name () end) or "")
+        if name == want then return p, i - 1 end
+        if not hit and want ~= "" and string.find (name, want, 1, true) then hit, hit_i = p, i - 1 end
+    end
+    if hit then return hit, hit_i end
+    local names = {}
+    for _, p in ipairs (list) do names[#names + 1] = try (function () return p:display_name () end) or "?" end
+    fail (string.format ("no plugin \"%s\" on %s (it has: %s)", tostring (plugin_ref),
+          route:name (), table.concat (names, ", ")))
+end
+
+local function find_param (pl, param_ref)
+    local params = plugin_params (pl)
+    if type (param_ref) == "number" then
+        for _, e in ipairs (params) do
+            if e.n == math.floor (param_ref) then return e end
+        end
+    else
+        local want = string.lower (tostring (param_ref or ""))
+        for _, e in ipairs (params) do
+            if string.lower (e.name) == want then return e end
+        end
+        for _, e in ipairs (params) do
+            if want ~= "" and string.find (string.lower (e.name), want, 1, true) then return e end
+        end
+    end
+    local names = {}
+    for _, e in ipairs (params) do names[#names + 1] = e.name end
+    fail (string.format ("no parameter \"%s\" on %s (it has: %s)", tostring (param_ref),
+          pl:name (), table.concat (names, ", ")))
+end
+
+local function param_control (pi, cid)
+    local c = pi:to_automatable ():automation_control (
+        Evoral.Parameter (ARDOUR.AutomationType.PluginAutomation, 0, cid), false)
+    if not c or c:isnil () then fail ("that parameter has no control") end
+    return c
+end
+
+-- everything needed to find the same control again from a journal closure
+local function plugin_target (route, plugin_ref, param_ref)
+    local proc, index = find_plugin (route, plugin_ref)
+    local pi, pl = plugin_of (proc)
+    if not pl then fail ("plugin " .. tostring (plugin_ref) .. " is not a plugin insert") end
+    local e = find_param (pl, param_ref)
+    return {
+        proc = proc, index = index, cid = e.cid, param = e,
+        plugin_name = proc:display_name (), proc_key = object_key (proc),
+        ctrl = param_control (pi, e.cid),
+    }
+end
+
+local function refind_target (route, tg)
+    for _, p in ipairs (route_plugin_list (route)) do
+        if object_key (p) == tg.proc_key then
+            local pi = plugin_of (p)
+            if pi then return param_control (pi, tg.cid) end
+        end
+    end
+    return nil
+end
+
+local function param_out (e, value)
+    local o = { name = e.name, min = e.min, max = e.max, default = e.default,
+                logarithmic = e.logarithmic, toggle = e.toggle, integer = e.integer,
+                choices = e.choices }
+    if value ~= nil then o.value = value end
+    return o
+end
+
+local function plugin_summary (route, proc, index, with_params)
+    local pi, pl = plugin_of (proc)
+    local o = { index = index, name = try (function () return proc:display_name () end),
+                active = try (function () return proc:active () end) }
+    if pl then
+        o.id = try (function () return pl:unique_id () end)
+        o.instrument = try (function () return pl:get_info ():is_instrument () end)
+        if with_params then
+            local ps = {}
+            for _, e in ipairs (plugin_params (pl)) do
+                local v = try (function () return param_control (pi, e.cid):get_value () end)
+                ps[#ps + 1] = param_out (e, v)
+                if #ps >= 48 then break end
+            end
+            o.parameters = ps
+        end
+    end
+    return o
+end
+
+local function effect_catalog ()
+    local out, seen = {}, {}
+    for info in ARDOUR.LuaAPI.list_plugins ():iter () do
+        if not info:is_instrument () then
+            local plugin_type = ARDOUR.PluginType.name (info.type, true)
+            local key = plugin_type .. ":" .. info.unique_id
+            local name = info.name or ""
+            -- MIDI processors (x42 midifilters) and analysers are not effects
+            local midi = string.sub (name, 1, 5) == "MIDI " or info.category == "MIDI"
+            local analyser = info.category == "Analyser Plugin" or info.category == "Analyser"
+            if not seen[key] and not midi and not analyser then
+                seen[key] = true
+                local np = 0
+                pcall (function () for _ in info:get_presets ():iter () do np = np + 1 end end)
+                out[#out + 1] = { id = info.unique_id, name = name, creator = info.creator,
+                                  category = info.category, type = plugin_type, presets = np }
+            end
+        end
+    end
+    table.sort (out, function (a, b) return string.lower (a.name) < string.lower (b.name) end)
+    return out
+end
+
+function handlers.list_effects (args)
+    return { effects = effect_catalog () }
+end
+
+local function find_effect_info (effect_id)
+    for info in ARDOUR.LuaAPI.list_plugins ():iter () do
+        if not info:is_instrument () and (info.unique_id == effect_id or info.name == effect_id) then
+            return info
+        end
+    end
+    return nil
+end
+
+function handlers.get_plugins (args)
+    local route = find_route (args.track_id)
+    if not route or route:isnil () then fail ("no such track: " .. tostring (args.track_id)) end
+    local out = {}
+    if args.plugin ~= nil then
+        local proc, index = find_plugin (route, args.plugin)
+        out[1] = plugin_summary (route, proc, index, true)
+    else
+        for i, p in ipairs (route_plugin_list (route)) do
+            out[#out + 1] = plugin_summary (route, p, i - 1, args.parameters == true)
+        end
+    end
+    return { track_id = args.track_id, plugins = out }
+end
+
+function handlers.add_effect (args)
+    local route = find_route (args.track_id)
+    if not route or route:isnil () then fail ("no such track: " .. tostring (args.track_id)) end
+    local info = find_effect_info (args.effect_id or "")
+    if not info then fail ("no effect plugin \"" .. tostring (args.effect_id) .. "\" is installed (list_effects shows them)") end
+    assert_no_open_command ()
+    local proc = ARDOUR.LuaAPI.new_plugin (Session, info.unique_id, info.type, "")
+    if not proc or proc:isnil () then fail ("Ardour could not load " .. info.name) end
+    local preset_loaded = false
+    if args.preset and args.preset ~= "" then
+        local _, pl = plugin_of (proc)
+        local p = pl and pl:preset_by_label (args.preset)
+        if not (p and p.valid) then fail ("no preset \"" .. args.preset .. "\" for " .. info.name) end
+        pl:load_preset (p)
+        preset_loaded = true
+    end
+    -- -1: after the plugins already there, before the fader (where a user
+    -- dragging an effect into the strip puts it)
+    local rv = route:add_processor_by_index (proc, -1, nil, true)
+    if rv ~= 0 then fail ("Ardour refused to add " .. info.name .. " (" .. tostring (rv) .. ")") end
+    local index
+    for i, p in ipairs (route_plugin_list (route)) do
+        if p:sameinstance (proc) then index = i - 1 end
+    end
+    local key = object_key (route)
+    local label = "add " .. info.name .. " on " .. tostring (args.track_id)
+    local action_id = journal_push (label, {
+        check = function ()
+            local r = route_by_key (key)
+            if not r then return false, "the track is gone" end
+            for _, p in ipairs (route_plugin_list (r)) do
+                if p:sameinstance (proc) then return true end
+            end
+            return false, "that plugin is no longer on the track"
+        end,
+        inverse = function ()
+            local r = route_by_key (key)
+            local rv2 = r:remove_processor (proc, nil, true)
+            if rv2 ~= 0 then fail ("could not remove " .. info.name .. " (" .. tostring (rv2) .. ")") end
+        end,
+    })
+    local s = plugin_summary (route, proc, index, true)
+    return { ok = true, action_id = action_id, undoable = true, track_id = args.track_id,
+             plugin = s, preset = preset_loaded and args.preset or nil }
+end
+
+function handlers.set_plugin_parameter (args)
+    local route = find_route (args.track_id)
+    if not route or route:isnil () then fail ("no such track: " .. tostring (args.track_id)) end
+    local tg = plugin_target (route, args.plugin, args.parameter)
+    local e, ctrl = tg.param, tg.ctrl
+    local value = tonumber (args.value)
+    if not finite (value) then fail ("value must be a number") end
+    if value < e.min - 1e-6 or value > e.max + 1e-6 then
+        fail (string.format ("%s runs %g to %g, got %g", e.name, e.min, e.max, value))
+    end
+    if ctrl:automation_state () == ARDOUR.AutoState.Play and ctrl:alist ():size () > 0 then
+        fail (string.format ("%s on %s plays an automation curve, which would override this; "
+              .. "change the curve (write_automation) or remove it first", e.name, tg.plugin_name))
+    end
+    assert_no_open_command ()
+    local before = ctrl:get_value ()
+    ctrl:set_value (value, PBD.GroupControlDisposition.NoGroup)
+    local now = ctrl:get_value ()
+    local key = object_key (route)
+    local label = string.format ("%s %s on %s", tg.plugin_name, e.name, tostring (args.track_id))
+    local action_id = journal_push (label, {
+        check = function ()
+            local r = route_by_key (key)
+            if not r then return false, "the track is gone" end
+            local c = refind_target (r, tg)
+            if not c then return false, "that plugin is no longer on the track" end
+            if math.abs (c:get_value () - now) > 1e-4 * math.max (1, math.abs (now)) then
+                return false, "the parameter has been changed since"
+            end
+            return true
+        end,
+        inverse = function ()
+            local c = refind_target (route_by_key (key), tg)
+            c:set_value (before, PBD.GroupControlDisposition.NoGroup)
+        end,
+    })
+    return { ok = true, action_id = action_id, undoable = true, plugin = tg.plugin_name,
+             plugin_index = tg.index, parameter = e.name, previous = before, value = now }
+end
+
 local AUTO_NAMES = { [0] = "manual", [1] = "write", [2] = "touch", [4] = "play", [8] = "latch" }
 local GAIN_SILENCE_DB = -90.0
 local GAIN_MAX_DB = 6.0
@@ -3780,15 +4113,22 @@ local function auto_mode_name (state)
     return AUTO_NAMES[state] or tostring (state)
 end
 
-local function automation_control (route, parameter)
+local function automation_control (route, parameter, args)
     local ctrl
     if parameter == "gain" then
         ctrl = route:gain_control ()
     elseif parameter == "pan" then
         local ok, c = pcall (function () return route:pan_azimuth_control () end)
         ctrl = ok and c or nil
+    elseif parameter == "plugin" then
+        args = args or {}
+        if args.plugin == nil or args.plugin_parameter == nil then
+            fail ("a plugin curve needs plugin (name or index) and plugin_parameter (its name)")
+        end
+        local tg = plugin_target (route, args.plugin, args.plugin_parameter)
+        return tg.ctrl, tg
     else
-        fail ("parameter must be gain or pan, got " .. tostring (parameter))
+        fail ("parameter must be gain, pan or plugin, got " .. tostring (parameter))
     end
     if not ctrl or ctrl:isnil () then
         fail (string.format ("%s has no %s control", route:name (),
@@ -3799,6 +4139,7 @@ end
 
 -- user value <-> control value
 local function to_control (parameter, x)
+    if parameter == "plugin" then return x end   -- plugin lanes hold the value itself
     if parameter == "gain" then
         if x <= GAIN_SILENCE_DB then return 0.0 end
         return ARDOUR.DSP.dB_to_coefficient (x)
@@ -3807,6 +4148,7 @@ local function to_control (parameter, x)
 end
 
 local function from_control (parameter, v)
+    if parameter == "plugin" then return v end
     if parameter == "gain" then
         if v <= 0 then return GAIN_SILENCE_DB end
         local db = ARDOUR.DSP.accurate_coefficient_to_dB (v)
@@ -3956,11 +4298,43 @@ local function lane_info (route, parameter)
     }
 end
 
+local function plugin_lanes (route)
+    local out = {}
+    for i, p in ipairs (route_plugin_list (route)) do
+        local pi, pl = plugin_of (p)
+        if pl then
+            for _, e in ipairs (plugin_params (pl)) do
+                local c = try (function () return param_control (pi, e.cid) end)
+                if c and c:alist ():size () > 0 then
+                    out[#out + 1] = { plugin = p:display_name (), plugin_index = i - 1,
+                                      parameter = e.name, min = e.min, max = e.max,
+                                      mode = auto_mode_name (c:automation_state ()),
+                                      points = lane_points ("plugin", lane_events (c:alist ())) }
+                end
+            end
+        end
+    end
+    return out
+end
+
 function handlers.get_automation (args)
     local route = find_route (args.track_id)
     if not route or route:isnil () then fail ("no such track: " .. tostring (args.track_id)) end
+    -- every effect parameter's current value, compact: lets a fingerprint
+    -- see set_plugin_parameter (which moves no lane, note or fader)
+    local values = {}
+    for i, p in ipairs (route_plugin_list (route)) do
+        local pi, pl = plugin_of (p)
+        if pl and not try (function () return pl:get_info ():is_instrument () end) then
+            for _, e in ipairs (plugin_params (pl)) do
+                local v = try (function () return param_control (pi, e.cid):get_value () end)
+                if v then values[#values + 1] = string.format ("%d:%s=%.5g", i - 1, e.name, v) end
+            end
+        end
+    end
     return { track_id = args.track_id,
-             gain = lane_info (route, "gain"), pan = lane_info (route, "pan") }
+             gain = lane_info (route, "gain"), pan = lane_info (route, "pan"),
+             plugins = plugin_lanes (route), plugin_values = values }
 end
 
 -- replace the list's contents with events, as ONE reversible command in
@@ -3987,7 +4361,7 @@ function handlers.write_automation (args)
     if clear ~= "range" and clear ~= "all" and clear ~= "none" then
         fail ("clear must be range, all or none, got " .. tostring (clear))
     end
-    local ctrl = automation_control (route, parameter)
+    local ctrl, tg = automation_control (route, parameter, args)
 
     -- validate everything before touching the lane
     local new = {}
@@ -3999,6 +4373,10 @@ function handlers.write_automation (args)
         end
         if parameter == "gain" and value > GAIN_MAX_DB + 1e-9 then
             fail (string.format ("point %d: gain tops out at +6 dB, got %s", i, tostring (value)))
+        end
+        if tg and (value < tg.param.min - 1e-6 or value > tg.param.max + 1e-6) then
+            fail (string.format ("point %d: %s runs %g to %g, got %s", i, tg.param.name,
+                  tg.param.min, tg.param.max, tostring (value)))
         end
         if parameter == "pan" and (value < -1 - 1e-9 or value > 1 + 1e-9) then
             fail (string.format ("point %d: pan runs -1 (left) to 1 (right), got %s", i, tostring (value)))
@@ -4049,6 +4427,17 @@ function handlers.write_automation (args)
     table.sort (lane, function (a, b) return a.s < b.s end)
 
     local label = string.format ("%s automation on %s", parameter, tostring (args.track_id))
+    if tg then
+        label = string.format ("%s %s automation on %s", tg.plugin_name, tg.param.name, tostring (args.track_id))
+    end
+    local function ctrl_of (r)
+        if tg then
+            local c = refind_target (r, tg)
+            if not c then error ("that plugin is no longer on the track", 0) end
+            return c
+        end
+        return automation_control (r, parameter)
+    end
     rewrite_lane (al, lane, "Stem: " .. label)
 
     local want_state = prior_state
@@ -4070,7 +4459,7 @@ function handlers.write_automation (args)
         check = function ()
             local r = route_by_key (key)
             if not r then return false, "that track is gone" end
-            local ok, c = pcall (automation_control, r, parameter)
+            local ok, c = pcall (ctrl_of, r)
             if not ok then return false, tostring (c) end
             local now = lane_events (c:alist ())
             if not same_events (now, written) and not events_on_ticks (now, written_t) then
@@ -4080,7 +4469,7 @@ function handlers.write_automation (args)
         end,
         inverse = function ()
             local r = route_by_key (key)
-            local c = automation_control (r, parameter)
+            local c = ctrl_of (r)
             local back = prior
             if not same_events (lane_events (c:alist ()), written) then back = events_at_ticks (prior_t) end
             rewrite_lane (c:alist (), back, "Stem: undo " .. label)
@@ -4103,6 +4492,8 @@ function handlers.write_automation (args)
     end
     return {
         ok = true, action_id = action_id, undoable = true, parameter = parameter,
+        plugin = tg and tg.plugin_name or nil, plugin_index = tg and tg.index or nil,
+        plugin_parameter = tg and tg.param.name or nil,
         points_written = #new, points_removed = #prior - #kept,
         lane_points = #written,
         mode = auto_mode_name (ctrl:automation_state ()),

@@ -5,7 +5,7 @@ the actual pitches. The LLM never free-hands raw note numbers for harmonic
 material unless explicitly placing user-specified notes.
 """
 from typing import List, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from .registry import ToolRegistry
 from .verification import (RINGING_WARNING, diff, fingerprint, journal_for,
@@ -16,6 +16,8 @@ from ..theory import (
     DrumPattern, PatternLibrary,
 )
 from ..theory import analysis
+from ..theory import grooves, chords as chord_theory, basslines
+from .. import sounds
 
 registry = ToolRegistry()
 
@@ -273,7 +275,14 @@ class InstrumentSearch(BaseModel):
     query: Optional[str] = Field(
         default=None,
         description="Optional case-insensitive filter such as piano, bass, "
-                    "drums, strings, synth, or a plugin maker")
+                    "drums, strings, synth, rhodes, organ, pad, or a plugin maker; "
+                    "also matches preset names")
+
+
+#: an instrument with more presets than this lists the first ones and the
+#: count; ZynAddSubFX alone has 1,150, which buried every other instrument
+#: (and the agent's context) under one entry
+PRESETS_SHOWN = 30
 
 
 @registry.register(
@@ -283,14 +292,31 @@ class InstrumentSearch(BaseModel):
     "so you can choose the best sound for the musical role.",
     InstrumentSearch)
 def list_instruments(args, ctx):
-    instruments = ctx.bridge.list_instruments()
+    instruments = [dict(i) for i in ctx.bridge.list_instruments()]
     if args.query:
         q = args.query.casefold()
-        instruments = [
-            i for i in instruments
-            if q in " ".join(str(i.get(k, "")) for k in
-                             ("name", "creator", "category", "type")).casefold()
-        ]
+        hits = []
+        for i in instruments:
+            own = q in " ".join(str(i.get(k, "")) for k in
+                                ("name", "creator", "category", "type")).casefold()
+            presets = [p for p in i.get("presets") or [] if q in str(p).casefold()]
+            if own:
+                hits.append(i)
+            elif presets:
+                # matched through its presets: show just those
+                i["presets"] = presets
+                i["matched_presets"] = len(presets)
+                hits.append(i)
+        instruments = hits
+    for i in instruments:
+        sounds.annotate(i)
+        presets = i.get("presets") or []
+        if len(presets) > PRESETS_SHOWN:
+            i["presets_total"] = len(presets)
+            i["presets"] = presets[:PRESETS_SHOWN]
+            i["presets_note"] = ("first %d of %d; list_instruments with a query (e.g. "
+                                 "'rhodes', 'bass', 'pad') finds the rest by name"
+                                 % (PRESETS_SHOWN, len(presets)))
     out = {"instruments": instruments, "count": len(instruments)}
     if instruments and not any(i.get("drum_kit") for i in instruments):
         out["note"] = ("No drum kit is installed: drum notes on these instruments "
@@ -320,6 +346,16 @@ def create_midi_track(args, ctx):
         # agent instead of being dropped.
         out["requested_id"] = args.instrument_id
         out.update(loaded)
+        comp = sounds.sounding_offset(loaded.get("instrument_id") or args.instrument_id,
+                                      loaded.get("preset") or args.preset)
+        if comp:
+            n = abs(comp) // 12
+            out["sounding_octaves"] = comp // 12
+            out["sounding_note"] = (
+                f"this sound plays {n} octave{'s' if n > 1 else ''} "
+                f"{'under' if comp < 0 else 'over'} the written note (measured). "
+                "insert_bassline and insert_chords write it shifted so it sounds "
+                "where you mean; notes you write yourself need the shift too")
         if loaded.get("starting_gain_db") is not None:
             out["level_note"] = (
                 f"The drum kit's fader starts at {loaded['starting_gain_db']:g} dB: "
@@ -720,6 +756,105 @@ def insert_chord_progression(args, ctx):
             "total_beats": beat - args.start_beat, **extra}
 
 
+class ChordsArgs(BaseModel):
+    track_id: str
+    chords: str = Field(
+        description="Chord symbols, bars split by '|', chords in a bar share it: "
+                    "'Am9 | Dm9 | Fmaj7 Em7 | Dm9'. Reads m7, m9, m11, maj7, maj9, "
+                    "maj7#11, 6/9, 7, 9, 11, 13, sus2/sus4, 7sus4, add9, dim7, "
+                    "m7b5, 7#9, 7b9, slash bass (C/E); '%' repeats the bar")
+    rhythm: str = Field(
+        default="stabs",
+        description="How the chords are played: " + ", ".join(chord_theory.CHORD_RHYTHMS)
+                    + ". stabs = syncopated house stabs; offbeat = on the &s; "
+                    "deep = long chord answered by pushes; sustain = pads")
+    push: bool = Field(default=False,
+                       description="Each chord change lands a 16th early, the "
+                                   "'pushed' change of house keys")
+    repeat_to_bars: Optional[int] = Field(
+        default=None, ge=1, le=256,
+        description="Loop the progression until this many bars are filled")
+    low: int = Field(default=50, ge=24, le=96,
+                     description="Lowest note of the voicings (50 = D3)")
+    high: int = Field(default=74, ge=36, le=108,
+                      description="Highest note of the voicings (74 = D5)")
+    rootless: bool = Field(default=True,
+                           description="Leave the root of 9th/11th/13th chords to "
+                                       "the bass, as keyboard players do")
+    velocity: int = Field(default=90, ge=1, le=127)
+    gate: float = Field(default=1.0, gt=0.1, le=1.0,
+                        description="Shorten every hit to this fraction (0.6 = tighter stabs)")
+    start_beat: float = Field(default=0.0, ge=0)
+    compensate_octave: bool = Field(
+        default=True,
+        description="Shift for instruments known to sound at another octave "
+                    "(get it back with false)")
+
+
+@registry.register(
+    "insert_chords",
+    "Play chords from chord symbols (Am9, Dm11, Fmaj7#11, C6/9...) voiced like "
+    "a keyboard player: mid-range, rootless 9ths, smooth voice leading between "
+    "chords, in a rhythm (house stabs, off-beat chops, pads, pushed changes). "
+    "The lush-chord tool for house, soul, jazz and R&B keys. Undoable.",
+    ChordsArgs, mutates=True)
+def insert_chords(args, ctx):
+    if args.high - args.low < 12:
+        raise ValueError("low..high must span at least an octave")
+    bpb = _bar_beats(ctx)
+    prog = chord_theory.parse_progression(args.chords, bpb)
+    comp = sounds.compensation(ctx, args.track_id)
+    events = chord_theory.chord_events(
+        prog, rhythm=args.rhythm, push=args.push, low=args.low, high=args.high,
+        rootless=args.rootless, velocity=args.velocity, gate=args.gate,
+        beats_per_bar=bpb, start_beat=0.0, repeat_to_bars=args.repeat_to_bars,
+        transpose=comp["semitones"])
+    notes = [MidiNote(pitch=e["pitch"], start_beat=e["start_beat"],
+                      length_beats=e["length_beats"], velocity=e["velocity"])
+             for e in events]
+    action_id, extra = _insert(ctx, args.track_id, notes, args.start_beat)
+    voicings, seen = [], set()
+    prev = None
+    for c, s, _l in prog:
+        prev = chord_theory.voice(c, prev, args.low, args.high, args.rootless)
+        if c.text not in seen:
+            seen.add(c.text)
+            voicings.append({"chord": c.text, "notes": prev})
+    out = {"action_id": action_id, "chords": [c.text for c, _, _ in prog],
+           "rhythm": args.rhythm, "push": args.push, "voicings": voicings,
+           "notes_inserted": len(notes),
+           "total_beats": max(e["start_beat"] + e["length_beats"] for e in events),
+           **extra}
+    if comp.get("note"):
+        out["octave_note"] = comp["note"]
+    return out
+
+
+class StyleGuideArgs(BaseModel):
+    style: str = Field(description="Genre the user asked for, e.g. 'deep house'")
+
+
+@registry.register(
+    "get_style_guide",
+    "Before making a track in a genre, read its playbook: tempo, swing, keys, "
+    "chord progressions, which INSTALLED instruments and presets to load for "
+    "each part, the drum/bass/chord styles to use, the movement (filter "
+    "sweeps, sidechain pump, builds), an arrangement and mix targets. Use it "
+    "so the result sounds produced, not like a default beat.",
+    StyleGuideArgs)
+def get_style_guide(args, ctx):
+    from .. import styles
+    try:
+        instruments = ctx.bridge.list_instruments()
+    except Exception:
+        instruments = []
+    try:
+        effects = ctx.bridge.list_effects()
+    except Exception:
+        effects = []
+    return styles.guide(args.style, instruments, effects)
+
+
 class ChordArgs(BaseModel):
     track_id: str
     root: str
@@ -766,12 +901,32 @@ def get_scale_notes(args, ctx):
 class DrumArgs(BaseModel):
     track_id: str
     style: str = Field(
-        description=f"One of: {', '.join(DrumPattern.PATTERNS.keys())}. "
+        description=f"One of: {', '.join(list(DrumPattern.PATTERNS.keys()) + grooves.styles())}. "
                     "waltz is written in 3/4 and six_eight in 6/8; the rest "
-                    "are 4/4 grooves")
+                    "are 4/4 grooves. The deep_house family (deep_house, "
+                    "deep_house_minimal for intros, deep_house_shuffle, "
+                    "deep_house_break for breakdowns, house_build into a drop) "
+                    "has velocity dynamics, swing and 8-bar phrasing built in")
     bars: int = Field(default=4, ge=1, le=64,
                       description="Bars of the session meter")
     start_beat: float = Field(default=0.0, ge=0)
+    swing: Optional[float] = Field(
+        default=None, ge=0.5, le=75,
+        description="Swing on the in-between 16ths, MPC-style percent: 50 "
+                    "straight, 54-58 a house shuffle, 66 triplet feel (0.56 "
+                    "also reads as 56%). Omitted: the style's own (deep_house 56)")
+    phrasing: bool = Field(
+        default=True,
+        description="deep_house family: vary the bars (answering perc every "
+                    "other bar, a turnaround in bar 4, a fill in bar 8) instead "
+                    "of one bar copied")
+    parts: Optional[List[str]] = Field(
+        default=None,
+        description="Only these lanes, e.g. ['kick','shaker'] for an intro: "
+                    + ", ".join(grooves.DRUMS))
+    exclude: Optional[List[str]] = Field(
+        default=None, description="Leave these lanes out, e.g. ['kick'] for a breakdown")
+    seed: int = Field(default=0, description="Different seed, different velocity spread")
 
 
 @registry.register("insert_drum_pattern",
@@ -780,6 +935,11 @@ class DrumArgs(BaseModel):
                    DrumArgs, mutates=True)
 def insert_drum_pattern(args, ctx):
     overview = ctx.bridge.get_session_overview()
+    if args.style in grooves.GROOVES:
+        return _insert_groove(args, ctx, overview)
+    if args.style not in DrumPattern.PATTERNS:
+        raise ValueError(f"unknown style {args.style!r}; one of "
+                         f"{', '.join(list(DrumPattern.PATTERNS) + grooves.styles())}")
     pattern = DrumPattern.from_preset(args.style, overview.tempo)
     bpb, _, _ = _parse_meter(overview.meter)
     bar_steps = int(round(bpb * 4))
@@ -814,31 +974,110 @@ def insert_drum_pattern(args, ctx):
     return out
 
 
+def _insert_groove(args, ctx, overview):
+    bpb, _, _ = _parse_meter(overview.meter)
+    if abs(bpb - 4.0) > 1e-9:
+        raise ValueError(f"{args.style} is a 4/4 groove and the session is in "
+                         f"{overview.meter}; call set_meter 4/4 first")
+    g = grooves.groove_notes(args.style, bars=args.bars, swing=args.swing,
+                             phrasing=args.phrasing, parts=args.parts,
+                             exclude=args.exclude, seed=args.seed)
+    if not g["notes"]:
+        raise ValueError("those parts leave nothing to play in " + args.style)
+    notes = [MidiNote(pitch=n["pitch"], start_beat=n["start_beat"],
+                      length_beats=n["length_beats"], velocity=n["velocity"],
+                      channel=9) for n in g["notes"]]
+    action_id, extra = _insert(ctx, args.track_id, notes, args.start_beat)
+    out = {"action_id": action_id, "style": args.style,
+           "about": grooves.GROOVES[args.style]["about"],
+           "notes_inserted": len(notes), "bars": args.bars, "meter": overview.meter,
+           "total_beats": args.bars * 4, "swing_percent": g["swing"],
+           "lanes": g["lanes"], **extra}
+    if args.phrasing and args.bars >= 4 and not grooves.GROOVES[args.style].get("build"):
+        out["phrasing"] = ("bars vary over each 8: perc answers on even bars"
+                           + (", turnaround in bar 4" if args.bars > 4 else "")
+                           + (", fill in bar 8" if args.bars >= 8 else ""))
+    return out
+
+
 class BasslineArgs(BaseModel):
     track_id: str
-    key: str
-    progression: str = Field(
-        description=f"One of: {', '.join(ChordProgression.COMMON_PROGRESSIONS.keys())}")
+    key: Optional[str] = Field(default=None,
+                               description="Root of a named progression, e.g. 'A'")
+    progression: Optional[str] = Field(
+        default=None,
+        description=f"One of: {', '.join(ChordProgression.COMMON_PROGRESSIONS.keys())}. "
+                    "Or give chords instead")
+    chords: Optional[str] = Field(
+        default=None,
+        description="Chord symbols as for insert_chords ('Am9 | Dm9 | Fmaj7 Em7'); "
+                    "the line follows their roots (or slash bass) and chord tones")
     style: str = Field(default="pulse",
-                       description="pulse | walking | syncopated | bounce | driving")
-    octave: int = Field(default=2, ge=0, le=4)
+                       description="pulse | walking | syncopated | bounce | driving; with "
+                                   "chords also: " + ", ".join(basslines.BASS_PATTERNS)
+                                   + " (deep_house = rolling off-beat line with octave "
+                                   "and fifth pickups that stays off the kick)")
+    octave: int = Field(default=2, ge=0, le=4,
+                        description="With chords: 1 = the sub register G1-F#2 a house bass "
+                                    "lives in; 2 = an octave up")
     beats_per_chord: Optional[float] = Field(
         default=None, gt=0,
         description="Omitted: one bar of the session meter (4 in 4/4, 3 in 3/4 and 6/8)")
+    repeat_to_bars: Optional[int] = Field(default=None, ge=1, le=256,
+                                          description="With chords: loop to this many bars")
     start_beat: float = Field(default=0.0, ge=0)
+    compensate_octave: bool = Field(
+        default=True,
+        description="Shift for basses known to sound an octave or two low (MDA "
+                    "JX10/DX10 presets): written higher so they sound in the register asked")
+
+    @model_validator(mode="after")
+    def _source(self):
+        if not self.chords and not (self.key and self.progression):
+            raise ValueError("give chords, or key and progression")
+        if not self.chords and self.style in basslines.BASS_PATTERNS \
+                and self.style not in ("pulse", "walking", "syncopated", "bounce", "driving"):
+            raise ValueError(f"style {self.style} needs chords (symbols)")
+        return self
 
 
 @registry.register("insert_bassline",
-                   "Generate a bassline following a chord progression. Undoable.",
+                   "Generate a bassline following a chord progression (a named one, "
+                   "or chord symbols). Deep house / offbeat / rolling / octave / sub "
+                   "styles lock to a four-on-the-floor kick. Undoable.",
                    BasslineArgs, mutates=True)
 def insert_bassline(args, ctx):
-    prog = ChordProgression.from_progression_name(args.progression,
-                                                  _root_index(args.key))
+    comp = sounds.compensation(ctx, args.track_id) if args.compensate_octave else {"semitones": 0}
+    if args.chords:
+        bpb = _bar_beats(ctx)
+        prog = chord_theory.parse_progression(args.chords, bpb)
+        if args.style in basslines.BASS_PATTERNS:
+            events = basslines.bass_events(prog, style=args.style, octave=args.octave,
+                                           beats_per_bar=bpb,
+                                           repeat_to_bars=args.repeat_to_bars,
+                                           transpose=comp["semitones"])
+            notes = [MidiNote(pitch=e["pitch"], start_beat=e["start_beat"],
+                              length_beats=e["length_beats"], velocity=e["velocity"])
+                     for e in events]
+            action_id, extra = _insert(ctx, args.track_id, notes, args.start_beat)
+            out = {"action_id": action_id, "style": args.style,
+                   "chords": [c.text for c, _, _ in prog],
+                   "notes_inserted": len(notes),
+                   "lowest_note": min(n.pitch for n in notes) - comp["semitones"],
+                   **extra}
+            if comp.get("note"):
+                out["octave_note"] = comp["note"]
+            return out
+        roots = [(c.bass if c.bass is not None else c.root, s, l) for c, s, l in prog]
+    else:
+        prog = ChordProgression.from_progression_name(args.progression,
+                                                      _root_index(args.key))
+        per = args.beats_per_chord or _bar_beats(ctx)
+        roots = [(chord.root_note, i * per, per) for i, (chord, _d) in enumerate(prog.chords)]
     notes = []
-    beat = args.start_beat
-    per_chord = args.beats_per_chord or _bar_beats(ctx)
-    for chord, _duration in prog.chords:
-        root_pitch = (args.octave + 1) * 12 + chord.root_note
+    for root_pc, s, per_chord in roots:
+        root_pitch = (args.octave + 1) * 12 + root_pc + comp["semitones"]
+        beat = args.start_beat + s
         if args.style == "pulse":
             steps = [(i * 1.0, 0.9) for i in range(int(per_chord))]
         elif args.style == "walking":
@@ -847,15 +1086,19 @@ def insert_bassline(args, ctx):
             steps = [(0.0, 1.0), (1.5, 0.5), (2.5, 0.5), (3.0, 1.0)]
         elif args.style == "bounce":
             steps = [(0.0, 0.5), (0.5, 0.5), (2.0, 0.5), (2.5, 0.5)]
-        else:  # driving
+        elif args.style == "driving":
             steps = [(i * 0.5, 0.45) for i in range(int(per_chord * 2))]
+        else:
+            raise ValueError(f"unknown bass style {args.style!r}")
         for offset, length in steps:
             if offset < per_chord:
                 notes.append(MidiNote(pitch=root_pitch, start_beat=beat + offset,
                                       length_beats=length, velocity=100))
-        beat += per_chord
     action_id, extra = _insert(ctx, args.track_id, notes)
-    return {"action_id": action_id, "notes_inserted": len(notes), **extra}
+    out = {"action_id": action_id, "notes_inserted": len(notes), **extra}
+    if comp.get("note"):
+        out["octave_note"] = comp["note"]
+    return out
 
 
 # ============ ANALYSIS (deterministic — reads existing material) ============

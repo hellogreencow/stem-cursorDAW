@@ -200,7 +200,7 @@ def test_removing_the_curve_hands_the_fader_back(tmp_path):
 
 @requires_lua
 @pytest.mark.parametrize("args, words", [
-    ({"parameter": "volume", "points": pts((0, 0))}, "gain or pan"),
+    ({"parameter": "volume", "points": pts((0, 0))}, "gain, pan or plugin"),
     ({"parameter": "gain", "points": pts((0, 12))}, "+6 dB"),
     ({"parameter": "pan", "points": pts((0, 1.5))}, "-1 (left) to 1 (right)"),
     ({"parameter": "gain", "points": pts((4, 0), (4, -6))}, "two points on beat 4"),
