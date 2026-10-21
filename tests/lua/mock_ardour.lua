@@ -827,6 +827,7 @@ local function mkproc(uri, instrument, pname)
                                     return { valid = false } end,
                                  load_preset=function(self, pr) rec("load_preset " .. tostring(pr.label)) p._preset = pr return true end,
                                  last_preset=function() return p._preset or { valid = false } end } end } end
+  p.to_insert = function() return p.to_plugininsert() end
   p.sameinstance = function(self, o) return o == p end
   return p
 end
@@ -1046,7 +1047,9 @@ local function mkroute(name, kind, instrument_uri, no_panner, strict_io)
     gain_control=function() return gain end,
     pan_azimuth_control=function() return pan or nilptr() end,
     mute_control=function() return mute end,
-    the_instrument=function() return inst or nilptr() end,
+    -- Ardour goes by the instrument flag: an unflagged one (drumkv1 without
+    -- lv2-dev) is not "the instrument" (live 2026-10-21)
+    the_instrument=function() if inst and not UNFLAGGED[inst._uri] then return inst end return nilptr() end,
     isnil=function() return false end,
     to_track=function() if is_bus then return nilptr() end return route end,
     is_master=function() return kind == "master" end,
@@ -1113,6 +1116,7 @@ local function mkroute(name, kind, instrument_uri, no_panner, strict_io)
   }
   route._get_state = function() return {} end
   route._set_state = function() end
+  route._instrument = function() return inst or nilptr() end
   make_stateful(route)
   route._in = mkio(route, "in", (kind == "midi") and 0 or 2)
   -- strict I/O: an unflagged instrument (audio inputs) on a MIDI track gets
@@ -1649,7 +1653,7 @@ function mock_state_json()
                               layer = g:layer(), muted = g._muted, opaque = g._opaque }
       ::next_region::
     end
-    local inst = r:the_instrument()
+    local inst = r._instrument()
     local function lane(c) return { state = c._auto, points = c._al._points() } end
     routes[#routes+1] = { name = r:name(), gain = r._gain._v, pan = r._pan and r._pan._v or "none", mute = r._mute._v,
                           gain_auto = lane(r._gain), pan_auto = r._pan and lane(r._pan) or "none",

@@ -264,3 +264,31 @@ def test_a_kit_track_with_no_audio_output_is_refused_not_left_silent(tmp_path, m
         plugins=[KIT], force_strict_io=True)
     assert "no audio output" in steps[0].error
     assert not [r for r in steps[0].state["routes"] if r["name"] == "Kit"]
+
+
+@pytest.mark.parametrize("ardour", VERSIONS)
+def test_the_kit_preset_loads_on_an_unflagged_drumkv1(tmp_path, ardour):
+    # Route:the_instrument () is nil for it, and the preset was skipped
+    # silently: a drumkv1 with no samples, preset "" in the result
+    res = call_bridge(tmp_path, "create_midi_track",
+                      {"name": "Kit", "instrument_id": KIT, "preset": "Stem Deep House Kit"},
+                      plugins=[KIT], ardour=ardour)
+    assert res.result["preset"] == "Stem Deep House Kit"
+    assert "load_preset Stem Deep House Kit" in res.calls
+    assert "preset_not_loaded" not in res.result
+
+
+def test_a_preset_that_did_not_load_is_said(tmp_path):
+    res = call_bridge(tmp_path, "create_midi_track",
+                      {"name": "Kit", "instrument_id": KIT, "preset": "No Such Kit"}, plugins=[KIT])
+    assert res.result["preset"] == "" and res.result["preset_not_loaded"] == "No Such Kit"
+
+
+def test_make_tracks_audible_leaves_a_kit_track_alone(tmp_path):
+    steps, _ = run_script(tmp_path, [
+        call("create_midi_track", {"name": "Kit", "instrument_id": KIT, "preset": "Stem French House Kit"}),
+        call("fix_silent_instruments", {}),
+    ], plugins=[KIT, "https://community.ardour.org/node/7596"])
+    fixed = steps[1].result["fixed"]
+    assert all(f["track_id"] != "Kit" for f in (fixed if isinstance(fixed, list) else []))
+    assert route(steps[1].state, "Kit")["instrument"] == KIT

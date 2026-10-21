@@ -927,6 +927,26 @@ local function plugin_is_instrument (pl)
     return okid and KNOWN_INSTRUMENT_URIS[id] == true
 end
 
+-- The track's instrument. Route:the_instrument () goes by Ardour's flag, so
+-- for an unflagged one (drumkv1 without lv2-dev) it is a nil pointer: live
+-- 2026-10-21 that made create_midi_track skip the kit preset without a word
+-- (a silent drumkv1, preset "" in the result) and would have made
+-- make_tracks_audible add a synth beside the kit. Falls back to the first
+-- plugin that info_is_instrument accepts; returns the nil pointer otherwise.
+local function route_instrument (route)
+    local inst = route:the_instrument ()
+    if not inst:isnil () then return inst end
+    for i = 0, 15 do
+        local p = try (function () return route:nth_plugin (i) end)
+        if not p or try (function () return p:isnil () end) ~= false then break end
+        local pl = try (function () return p:to_insert ():plugin (0) end)
+        if pl and try (function () return pl:isnil () end) == false and plugin_is_instrument (pl) then
+            return p
+        end
+    end
+    return inst
+end
+
 local function round4 (x) return math.floor (x * 10000 + 0.5) / 10000 end
 
 local function route_pan (r)
@@ -1519,7 +1539,7 @@ function handlers.create_midi_track (args)
             if has_instrument and is_gm_synth and gm_program then
                 -- to_plugininsert is the current cast name; to_insert is marked
                 -- deprecated in both versions (luabindings.cc:1868 / :1912).
-                local insert = t:the_instrument ():to_plugininsert ()
+                local insert = route_instrument (t):to_plugininsert ()
                 if not insert:isnil () then
                     local parser = ARDOUR.RawMidiParser ()
                     parser:process_byte (0xC0)
@@ -1531,7 +1551,7 @@ function handlers.create_midi_track (args)
                 end
             end
             if has_instrument and args.preset and args.preset ~= "" then
-                local insert = t:the_instrument ():to_plugininsert ()
+                local insert = route_instrument (t):to_plugininsert ()
                 if not insert:isnil () then
                     local plugin = insert:plugin (0)
                     if not plugin:isnil () then
@@ -1627,6 +1647,8 @@ function handlers.create_midi_track (args)
             drum_channel    = drum_channel,
             starting_gain_db = starting_gain_db,
             strict_io_off   = loose_io or nil,
+            preset_not_loaded = (has_instrument and args.preset and args.preset ~= ""
+                                 and not preset_loaded) and args.preset or nil,
             action_id       = action_id,
             undoable        = true,
             note            = note,
@@ -1657,7 +1679,7 @@ local function new_audible_proc ()
 end
 
 local function instrument_is_silent_fluid (route)
-    local cur = route:the_instrument ()
+    local cur = route_instrument (route)
     if cur:isnil () then return false, cur end
     local pi = cur:to_plugininsert ()
     if pi:isnil () then return false, cur end
@@ -1694,7 +1716,7 @@ function handlers.add_instrument (args)
                 check = function ()
                     local r = route_by_key (key)
                     if not r then return false, "the track is gone" end
-                    local now = r:the_instrument ()
+                    local now = route_instrument (r)
                     if now:isnil () or not now:sameinstance (proc) then
                         return false, "the instrument on that track has been changed since"
                     end
@@ -1717,7 +1739,7 @@ function handlers.add_instrument (args)
             check = function ()
                 local r = route_by_key (key)
                 if not r then return false, "the track is gone" end
-                local now = r:the_instrument ()
+                local now = route_instrument (r)
                 if now:isnil () or not now:sameinstance (proc) then
                     return false, "the instrument on that track has been changed since"
                 end
@@ -1764,7 +1786,7 @@ function handlers.fix_silent_instruments (args)
             check = function ()
                 for _, s in ipairs (undo_steps) do
                     local r = route_by_key (s.key)
-                    local now = r and r:the_instrument ()
+                    local now = r and route_instrument (r)
                     if not r or now:isnil () or not now:sameinstance (s.proc) then
                         return false, "an instrument Stem added has been changed since"
                     end
@@ -1809,7 +1831,7 @@ function handlers.diagnose_audio (args)
     if r then
         d.track        = r:name ()
         d.track_active = r:active ()
-        local inst = r:the_instrument ()
+        local inst = route_instrument (r)
         d.track_has_instrument = not inst:isnil ()
         if not inst:isnil () then d.instrument_active = inst:active () end
     end
