@@ -1126,8 +1126,50 @@ Undo, live (`live/bustest.py`): create_bus with a track, a bus fader move,
 then undo twice: the bus is gone and the track feeds the Master again;
 route_to_bus and its undo the same.
 
-**Not covered.** No Lua-mock tests for the bus handlers (checked live
-only). Nothing was listened to.
+**Not covered.** Only 9.8 was run (8.12 since 2026-10-21, below). Nothing
+was listened to.
+
+## Mixing tools on 8.12, and silent kits without lv2-dev, live (2026-10-21)
+
+Fresh Debian chroots: stock Ardour 8.12 (trixie) and 9.8 (forky), headless,
+Dummy backend, with the plugin packages from "Heavy drop" but **without
+lv2-dev**, plus `python -m stem.kits install`. `examples/deep_house_track.py`
+replayed in full on each (119 tool calls).
+
+**Found, the same on both versions.**
+- Without the LV2 spec bundles (Debian's `lv2-dev`, which yesterday's chroot
+  happened to have), lilv reports every plugin's category as "Plugin", and
+  drumkv1, which has an audio input, reads `is_instrument () == false`.
+  Three things followed, each silent:
+  - `list_instruments` hid drumkv1, so the style guides found no house kit
+    (the replay stopped at a KeyError);
+  - strict I/O left a drumkv1 MIDI track with 0 audio outputs: it fed nothing;
+  - `Route:the_instrument ()` was nil, so the kit preset was skipped and the
+    result said `preset: ""` with no error.
+  Fixed in the bridge: drumkv1 counts as an instrument, its track is created
+  with strict I/O off (two outputs, auto-connected to the Master), the
+  instrument is found by its plugin, and a requested preset that did not load
+  is reported. `Route:set_strict_io (false)` on an idle track works, but
+  called right after the preset load it hung the GUI thread on both versions,
+  so the bridge does not do that.
+- Running the mixing tools end to end through the Lua mock showed that a plain
+  `undo` after `add_master_chain` (12 bridge actions) took back only the last
+  parameter and reported `restored: false`. `undo` without an id now takes
+  back the whole last tool call.
+
+**After the fixes**, both versions: 119 calls, 0 errors. Buses, routing and all
+166 effect parameter values on the Music bus, the Master and the riff read
+back identical on 8.12 and 9.8. Undo of `create_bus` and `route_to_bus`
+(`live/bustest.py`) works on 8.12 as on 9.8. From the exports (default export,
+which normalizes, so only differences are meaningful), relative to the groove:
+
+| LU | Intro | Breakdown | Build | Drop | Outro |
+|---|---|---|---|---|---|
+| 8.12 | -2.5 | -5.3 | -0.7 | +2.7 | -1.5 |
+| 9.8 | -2.6 | -5.4 | -0.7 | +2.5 | -1.6 |
+
+The drums-only exports match to 0.1 dB on both versions and are not silent
+(before the fix: -95 dBFS, digital silence). Nothing was listened to.
 
 ## Limits
 

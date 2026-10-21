@@ -1,7 +1,7 @@
 """The deep house proof track, v2 (2026-10-20): the same intro and groove,
 then a heavy, French house build and drop, as the Stem tool calls that made it.
 
-Run against a live Ardour 9.8 session with the Stem bridge loaded and the
+Run against a live Ardour 8.12 or 9.8 session with the Stem bridge loaded and the
 Debian LV2s from LIVE_ARDOUR.md ("Heavy drop") installed, plus
 `python -m stem.kits install`:
 
