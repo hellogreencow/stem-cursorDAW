@@ -190,6 +190,12 @@ def guide(style: str, instruments: list, effects: list) -> dict:
                 off = sounds.sounding_offset(iid, preset)
                 if off:
                     choice["sounding_octaves"] = off // 12
+                setup = sounds.PRESET_SETUPS.get((iid, preset))
+                if setup:
+                    choice["set_parameters"] = dict(setup)
+                    choice["why"] += ("; set these with set_plugin_parameter (plugin 0) after "
+                                      "creating the track: " + ", ".join(
+                                          f"{k} {v}" for k, v in setup.items()))
                 break
         if choice:
             picks[part] = choice

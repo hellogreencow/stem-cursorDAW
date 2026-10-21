@@ -56,6 +56,9 @@ S("create_midi_track", name="Pad", instrument_id=I["pad"]["instrument_id"], pres
 S("create_midi_track", name="Riser", instrument_id=F["noise"]["instrument_id"], preset=F["noise"]["preset"])
 S("create_midi_track", name="Glide", instrument_id=F["pitch_riser"]["instrument_id"], preset=F["pitch_riser"]["preset"])
 
+# the keys: the playbook's brighter ePiano settings (open above 2 kHz)
+for p, v in I["keys"].get("set_parameters", {}).items():
+    S("set_plugin_parameter", track_id="Keys", plugin=0, parameter=p, value=v)
 # the riff bass: Calf Monosynth set up from the playbook's sound_setup
 for p, v in fh["sound_setup"]["bass"].items():
     S("set_plugin_parameter", track_id="Riff", plugin=0, parameter=p, value=v)

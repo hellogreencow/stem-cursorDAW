@@ -191,3 +191,16 @@ def annotate(entry: dict) -> dict:
     if good:
         entry["good_for"] = good
     return entry
+
+
+#: Parameter settings Stem applies on top of a preset it picks, by
+#: (instrument id, preset). MDA ePiano "Default" is warm but has almost
+#: nothing above 2 kHz (LIVE_ARDOUR.md, deep house). Measured 2026-10-21 on
+#: 9.8 from an exported Am9 stab (A3-B4): Treble Boost 1.0 and Hardness 0.75
+#: lift the 2-5 kHz band from -22.5 to -17.2 dB under the total and 5-12 kHz
+#: from -38.4 to -32.7, same pitch, same Rhodes. (zyn's Rhodes presets are
+#: brighter still, -10 to -13 dB, but sustain like an FM piano: a different
+#: instrument, so they stay alternatives.)
+PRESET_SETUPS = {
+    (EPIANO, "Default"): {"Treble Boost": 1.0, "Hardness": 0.75},
+}

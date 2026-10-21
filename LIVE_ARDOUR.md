@@ -1171,6 +1171,19 @@ which normalizes, so only differences are meaningful), relative to the groove:
 The drums-only exports match to 0.1 dB on both versions and are not silent
 (before the fix: -95 dBFS, digital silence). Nothing was listened to.
 
+**House keys** (`live/keys_probe.py`, 9.8): one Am9 stab (A3-B4) four times
+per candidate, exported solo; level of a band relative to the whole file.
+
+| keys | 2-5 kHz | 5-12 kHz | lowest strong partial |
+|---|---|---|---|
+| MDA ePiano Default (the old pick) | -22.5 dB | -38.4 dB | 219 Hz |
+| same, Treble Boost 1.0, Hardness 0.75 (the new pick) | -17.2 | -32.7 | 219 |
+| zyn Rhodes: FM Rhodes 1 | -10.8 | -22.0 | 217 |
+| zyn the_mysterious_bank_4: 80s rhodes | -10.3 | -19.1 | 217 |
+
+The style guide now hands the ePiano pick those two settings. The zyn presets
+are brighter but sustain like an FM piano; they stay alternatives.
+
 ## Limits
 
 - Debian's builds, not the ardour.org binaries.
