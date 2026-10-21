@@ -105,13 +105,25 @@ local PLUGIN_NAMES = {
   ["http://gareus.org/oss/lv2/avldrums#BlackPearl"] = "Black Pearl Drumkit",
   ["http://gareus.org/oss/lv2/avldrums#BlackPearlMulti"] = "Black Pearl Drumkit Multi",
   ["http://gareus.org/oss/lv2/avldrums#RedZeppelin"] = "Red Zeppelin Drumkit",
+  ["http://drumkv1.sourceforge.net/lv2"] = "drumkv1",
 }
+-- Instruments Ardour does not flag as instruments when the LV2 spec bundles
+-- (lv2-dev) are missing: category "Plugin", is_instrument () false, and an
+-- audio input, so strict I/O leaves their track with no audio outputs (live
+-- 8.12 and 9.8, 2026-10-21). Their presets as `python -m stem.kits install`
+-- writes them.
+UNFLAGGED = { ["http://drumkv1.sourceforge.net/lv2"] = { "Stem Classic House Kit",
+              "Stem Deep House Kit", "Stem French House Kit" } }
 INSTALLED = {}
 for uri in string.gmatch(os.getenv("STEM_MOCK_PLUGINS") or "", "[^,]+") do
+  local presets = UNFLAGGED[uri] or {}
   INSTALLED[#INSTALLED+1] = { unique_id = uri, name = PLUGIN_NAMES[uri] or uri,
-      creator = "mock", category = "Instrument", type = 1,
-      is_instrument = function() return true end, isnil = function() return false end,
-      get_presets = function() return { iter = function() return function() return nil end end } end }
+      creator = "mock", category = UNFLAGGED[uri] and "Plugin" or "Instrument", type = 1,
+      is_instrument = function() return UNFLAGGED[uri] == nil end, isnil = function() return false end,
+      get_presets = function() return { iter = function()
+          local i = 0
+          return function() i = i + 1 if presets[i] then return { label = presets[i] } end end
+      end } end }
 end
 
 EDITOR_HAS_MIDI_TAV = (ARDOUR_MAJOR == "9")
@@ -807,15 +819,213 @@ local function mkproc(uri, instrument, pname)
       plugin=function() return { isnil=function() return false end,
                                  name=function() return nm end,
                                  get_info=function() return { is_instrument=function() return is_inst end } end,
-                                 unique_id=function() return uri end } end } end
+                                 unique_id=function() return uri end,
+                                 preset_by_label=function(self, label)
+                                    for _, l in ipairs(UNFLAGGED[uri] or {}) do
+                                       if l == label then return { valid = true, label = label } end
+                                    end
+                                    return { valid = false } end,
+                                 load_preset=function(self, pr) rec("load_preset " .. tostring(pr.label)) p._preset = pr return true end,
+                                 last_preset=function() return p._preset or { valid = false } end } end } end
   p.sameinstance = function(self, o) return o == p end
   return p
 end
 
+
+-- ---------- ports / IO (buses, 2026-10-21) ----------
+-- What the bus handlers use, as live 8.12 and 9.8 have it (LIVE_ARDOUR.md
+-- "Heavy drop"): Route:input () / output () -> IO; IO:n_ports ():n_audio (),
+-- IO:audio (i) -> Port, IO:disconnect_all (nil); Port:name () ("Bass/audio_out 1"),
+-- Port:connect (name) -> 0, Port:connected_to (name). Ports have no
+-- get_connections in Lua. A MIDI track has no audio inputs. New tracks and
+-- buses come up connected to the Master (auto-connect).
+CONN = {}   -- output port name -> { [input port name] = true }
+local function mkport(owner, dir, i)
+  local p = { _owner = owner, _dir = dir, _i = i }
+  p.name = function() return owner:name() .. "/audio_" .. dir .. " " .. (i + 1) end
+  p.connect = function(self, other)
+    rec("Port:connect " .. p.name() .. " -> " .. tostring(other))
+    CONN[p.name()] = CONN[p.name()] or {}
+    CONN[p.name()][other] = true
+    return 0
+  end
+  p.connected_to = function(self, other)
+    return (CONN[p.name()] or {})[other] == true
+  end
+  return p
+end
+local function mkio(owner, dir, n)
+  local ports = {}
+  for i = 0, n - 1 do ports[i] = mkport(owner, dir, i) end
+  return {
+    n_ports = function() return { n_audio = function() return n end } end,
+    audio = function(self, i) return ports[i] end,
+    disconnect_all = function(self, src)
+      rec("IO:disconnect_all " .. owner:name() .. " " .. dir)
+      for i = 0, n - 1 do CONN[ports[i].name()] = nil end
+      return 0
+    end,
+    physically_connected = function() return true end,
+  }
+end
+-- the input port names a route's outputs feed, by route name
+function route_feeds(r)
+  local out, seen = {}, {}
+  local o = r:output()
+  for i = 0, o:n_ports():n_audio() - 1 do
+    for name in pairs(CONN[o:audio(i):name()] or {}) do
+      local rn = name:match("^(.*)/[^/]*$")
+      if rn and not seen[rn] then seen[rn] = true out[#out+1] = rn end
+    end
+  end
+  table.sort(out)
+  return out
+end
+local function connect_to_master(r)
+  if not MASTER then return end
+  local o, inp = r:output(), MASTER:input()
+  for i = 0, o:n_ports():n_audio() - 1 do o:audio(i):connect(inp:audio(i % 2):name()) end
+end
+
+-- ---------- effect plugins with parameters (2026-10-21) ----------
+-- STEM_MOCK_EFFECTS=1 installs the effects Stem's mixing tools look for, with
+-- the parameter labels and ranges live 9.8 reported through get_plugins
+-- (2026-10-21; calf-plugins 0.90.9, x42-plugins 20260908, Ardour's a-comp).
+-- Only the parameters Stem sets or reads are listed. The binding shapes are
+-- Ardour's: Processor:to_insert () -> PluginInsert; :plugin (0) -> Plugin;
+-- Plugin:nth_parameter (n, ok) -> (cid, {_, found}); parameter_is_input,
+-- parameter_label, get_parameter_descriptor (cid, pd) -> (_, {_, pd});
+-- PluginInsert:to_automatable ():automation_control (Evoral.Parameter) ->
+-- AutomationControl.
+EFFECT_SPECS = {}
+local ALL_EFFECTS = {
+  { uri = "http://calf.sourceforge.net/plugins/Filter", name = "Calf Filter", params = {
+      { "Frequency", 10, 20000, 2000, log=true },
+      { "Resonance", 0.707, 32, 0.707 },
+      { "Mode", 0, 12, 0, int=true },
+      { "Inertia", 5, 100, 20, log=true },
+      { "Bypass", 0, 1, 0, toggle=true },
+      { "Input Gain", 0.015625, 64, 1 },
+      { "Output Gain", 0.015625, 64, 1 },
+  } },
+  { uri = "http://calf.sourceforge.net/plugins/Saturator", name = "Calf Saturator", params = {
+      { "Bypass", 0, 1, 0, toggle=true },
+      { "Input Gain", 0.015625, 64, 1 },
+      { "Output Gain", 0.015625, 64, 1 },
+      { "Mix", 0, 1, 1 },
+      { "Saturation", 0.1, 10, 5 },
+      { "Blend", -10, 10, 10 },
+      { "Lowpass", 10, 20000, 20000, log=true },
+      { "Highpass", 10, 20000, 10, log=true },
+      { "Lowpass", 10, 20000, 20000, log=true },
+      { "Highpass", 10, 20000, 10, log=true },
+      { "Tone", 80, 8000, 2000, log=true },
+      { "Amount", 0.0625, 16, 1 },
+      { "Gradient", 0.1, 10, 1, log=true },
+      { "Activate Pre", 0, 1, 0, toggle=true },
+      { "Activate Post", 0, 1, 0, toggle=true },
+  } },
+  { uri = "urn:ardour:a-comp#stereo", name = "ACE Compressor (stereo)", params = {
+      { "Attack", 0.1, 100, 10 },
+      { "Release", 1, 2000, 80 },
+      { "Knee", 0, 8, 0 },
+      { "Ratio", 1, 20, 4, log=true },
+      { "Threshold", -60, 0, 0 },
+      { "Makeup", 0, 30, 0 },
+      { "Sidechain", 0, 1, 0, toggle=true, int=true },
+      { "Enable", 0, 1, 1, toggle=true, int=true },
+  } },
+  { uri = "http://gareus.org/oss/lv2/balance", name = "Stereo Balance Control", params = {
+      { "Trim/Gain [dB]", -20, 20, 0 },
+      { "Phase Invert Left", 0, 1, 0, toggle=true },
+      { "Phase Invert Right", 0, 1, 0, toggle=true },
+      { "Balance L/R", -1, 1, 0 },
+      { "Gain Mode", 0, 2, 0, int=true },
+      { "Delay Left [samples]", 0, 2000, 0, int=true },
+      { "Delay Right [samples]", 0, 2000, 0, int=true },
+      { "Channel Assignment", 0, 4, 0, int=true },
+  } },
+  { uri = "http://gareus.org/oss/lv2/dpl#stereo", name = "x42-dpl - Digital Peak Limiter Stereo", params = {
+      { "Enable", 0, 1, 1, toggle=true, int=true },
+      { "Input Gain", -10, 30, 0 },
+      { "Threshold", -10, 0, -1 },
+      { "Release Time", 0.001, 1, 0.01, log=true },
+      { "True Peak", 0, 1, 0, toggle=true, int=true },
+  } },
+  { uri = "http://zynaddsubfx.sourceforge.net/fx#Distortion", name = "ZynDistortion", params = {
+      { "L/R Cross", 0, 127, 35, int=true },
+      { "Drive", 0, 127, 56, int=true },
+      { "Level", 0, 127, 70, int=true },
+      { "Type", 0, 13, 0, int=true },
+      { "Negate", 0, 1, 0, toggle=true, int=true },
+      { "Low-Pass Filter", 0, 127, 96, int=true },
+      { "High-Pass Filter", 0, 127, 0, int=true },
+      { "Stereo", 0, 1, 0, toggle=true, int=true },
+      { "Pre-Filtering", 0, 1, 0, toggle=true, int=true },
+  } },
+}
+EFFECT_BY_URI = {}
+if env("STEM_MOCK_EFFECTS") == "1" then
+  for _, spec in ipairs(ALL_EFFECTS) do
+    EFFECT_SPECS[#EFFECT_SPECS+1] = spec
+    EFFECT_BY_URI[spec.uri] = spec
+    INSTALLED[#INSTALLED+1] = { unique_id = spec.uri, name = spec.name, creator = "mock",
+        category = "Plugin", type = 1, isnil = function() return false end,
+        is_instrument = function() return false end,
+        get_presets = function() return { iter = function() return function() return nil end end } end }
+  end
+end
+
+local function mkfxproc(spec)
+  local p = { _uri = spec.uri, _active = true, _effect = true, _params = {} }
+  for i, d in ipairs(spec.params) do
+    local cid = i * 2 + 1   -- port ids skip the audio ports, as real LV2s do
+    p._params[i] = { label = d[1], cid = cid, lower = d[2], upper = d[3], normal = d[4],
+                     logarithmic = d.log or false, toggled = d.toggle or false,
+                     integer_step = d.int or false, ctrl = mkcontrol(spec.name .. ":" .. d[1], d[4]) }
+  end
+  local function by_cid(cid) for _, q in ipairs(p._params) do if q.cid == cid then return q end end end
+  local pl = { isnil = function() return false end,
+    name = function() return spec.name end,
+    unique_id = function() return spec.uri end,
+    get_info = function() return { is_instrument = function() return false end } end,
+    last_preset = function() return { valid = false } end,
+    preset_by_label = function() return { valid = false } end,
+    nth_parameter = function(self, n, ok)
+      local q = p._params[n + 1]
+      if not q then return 0, { n, false } end
+      return q.cid, { n, true }
+    end,
+    parameter_is_input = function(self, cid) return by_cid(cid) ~= nil end,
+    parameter_label = function(self, cid) return by_cid(cid).label end,
+    get_parameter_descriptor = function(self, cid, pd)
+      local q = by_cid(cid)
+      return 0, { cid, { lower = q.lower, upper = q.upper, normal = q.normal,
+                         logarithmic = q.logarithmic, toggled = q.toggled,
+                         integer_step = q.integer_step, enumeration = false } }
+    end }
+  local pi = { isnil = function() return false end,
+    plugin = function() return pl end,
+    to_automatable = function() return {
+      automation_control = function(self, param, create)
+        local q = by_cid(param.cid)
+        return q and q.ctrl or nilptr()
+      end } end }
+  p.isnil = function() return false end
+  p.active = function() return p._active end
+  p.display_name = function() return spec.name end
+  p.to_insert = function() return pi end
+  p.to_plugininsert = function() return pi end
+  p.sameinstance = function(self, o) return o == p end
+  make_stateful(p)
+  return p
+end
+
 -- ---------- routes / tracks ----------
-local function mkroute(name, kind, instrument_uri, no_panner)
+local function mkroute(name, kind, instrument_uri, no_panner, strict_io)
   local midi_track
   local route
+  local is_bus = (kind == "bus" or kind == "master")
   local pl = mkplaylist()
   local gain = mkcontrol("gain", 1.0)
   local mute = mkcontrol("mute", 0)
@@ -825,7 +1035,8 @@ local function mkroute(name, kind, instrument_uri, no_panner)
   local pan = (not no_panner) and mkcontrol("pan", 0.5) or nil
   local solo = mkcontrol("solo", 0)
   local fx = {}   -- effects after the instrument (USER.add_effect)
-  local inst = instrument_uri and mkproc(instrument_uri) or nil
+  local inst = instrument_uri and mkproc(instrument_uri, UNFLAGGED[instrument_uri] == nil) or nil
+  local strict = (kind == "midi") and strict_io ~= false
   midi_track = { isnil=function() return kind~="midi" end, playlist=function() return pl end }
   route = {
     name=function() return name end,
@@ -837,13 +1048,25 @@ local function mkroute(name, kind, instrument_uri, no_panner)
     mute_control=function() return mute end,
     the_instrument=function() return inst or nilptr() end,
     isnil=function() return false end,
-    to_track=function() return route end,
+    to_track=function() if is_bus then return nilptr() end return route end,
+    is_master=function() return kind == "master" end,
+    is_monitor=function() return false end,
+    input=function() return route._in end,
+    output=function() return route._out end,
     to_midi_track=function() return midi_track end,
     playlist=function() return pl end,
     active=function() return true end,
-    add_processor_by_index=function(self, p, idx, err, act) rec("add_processor") inst = p return 0 end,
+    -- an effect (Processor:_effect) goes after the plugins already there
+    -- (index -1, as the bridge's add_effect asks); an instrument replaces the slot
+    add_processor_by_index=function(self, p, idx, err, act)
+       rec("add_processor")
+       if p._effect then fx[#fx+1] = p else inst = p end
+       return 0 end,
     remove_processor=function(self, p, err, lock)
-       rec("remove_processor") if inst == p then inst = nil return 0 end return -1 end,
+       rec("remove_processor")
+       if inst == p then inst = nil return 0 end
+       for i, f in ipairs(fx) do if f == p then table.remove(fx, i) return 0 end end
+       return -1 end,
     replace_processor=function(self, old, new, err)
        rec("replace_processor") if inst == old then inst = new return 0 end return -1 end,
     -- Route::nth_plugin(n): the n-th plugin insert in the chain, null past the end
@@ -890,11 +1113,42 @@ local function mkroute(name, kind, instrument_uri, no_panner)
   }
   route._get_state = function() return {} end
   route._set_state = function() end
-  return make_stateful(route)
+  make_stateful(route)
+  route._in = mkio(route, "in", (kind == "midi") and 0 or 2)
+  -- strict I/O: an unflagged instrument (audio inputs) on a MIDI track gets
+  -- as many audio outputs as the track has audio inputs: none
+  local function silent() return strict and inst ~= nil and UNFLAGGED[inst._uri] ~= nil end
+  route._out = mkio(route, "out", silent() and 0 or ((kind == "audio" and no_panner) and 1 or 2))
+  if kind ~= "master" and not silent() then connect_to_master(route) end
+  route.strict_io = function() return strict end
+  route.set_strict_io = function(self, b)
+    rec("set_strict_io " .. tostring(b))
+    strict = b
+    if not silent() and route._out:n_ports():n_audio() == 0 then
+      route._out = mkio(route, "out", 2)
+      connect_to_master(route)
+    end
+  end
+  return route
 end
-ROUTES = { mkroute("Chords","midi"), mkroute("Drums","midi") }
+-- The Master is a route like the others (Session:get_routes lists it, as in
+-- real Ardour) with no track behind it; mock_state_json reports it apart.
+MASTER = mkroute("Master", "master")
+ROUTES = { MASTER, mkroute("Chords","midi"), mkroute("Drums","midi") }
 local function remove_route(r)
-  for i, x in ipairs(ROUTES) do if x == r then table.remove(ROUTES, i) return true end end
+  for i, x in ipairs(ROUTES) do
+    if x == r then
+      table.remove(ROUTES, i)
+      -- Ardour drops every connection to and from a removed route's ports
+      local o = r:output()
+      for k = 0, o:n_ports():n_audio() - 1 do CONN[o:audio(k):name()] = nil end
+      local prefix = r:name() .. "/"
+      for _, set in pairs(CONN) do
+        for n in pairs(set) do if n:sub(1, #prefix) == prefix then set[n] = nil end end
+      end
+      return true
+    end
+  end
   return false
 end
 
@@ -980,8 +1234,25 @@ Session = {
   end,
   engine=function() return {running=function() return true end,
         current_backend_name=function() return "Dummy" end, get_dsp_load=function() return 3.2 end} end,
-  master_out=function() return nilptr() end,
+  master_out=function() return MASTER end,
   locations=function() return locations end,
+  -- Session::new_audio_route (in, out, route_group, how_many, name_template,
+  -- flags, order): a bus with AudioBus. The route-group argument has the same
+  -- 8.x / 9.x shapes as new_midi_track's (live 2026-10-20 on 9.8: a bare nil
+  -- segfaults); a bus comes up connected to the Master.
+  new_audio_route=function(self, ci, co, grp, howmany, name, flags, order)
+     if ARDOUR_MAJOR == "9" and grp == nil then
+        error("SIMULATED CRASH: Ardour 9 segfaults on a nil shared_ptr<RouteGroup> in new_audio_route")
+     end
+     if ARDOUR_MAJOR ~= "9" and grp ~= nil then
+        error("new_audio_route: argument 3 must be RouteGroup* (nil) on Ardour 8")
+     end
+     rec(string.format("new_audio_route name=%s in=%s out=%s flags=%s", tostring(name),
+         tostring(ci), tostring(co), tostring(flags)))
+     local b = mkroute(name, "bus")
+     ROUTES[#ROUTES+1] = b
+     return mklist({b})
+  end,
   new_midi_track=function(self, ci, co, strict, inst, pset, grp, howmany, name, order, mode, autoconn)
      -- The route-group parameter is RouteGroup* in 8.x (nil = no group) and
      -- shared_ptr<RouteGroup> in 9.x, where a bare nil made real Ardour 9.8
@@ -996,7 +1267,9 @@ Session = {
      rec(string.format("new_midi_track name=%s howmany=%s strict=%s",
          tostring(name), tostring(howmany), tostring(strict)))
      local uri = (inst ~= nil and not inst:isnil()) and inst.unique_id or nil
-     local t = mkroute(name,"midi",uri)
+     -- STEM_MOCK_FORCE_STRICT_IO: a build that keeps strict I/O whatever it is asked
+     if env("STEM_MOCK_FORCE_STRICT_IO") == "1" then strict = true end
+     local t = mkroute(name,"midi",uri,nil,strict)
      ROUTES[#ROUTES+1] = t
      return mklist({t})
   end,
@@ -1062,7 +1335,8 @@ if NO_EDITOR then Editor = nil end
 
 -- ---------- ARDOUR / misc ----------
 local AUDIBLE = { ["http://gareus.org/oss/lv2/gmsynth"] = true,
-                  ["https://community.ardour.org/node/7596"] = true }
+                  ["https://community.ardour.org/node/7596"] = true,
+                  ["http://drumkv1.sourceforge.net/lv2"] = true }
 ARDOUR = {
   -- ARDOUR.revision as the Debian packages report it (live: "8.12.0~ds-1",
   -- "9.8.0~ds-1"); STEM_MOCK_REVISION overrides it
@@ -1082,7 +1356,7 @@ ARDOUR = {
   Track=function() return nilptr() end,
   InterThreadInfo=(not NO_BOUNCE) and function() return {} end or nil,
   PluginType={ LV2=1, name=function(t,short) return "LV2" end },
-  PresentationInfo={ max_order=4294967295 },
+  PresentationInfo={ max_order=4294967295, Flag={ AudioTrack=1, MidiTrack=2, AudioBus=4 } },
   TrackMode={ Normal=0 },
   TransportRequestSource={ TRS_UI=0 },
   LocateTransportDisposition={ MustRoll=0, MustStop=1 },
@@ -1104,7 +1378,8 @@ ARDOUR = {
         for _, i in ipairs(INSTALLED) do if i.unique_id == uri then return i end end
         return nilptr() end,
     new_plugin=function(sess, uri, t, preset)
-        if AUDIBLE[uri] then return mkproc(uri) end
+        if AUDIBLE[uri] then return mkproc(uri, UNFLAGGED[uri] == nil) end
+        if EFFECT_BY_URI[uri] then return mkfxproc(EFFECT_BY_URI[uri]) end
         return nilptr() end,
     new_noteptr=function(ch, st, len, pitch, vel) return mknote(ch, st, len, pitch, vel) end,
     note_list=function(mm) return mklist(mm.notes) end,
@@ -1146,7 +1421,10 @@ if HAVE_FORK then
   end
 end
 
-Evoral = { EventType={MIDI_EVENT=1} }
+Evoral = { EventType={MIDI_EVENT=1},
+           Parameter=function(t, chan, cid) return { type = t, cid = cid } end }
+ARDOUR.AutomationType = { PluginAutomation = 6 }
+ARDOUR.ParameterDescriptor = function() return {} end
 PBD = { GroupControlDisposition={NoGroup=0} }
 Editing = { ImportDistinctFiles=0, ImportAsTrack=1 }
 C = { StringVector=function() local v = { _items = {} } v.push_back=function(self, x) v._items[#v._items+1] = x end return v end }
@@ -1333,9 +1611,24 @@ local function jenc(v)
   else return "null" end
 end
 
+-- the effects after the instrument, with every parameter's value and lane
+function fx_state(r)
+  local out = {}
+  for _, f in ipairs(r._fx) do
+    local params = {}
+    for _, p in ipairs(f._params or {}) do
+      params[p.label] = { value = p.ctrl._v, auto = p.ctrl._auto, points = p.ctrl._al._points() }
+    end
+    out[#out+1] = { name = f.display_name(), uri = f._uri, params = params }
+  end
+  return out
+end
+
 function mock_state_json()
   local routes = {}
+  local master
   for _, r in ipairs(ROUTES) do
+    if r == MASTER then goto next_route end
     local regions = {}
     for _, g in ipairs(r._pl.regions) do
       local notes = {}
@@ -1360,14 +1653,18 @@ function mock_state_json()
     local function lane(c) return { state = c._auto, points = c._al._points() } end
     routes[#routes+1] = { name = r:name(), gain = r._gain._v, pan = r._pan and r._pan._v or "none", mute = r._mute._v,
                           gain_auto = lane(r._gain), pan_auto = r._pan and lane(r._pan) or "none",
-                          instrument = (not inst:isnil()) and inst._uri or "", regions = regions }
+                          instrument = (not inst:isnil()) and inst._uri or "", regions = regions,
+                          kind = r._kind, feeds = route_feeds(r), effects = fx_state(r) }
+    ::next_route::
   end
+  master = { gain = MASTER._gain._v, gain_auto = { state = MASTER._gain._auto, points = MASTER._gain._al._points() },
+             effects = fx_state(MASTER) }
   local marks = {}
   for _, l in ipairs(MARKS) do marks[#marks+1] = { name = l._name, pos = l._pos } end
   local undo, redo = {}, {}
   for _, t in ipairs(HISTORY.undo) do undo[#undo+1] = t.name end
   for _, t in ipairs(HISTORY.redo) do redo[#redo+1] = t.name end
-  return jenc({ routes = routes, tempo = BPM, markers = marks,
+  return jenc({ routes = routes, master = master, tempo = BPM, markers = marks,
                 history = { undo = undo, redo = redo,
                             open = HISTORY.cur and HISTORY.cur.name or "",
                             warnings = HISTORY.warnings },

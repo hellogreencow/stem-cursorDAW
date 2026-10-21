@@ -900,6 +900,33 @@ local function try (fn, ...)
     return nil
 end
 
+-- Instruments Ardour does not flag as instruments. PluginInfo::is_instrument
+-- reads the LV2 class ("Instrument") or, failing that, "MIDI in, audio out,
+-- no audio in". lilv only knows the class names when the LV2 spec bundles
+-- (lv2core.lv2, Debian's lv2-dev) are installed, and stock Debian ardour
+-- does not pull them in: live 2026-10-21 on fresh 8.12 and 9.8 chroots
+-- without lv2-dev every plugin's category read "Plugin", and drumkv1 (which
+-- has a stereo audio input) came back is_instrument () == false, so
+-- list_instruments hid it and the Stem house kits with it.
+local KNOWN_INSTRUMENT_URIS = {
+    ["http://drumkv1.sourceforge.net/lv2"] = true,
+}
+
+local function info_is_instrument (info)
+    if not info then return false end
+    local ok, v = pcall (function () return info:is_instrument () end)
+    if ok and v then return true end
+    local okid, id = pcall (function () return info.unique_id end)
+    return okid and KNOWN_INSTRUMENT_URIS[id] == true
+end
+
+local function plugin_is_instrument (pl)
+    local ok, info = pcall (function () return pl:get_info () end)
+    if ok and info and info_is_instrument (info) then return true end
+    local okid, id = pcall (function () return pl:unique_id () end)
+    return okid and KNOWN_INSTRUMENT_URIS[id] == true
+end
+
 local function round4 (x) return math.floor (x * 10000 + 0.5) / 10000 end
 
 local function route_pan (r)
@@ -923,7 +950,7 @@ local function route_plugins (r)
         local pl = try (function () return p:to_plugininsert ():plugin (0) end)
         if pl and try (function () return pl:isnil () end) == false then
             e.id = try (function () return pl:unique_id () end)
-            e.instrument = try (function () return pl:get_info ():is_instrument () end)
+            e.instrument = plugin_is_instrument (pl)
             e.name = e.name or try (function () return pl:name () end)
             -- the preset last loaded (Stem knows how some presets sound
             -- against the written pitch: stem/sounds.py)
@@ -1262,7 +1289,7 @@ end
 local function instrument_catalog ()
     local out, seen = {}, {}
     for info in ARDOUR.LuaAPI.list_plugins ():iter () do
-        if info:is_instrument () then
+        if info_is_instrument (info) then
             -- PluginManager::plugin_type_name(PluginType, bool short_name = true)
             -- (plugin_manager.h:123), bound as ARDOUR.PluginType.name
             -- (luabindings.cc:2418). LuaBridge's Stack<bool>::get on a MISSING
@@ -1350,7 +1377,7 @@ end
 local function find_instrument (instrument_id)
     if not instrument_id or instrument_id == "" then return nil end
     for info in ARDOUR.LuaAPI.list_plugins ():iter () do
-        if info:is_instrument () and
+        if info_is_instrument (info) and
            (info.unique_id == instrument_id or info.name == instrument_id) then
             return info
         end
@@ -1384,6 +1411,27 @@ end
 -- shared_ptr<RouteGroup>: a bare nil there made real Ardour 9.8 segfault
 -- ("ArdourGUI: segfault at 0 ... in libardour.so.3.0.0"), and 9.8's own
 -- scripts pass ARDOUR.RouteGroup (), the bound nil-shared_ptr constructor.
+-- A MIDI track whose instrument Ardour does not flag as one gets NO audio
+-- outputs: strict I/O keeps a plugin's outputs to the track's inputs unless
+-- the plugin is an instrument, and a MIDI track has no audio inputs. Live
+-- 2026-10-21 on stock 8.12 and 9.8 without the LV2 spec bundles (Debian's
+-- lv2-dev), drumkv1 is such a plugin: the Stem house kit tracks came up with
+-- 0 audio outputs, fed nothing, and played silence while every tool call
+-- reported success. So such a track is created with strict I/O off, which
+-- gives it the plugin's two outputs, auto-connected to the Master. (Turning
+-- strict I/O off afterwards with Route:set_strict_io works from an idle
+-- session, but straight after the preset load it hung the GUI thread of both
+-- 8.12 and 9.8, so it is not done here.)
+local function wants_loose_io (info)
+    if not info then return false end
+    local ok, flagged = pcall (function () return info:is_instrument () end)
+    return not (ok and flagged) and info_is_instrument (info)
+end
+
+local function audio_output_count (route)
+    return try (function () return route:output ():n_ports ():n_audio () end)
+end
+
 local function no_route_group ()
     local ok, g = pcall (function () return ARDOUR.RouteGroup () end)
     if ok and g ~= nil then return g end
@@ -1454,10 +1502,11 @@ function handlers.create_midi_track (args)
     -- is the C++ default. The 6th parameter changed C++ type between 8 and 9
     -- (RouteGroup* -> shared_ptr<RouteGroup>): see no_route_group() — a bare
     -- nil there segfaults real Ardour 9.8.
+    local loose_io = has_instrument and wants_loose_io (instrument)
     local tl = Session:new_midi_track (
         ARDOUR.ChanCount (ARDOUR.DataType ("midi"), 1),
         ARDOUR.ChanCount (ARDOUR.DataType ("audio"), 2),
-        true, instrument, nil,
+        not loose_io, instrument, nil,
         no_route_group (), 1, name, ARDOUR.PresentationInfo.max_order,
         ARDOUR.TrackMode.Normal, true)
 
@@ -1498,6 +1547,13 @@ function handlers.create_midi_track (args)
         if not setup_ok then
             pcall (function () Session:remove_route (t) end)
             fail ("track setup failed, track removed again: " .. tostring (setup_err))
+        end
+        if has_instrument then
+            if audio_output_count (t) == 0 then
+                pcall (function () Session:remove_route (t) end)
+                fail (instrument.name .. " gave the track no audio output, so it would be "
+                      .. "silent; track removed again")
+            end
         end
         local is_kit = has_instrument and (is_drum_kit_uri (instrument.unique_id)
                        or (preset_loaded and is_stem_kit_preset (instrument.unique_id, args.preset)))
@@ -1570,6 +1626,7 @@ function handlers.create_midi_track (args)
             drum_kit        = is_kit or nil,
             drum_channel    = drum_channel,
             starting_gain_db = starting_gain_db,
+            strict_io_off   = loose_io or nil,
             action_id       = action_id,
             undoable        = true,
             note            = note,
@@ -4157,7 +4214,7 @@ local function plugin_summary (route, proc, index, with_params)
                 active = try (function () return proc:active () end) }
     if pl then
         o.id = try (function () return pl:unique_id () end)
-        o.instrument = try (function () return pl:get_info ():is_instrument () end)
+        o.instrument = plugin_is_instrument (pl)
         if with_params then
             local ps = {}
             for _, e in ipairs (plugin_params (pl)) do
@@ -4174,7 +4231,7 @@ end
 local function effect_catalog ()
     local out, seen = {}, {}
     for info in ARDOUR.LuaAPI.list_plugins ():iter () do
-        if not info:is_instrument () then
+        if not info_is_instrument (info) then
             local plugin_type = ARDOUR.PluginType.name (info.type, true)
             local key = plugin_type .. ":" .. info.unique_id
             local name = info.name or ""
@@ -4200,7 +4257,7 @@ end
 
 local function find_effect_info (effect_id)
     for info in ARDOUR.LuaAPI.list_plugins ():iter () do
-        if not info:is_instrument () and (info.unique_id == effect_id or info.name == effect_id) then
+        if not info_is_instrument (info) and (info.unique_id == effect_id or info.name == effect_id) then
             return info
         end
     end
@@ -4528,7 +4585,7 @@ function handlers.get_automation (args)
     local values = {}
     for i, p in ipairs (route_plugin_list (route)) do
         local pi, pl = plugin_of (p)
-        if pl and not try (function () return pl:get_info ():is_instrument () end) then
+        if pl and not plugin_is_instrument (pl) then
             for _, e in ipairs (plugin_params (pl)) do
                 local v = try (function () return param_control (pi, e.cid):get_value () end)
                 if v then values[#values + 1] = string.format ("%d:%s=%.5g", i - 1, e.name, v) end

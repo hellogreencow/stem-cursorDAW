@@ -634,7 +634,15 @@ def undo(args, ctx):
                    | set((entry.after.get("automation", {}) if entry else {})))
     before_undo = fingerprint(bridge, scope) if watching else None
 
-    ok = bridge.undo(args.action_id)
+    # "undo" with no id means the last TOOL call, all of it. A mixing tool
+    # (add_master_chain, add_drive, add_riser, a filter sweep...) is many
+    # bridge actions; popping only the newest took back one parameter of
+    # twelve and then reported restored: false (found 2026-10-21 running
+    # add_master_chain end to end through bridge_impl.lua).
+    target = args.action_id
+    if target is None and entry is not None and entry.action_id:
+        target = entry.action_id
+    ok = bridge.undo(target)
     result = {"undone": ok}
     if not ok:
         why = getattr(bridge, "last_undo_error", None)
