@@ -95,7 +95,7 @@ def test_render_robot_voice_follows_the_lead_notes(ctx):
     assert [s["text"] for s in r["syllables"]] == ["feel", "the", "mu", "sic"]
     assert [s["beat"] for s in r["syllables"]] == [16, 17, 18, 19.5]
     assert r["starts_at_beat"] == 16 and r["track_id"]
-    assert os.path.isfile(r["file"]) and r["file"].endswith("Robot_Voice.wav")
+    assert os.path.isfile(r["file"]) and r["file"].endswith("/Robot Voice.wav")
     # imported where the first syllable is: beat 16 at 120 bpm = 8 s
     assert ctx.bridge.audio[r["track_id"]] == [(r["file"], 8.0)]
 

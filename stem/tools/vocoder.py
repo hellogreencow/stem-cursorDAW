@@ -123,12 +123,13 @@ def render_robot_voice(args, ctx):
     audio = voice.render_voice([p[0] for p in plan],
                                [(p[1] - first) * spb for p in plan],
                                [p[2] * spb for p in plan])
-    slug = re.sub(r"[^A-Za-z0-9]+", "_", args.name).strip("_") or "voice"
+    # Ardour names the imported track after the file, so keep the name readable
+    slug = re.sub(r"[^A-Za-z0-9 _-]+", "", args.name).strip() or "voice"
     path = os.path.join(voice_dir(), f"{slug}.wav")
     n = 1
     while os.path.exists(path):
         n += 1
-        path = os.path.join(voice_dir(), f"{slug}_{n}.wav")
+        path = os.path.join(voice_dir(), f"{slug} {n}.wav")
     voice.write_wav(path, audio)
     before = set(_track_ids(ctx))
     result, err = _bridge_call(ctx.bridge.import_audio, "", path, first * spb)

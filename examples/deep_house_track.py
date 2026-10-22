@@ -8,7 +8,8 @@ Debian LV2s from LIVE_ARDOUR.md ("Heavy drop") installed, plus
     python examples/deep_house_track.py
 
 122 bpm, A minor, 80 bars: Intro 16, Groove 16, Breakdown 8, Build 8,
-Drop 16 (a robot lead joins for the second 8), Outro 16. Every musical and
+Drop 16 (a robot lead joins for the second 8; v3: a real vocoder saying
+words Stem rendered itself, when Calf Vocoder is installed), Outro 16. Every musical and
 mixing decision goes through a tool, including the music bus, the pump, the
 drive, the riser and the master chain; the only things outside Stem are
 Ardour's export and the MP3 encode. Measured (LIVE_ARDOUR.md): groove -14.4
@@ -51,7 +52,16 @@ S("create_midi_track", name="Bass", instrument_id=I["bass"]["instrument_id"], pr
 S("create_midi_track", name="Riff", instrument_id=F["bass"]["instrument_id"], preset=F["bass"]["preset"])
 S("create_midi_track", name="Keys", instrument_id=I["keys"]["instrument_id"], preset=I["keys"]["preset"])
 S("create_midi_track", name="Stabs", instrument_id=F["stabs"]["instrument_id"], preset=F["stabs"]["preset"])
-S("create_midi_track", name="Lead", instrument_id=F["lead"]["instrument_id"], preset=F["lead"]["preset"])
+# the robot lead: a real vocoder when Calf Vocoder is installed (v3), else
+# the formant saw of v2
+VOCODER = bool(fh.get("effects_installed", {}).get("Calf Vocoder")) and "vocoder_carrier" in F
+if VOCODER:
+    S("create_midi_track", name="Lead", instrument_id=F["vocoder_carrier"]["instrument_id"],
+      preset=F["vocoder_carrier"]["preset"])
+    for p, v in fh["sound_setup"]["vocoder_carrier"].items():
+        S("set_plugin_parameter", track_id="Lead", plugin=0, parameter=p, value=v)
+else:
+    S("create_midi_track", name="Lead", instrument_id=F["lead"]["instrument_id"], preset=F["lead"]["preset"])
 S("create_midi_track", name="Pad", instrument_id=I["pad"]["instrument_id"], preset=I["pad"]["preset"])
 S("create_midi_track", name="Riser", instrument_id=F["noise"]["instrument_id"], preset=F["noise"]["preset"])
 S("create_midi_track", name="Glide", instrument_id=F["pitch_riser"]["instrument_id"], preset=F["pitch_riser"]["preset"])
@@ -113,7 +123,17 @@ for k in range(4):
         if k == 3 and st >= 6.0:
             p = 79 if st == 6.25 else 81           # the last phrase answers up high
         lead.append({"pitch": p, "start_beat": 224 + k * 8 + st, "length_beats": ln, "velocity": 100 + (6 if st == 0 else 0)})
+if VOCODER:
+    # an octave down: the carrier's harmonics then sit close enough to
+    # carry the vowels (measured, LIVE_ARDOUR.md "Vocoder")
+    for n in lead:
+        n["pitch"] -= 12
 S("insert_midi_notes", track_id="Lead", notes=lead)
+if VOCODER:
+    # one syllable per note: 11 notes a phrase, four phrases
+    words = "we can feel the mu-sic tak-ing o-ver now " * 4
+    voice = S("render_robot_voice", text=words, follow_track="Lead", start_beat=224, name="Robot Voice")
+    S("add_vocoder", track_id="Lead", modulator_id=voice["track_id"], character="robot")
 
 # ---- the riser: designed sweep, cut on the one
 S("add_riser", track_id="Riser", start_beat=160, end_beat=192, pitch_track_id="Glide", from_pitch=45, rise_semitones=24, from_db=-26, noise_db=3, pitch_db=-15)
