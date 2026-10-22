@@ -27,7 +27,7 @@ STYLES = {
         "roles": {
             "drums": "french_kit", "bass": "saw_bass", "stabs": "saw_stabs",
             "lead": "robot_lead", "keys": "keys", "pad": "pad", "noise": "fx",
-            "pitch_riser": "pitch_riser",
+            "pitch_riser": "pitch_riser", "vocoder_carrier": "vocoder_carrier",
         },
         "parts": {
             "drums": {"tool": "insert_drum_pattern",
@@ -49,8 +49,17 @@ STYLES = {
             "lead": {"tool": "insert_midi_notes",
                      "tip": "a short robot/talkbox line in the second half of the drop "
                             "(zyn Voiced Saw, folded to mono with Stereo Balance)"},
+            "vocoder": {"tool": "add_vocoder",
+                        "setup": "a real robot vocal when Calf Vocoder is installed: "
+                                 "create_midi_track with the vocoder_carrier pick (set "
+                                 "sound_setup.vocoder_carrier on plugin 0), write the melody "
+                                 "(one note per syllable, legato), render_robot_voice(text, "
+                                 "follow_track=<carrier>), then add_vocoder(track_id=<carrier>, "
+                                 "modulator_id=<voice track>)",
+                        "tip": "short phrases of 2-8 syllables, spelled as they sound; "
+                               "character robot for clear words, choir for a pad"},
         },
-        "sound_setup": {"bass": "FRENCH_BASS"},
+        "sound_setup": {"bass": "FRENCH_BASS", "vocoder_carrier": "VOCODER_CARRIER"},
         "movement": [
             "create_bus 'Music' with every melodic track (bass, stabs, keys, lead, pad); the "
             "drums and the riser stay out of it",
@@ -206,7 +215,7 @@ def guide(style: str, instruments: list, effects: list) -> dict:
                                      "Dragonfly Room Reverb", "ACE Delay", "Calf Saturator",
                                      "ZynDistortion", "Calf Phaser",
                                      "x42-dpl - Digital Peak Limiter Stereo",
-                                     "ACE Compressor (stereo)") if n in eff_names}
+                                     "ACE Compressor (stereo)", "Calf Vocoder") if n in eff_names}
     out = {"style": k, "tempo": s["tempo"], "tempo_range": s["tempo_range"],
            "meter": s["meter"], "swing_percent": s["swing_percent"], "keys": s["keys"],
            "progressions": s["progressions"], "instruments": picks, "parts": s["parts"],

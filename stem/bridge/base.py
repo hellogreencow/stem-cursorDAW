@@ -341,6 +341,16 @@ class Bridge(ABC):
         undoable action restoring the previous connections."""
         raise NotImplementedError("this bridge cannot route tracks")
 
+    def add_vocoder(self, track_id: str, modulator_id: str,
+                    plugin_id: Optional[str] = None) -> dict:
+        """Insert a vocoder (Calf Vocoder) after the carrier track's
+        plugins, give it a side-chain input and move the modulator track's
+        outputs onto it (the bare modulator is then heard only through the
+        vocoder). ONE undoable action: undo removes the vocoder and puts the
+        modulator's outputs back. Returns action_id, plugin, sidechain_port,
+        modulator_pins, modulator_feeds and modulator_fed_before."""
+        raise NotImplementedError("this bridge cannot add a vocoder")
+
     def get_buses(self) -> list:
         """[{bus_id, name, gain_db, muted, plugins, inputs, feeds}]"""
         return []

@@ -492,6 +492,18 @@ class ArdourBridge(Bridge):
         out["tracks"] = _as_list(out.get("tracks")) or []
         return out
 
+    def add_vocoder(self, track_id: str, modulator_id: str,
+                    plugin_id: Optional[str] = None) -> dict:
+        args = {"track_id": track_id, "modulator_id": modulator_id}
+        if plugin_id:
+            args["plugin_id"] = plugin_id
+        r = self._mutate("add_vocoder", args)
+        out = dict(r)
+        out["action_id"] = self._record_action(r)
+        for k in ("modulator_pins", "modulator_feeds", "modulator_fed_before"):
+            out[k] = _as_list(out.get(k)) or []
+        return out
+
     def get_buses(self) -> list:
         r = self._call("get_buses", {})
         return [_bus(b) for b in _as_list(r.get("buses")) or []]

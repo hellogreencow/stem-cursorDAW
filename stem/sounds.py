@@ -108,6 +108,11 @@ ROLE_PICKS = {
                                                  "at 1-5 kHz and nothing above: the robot/talkbox "
                                                  "colour; it is very wide, fold it to mono"),
     ],
+    "vocoder_carrier": [
+        (CALF_MONO, None, "two bright saws, filter open, full sustain (VOCODER_CARRIER): "
+                          "the harmonics a vocoder needs to form words"),
+        (ZYN, "Collection: 0034-Hard Saw.xiz", "thick detuned saw stack if Calf is missing"),
+    ],
     "pitch_riser": [
         (CALF_MONO, None, "saw that glides (add_riser sets legato + portamento)"),
     ],
@@ -125,6 +130,21 @@ FRENCH_BASS = {
     "EG1 Sustain": 0.18, "EG1 Release": 60, "Vel->Filter": 0.6, "Vel->Amp": 0.4,
     "Legato Mode": 0, "Portamento": 1, "Volume": 0.6,
     "EG2 Attack": 1, "EG2 Decay": 300, "EG2 Sustain": 0.8, "Release": 50,
+    "LFO1->Pitch": 0,
+}
+
+
+#: Calf Monosynth as a vocoder carrier: a vocoder can only shape harmonics
+#: the carrier has, so two saws slightly detuned, the low-pass wide open, no
+#: filter envelope, full sustain, a short glide between legato notes for the
+#: robotic slur. Set with set_plugin_parameter on plugin 0 like FRENCH_BASS.
+VOCODER_CARRIER = {
+    "Osc1 Wave": 0, "Osc2 Wave": 0, "Osc2 Transpose": 0, "O1<>2 Detune": 9,
+    "O1<>2 Mix": 0.5, "Filter": 0, "Cutoff": 12000, "Resonance": 0.7,
+    "Env->Cutoff": 0, "Env->Res": 0, "EG1 Attack": 1, "EG1 Decay": 100,
+    "EG1 Sustain": 1.0, "EG1 Release": 60, "Vel->Filter": 0, "Vel->Amp": 0.2,
+    "Legato Mode": 0, "Portamento": 30, "Volume": 0.5,
+    "EG2 Attack": 2, "EG2 Decay": 100, "EG2 Sustain": 1.0, "Release": 60,
     "LFO1->Pitch": 0,
 }
 

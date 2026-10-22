@@ -853,6 +853,12 @@ local function mkport(owner, dir, i)
   p.connected_to = function(self, other)
     return (CONN[p.name()] or {})[other] == true
   end
+  -- Port:connected (): anything connected to it, either direction
+  p.connected = function()
+    if next(CONN[p.name()] or {}) then return true end
+    for _, ins in pairs(CONN) do if ins[p.name()] then return true end end
+    return false
+  end
   return p
 end
 local function mkio(owner, dir, n)
@@ -867,6 +873,8 @@ local function mkio(owner, dir, n)
       return 0
     end,
     physically_connected = function() return true end,
+    isnil = function() return false end,
+    name = function() return owner:name() end,
   }
 end
 -- the input port names a route's outputs feed, by route name
@@ -953,6 +961,23 @@ local ALL_EFFECTS = {
       { "Release Time", 0.001, 1, 0.01, log=true },
       { "True Peak", 0, 1, 0, toggle=true, int=true },
   } },
+  -- four audio inputs: in_l/in_r (carrier), sidechain/sidechain2 (modulator),
+  -- the last two not flagged as side-chain pins (calf-plugins 0.90.9, read
+  -- live 2026-10-22), so Ardour leaves them unmapped until Stem maps them
+  { uri = "http://calf.sourceforge.net/plugins/Vocoder", name = "Calf Vocoder", audio_in = 4, params = {
+      { "Bypass", 0, 1, 0, toggle=true },
+      { "Carrier In", 0.015625, 64, 1 },
+      { "Modulator In", 0.015625, 64, 1 },
+      { "Out", 0.015625, 64, 1 },
+      { "Carrier", 0, 16, 0 },
+      { "Modulator", 0, 16, 0 },
+      { "Processed", 1.5849e-05, 16, 1 },
+      { "Isolation", 2, 9, 4 },
+      { "Bands", 0, 4, 2, int=true },
+      { "High-Q", 0, 1, 0, toggle=true },
+      { "Attack", 0.1, 500, 5, log=true },
+      { "Release", 0.1, 5000, 50, log=true },
+  } },
   { uri = "http://zynaddsubfx.sourceforge.net/fx#Distortion", name = "ZynDistortion", params = {
       { "L/R Cross", 0, 127, 35, int=true },
       { "Drive", 0, 127, 56, int=true },
@@ -1005,8 +1030,34 @@ local function mkfxproc(spec)
                          logarithmic = q.logarithmic, toggled = q.toggled,
                          integer_step = q.integer_step, enumeration = false } }
     end }
+  local INVALID = 4294967295
+  local pin_map = {}   -- plugin input pin -> buffer index
   local pi = { isnil = function() return false end,
     plugin = function() return pl end,
+    -- what live 8.12/9.8 have for a 4-input plugin (2026-10-22): the
+    -- channels the route delivers at the plugin, its side-chain IO
+    -- (Route:add_sidechain), and a ChanMapping per instance; set_input_map
+    -- quietly ignores a pin mapped to a buffer that does not exist
+    input_streams = function()
+      local n = p._route and p._route._channels() or 2
+      return { n_audio = function() return n end }
+    end,
+    sidechain_input = function() return p._sc or nilptr() end,
+    input_map = function(self, inst)
+      local m = {}
+      for k, v in pairs(pin_map) do m[k] = v end
+      return { get = function(_, dt, i) return m[i] or INVALID end,
+               set = function(_, dt, i, b) m[i] = b end, _m = m }
+    end,
+    set_input_map = function(self, inst, cm)
+      rec("PluginInsert:set_input_map")
+      local n = (p._route and p._route._channels() or 2)
+                + (p._sc and p._sc:n_ports():n_audio() or 0)
+      for k, v in pairs(cm._m) do
+        if v ~= INVALID and v >= n then return end
+      end
+      pin_map = cm._m
+    end,
     to_automatable = function() return {
       automation_control = function(self, param, create)
         local q = by_cid(param.cid)
@@ -1018,6 +1069,9 @@ local function mkfxproc(spec)
   p.to_insert = function() return pi end
   p.to_plugininsert = function() return pi end
   p.sameinstance = function(self, o) return o == p end
+  p._init_map = function(nch)
+    for i = 0, math.min(nch, spec.audio_in or 2) - 1 do pin_map[i] = i end
+  end
   make_stateful(p)
   return p
 end
@@ -1063,8 +1117,20 @@ local function mkroute(name, kind, instrument_uri, no_panner, strict_io)
     -- (index -1, as the bridge's add_effect asks); an instrument replaces the slot
     add_processor_by_index=function(self, p, idx, err, act)
        rec("add_processor")
-       if p._effect then fx[#fx+1] = p else inst = p end
+       if p._effect then
+         fx[#fx+1] = p
+         p._route = route
+         if p._init_map then p._init_map(route._channels()) end
+       else inst = p end
        return 0 end,
+    -- Route::add_sidechain (proc): a one-port side-chain IO named like live
+    -- ("SC Carrier/Calf Vocoder 1/audio_in 1")
+    add_sidechain=function(self, p)
+       rec("Route:add_sidechain")
+       if not p._effect then return false end
+       local owner = { name = function() return "SC " .. name .. "/" .. p.display_name() .. " 1" end }
+       p._sc = mkio(owner, "in", 1)
+       return true end,
     remove_processor=function(self, p, err, lock)
        rec("remove_processor")
        if inst == p then inst = nil return 0 end
@@ -1117,6 +1183,12 @@ local function mkroute(name, kind, instrument_uri, no_panner, strict_io)
   route._get_state = function() return {} end
   route._set_state = function() end
   route._instrument = function() return inst or nilptr() end
+  -- audio channels at the end of the chain: the instrument's (2) on a MIDI
+  -- track, else the track's inputs
+  route._channels = function()
+    if kind == "midi" then return inst and 2 or 0 end
+    return route._in:n_ports():n_audio()
+  end
   make_stateful(route)
   route._in = mkio(route, "in", (kind == "midi") and 0 or 2)
   -- strict I/O: an unflagged instrument (audio inputs) on a MIDI track gets

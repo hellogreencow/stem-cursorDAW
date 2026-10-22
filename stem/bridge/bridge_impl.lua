@@ -4347,6 +4347,153 @@ function handlers.add_effect (args)
              plugin = s, preset = preset_loaded and args.preset or nil }
 end
 
+-- ======================================================================
+-- Vocoder: a carrier synth "talks" with a modulator track's audio.
+--
+-- LIVE (2026-10-22, 8.12 and 9.8): Calf Vocoder has four audio inputs:
+-- in_l/in_r (the carrier) and sidechain/sidechain2 (the modulator), the
+-- last two not flagged as side-chain pins, so Ardour maps only the first
+-- two and leaves the modulator pins on silence (the vocoder then plays
+-- nothing). Route:add_sidechain (proc) gives the insert a one-port
+-- side-chain IO; its buffer comes after the channels the route delivers at
+-- that point (ins:input_streams ()), so a stereo synth's side-chain is
+-- buffer 2 but a mono audio track's is buffer 1, and set_input_map silently
+-- refuses a pin mapped to a buffer that does not exist. The modulator
+-- track's outputs are moved from wherever they went (normally the Master,
+-- where the bare voice would be heard) onto that side-chain port.
+local VOCODER_URIS = { "http://calf.sourceforge.net/plugins/Vocoder" }
+
+local function vocoder_info (wanted)
+    for info in ARDOUR.LuaAPI.list_plugins ():iter () do
+        if wanted and wanted ~= "" then
+            if info.unique_id == wanted or info.name == wanted then return info end
+        else
+            for _, u in ipairs (VOCODER_URIS) do
+                if info.unique_id == u then return info end
+            end
+        end
+    end
+    return nil
+end
+
+local function vocoder_pins (ins)
+    local dt = ARDOUR.DataType ("audio")
+    local m = ins:input_map (0)
+    local out = {}
+    for i = 0, 3 do
+        local b = m:get (dt, i)
+        out[#out + 1] = (b ~= nil and b < 4294967295) and b or -1
+    end
+    return out
+end
+
+function handlers.add_vocoder (args)
+    local car = find_route (args.track_id)
+    if not car or car:isnil () then fail ("no such track: " .. tostring (args.track_id)) end
+    local mod = find_route (args.modulator_id)
+    if not mod or mod:isnil () then fail ("no such modulator track: " .. tostring (args.modulator_id)) end
+    if car:is_master () or mod:is_master () then fail ("the Master cannot be a vocoder's carrier or modulator") end
+    if object_key (car) == object_key (mod) then fail ("the carrier and the modulator must be different tracks") end
+    local n_mod = mod:output ():n_ports ():n_audio ()
+    if n_mod == 0 then fail (mod:name () .. " has no audio outputs to feed the vocoder") end
+    local info = vocoder_info (args.plugin_id)
+    if not info then
+        fail ("no vocoder plugin is installed (Calf Vocoder, from Debian's calf-plugins, takes a carrier and a modulator)")
+    end
+    assert_no_open_command ()
+
+    local proc = ARDOUR.LuaAPI.new_plugin (Session, info.unique_id, info.type, "")
+    if not proc or proc:isnil () then fail ("Ardour could not load " .. info.name) end
+    local rv = car:add_processor_by_index (proc, -1, nil, true)
+    if rv ~= 0 then fail ("Ardour refused to add " .. info.name .. " (" .. tostring (rv) .. ")") end
+    local ins = proc:to_insert ()
+    local saved = output_targets (mod)
+    local key, mkey = object_key (car), object_key (mod)
+
+    local function undo_now ()
+        local m = route_by_key (mkey)
+        if m then restore_outputs (m, saved) end
+        local r = route_by_key (key)
+        if r then r:remove_processor (proc, nil, true) end
+    end
+
+    local ok, err = pcall (function ()
+        if not car:add_sidechain (proc) then error ("Ardour refused a side-chain input on " .. info.name) end
+        local sc = ins:sidechain_input ()
+        if not sc or sc:isnil () or sc:n_ports ():n_audio () < 1 then
+            error ("the side-chain input of " .. info.name .. " has no audio port")
+        end
+        local n = ins:input_streams ():n_audio ()
+        if n == 0 then
+            error (car:name () .. " has no audio to vocode (a MIDI track needs an instrument first)")
+        end
+        local dt = ARDOUR.DataType ("audio")
+        local m = ins:input_map (0)
+        if n == 1 then m:set (dt, 1, 0) end     -- a mono carrier feeds both carrier pins
+        m:set (dt, 2, n); m:set (dt, 3, n)
+        ins:set_input_map (0, m)
+        local pins = vocoder_pins (ins)
+        if pins[3] ~= n or pins[4] ~= n then
+            error ("Ardour did not map the modulator pins to the side-chain (pins "
+                   .. table.concat (pins, ",") .. ", side-chain buffer " .. n .. ")")
+        end
+        local o = mod:output ()
+        o:disconnect_all (nil)
+        local scp = sc:audio (0):name ()
+        for i = 0, n_mod - 1 do
+            local c = o:audio (i):connect (scp)
+            if c ~= 0 then error ("Ardour refused to connect " .. mod:name () .. " to the side-chain") end
+        end
+        if not sc:audio (0):connected () then error ("the side-chain port reads unconnected") end
+    end)
+    if not ok then
+        undo_now ()
+        fail ("add_vocoder: " .. tostring (err))
+    end
+
+    local index
+    for i, p in ipairs (route_plugin_list (car)) do
+        if p:sameinstance (proc) then index = i - 1 end
+    end
+    local label = "vocoder on " .. tostring (args.track_id) .. " from " .. tostring (args.modulator_id)
+    local action_id = journal_push (label, {
+        check = function ()
+            local r = route_by_key (key)
+            if not r then return false, "the carrier track is gone" end
+            for _, p in ipairs (route_plugin_list (r)) do
+                if p:sameinstance (proc) then return true end
+            end
+            return false, "that vocoder is no longer on the track"
+        end,
+        inverse = undo_now,
+    })
+    local sc = ins:sidechain_input ()
+    return {
+        ok = true, action_id = action_id, undoable = true,
+        track_id = args.track_id, modulator_id = args.modulator_id,
+        plugin = plugin_summary (car, proc, index, false),
+        sidechain_port = sc:audio (0):name (),
+        modulator_pins = vocoder_pins (ins),
+        modulator_feeds = (function ()
+            local f = feeds (mod)
+            if mod:output ():audio (0):connected_to (sc:audio (0):name ()) then
+                f[#f + 1] = sc:name ()
+            end
+            return f
+        end) (),
+        modulator_fed_before = (function ()
+            local names, seen = {}, {}
+            for i = 0, n_mod - 1 do
+                for _, pn in ipairs (saved[i] or {}) do
+                    local rn = pn:match ("^(.*)/[^/]*$") or pn
+                    if not seen[rn] then seen[rn] = true; names[#names + 1] = rn end
+                end
+            end
+            return names
+        end) (),
+    }
+end
+
 function handlers.set_plugin_parameter (args)
     local route = find_route (args.track_id)
     if not route or route:isnil () then fail ("no such track: " .. tostring (args.track_id)) end

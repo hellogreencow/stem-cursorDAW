@@ -78,7 +78,16 @@ def _needed_end_new(n, bpb: float = BEATS_PER_BAR) -> float:
 #: effect plugins the mock session "has installed": the ones Stem's mixing
 #: tools reach for on a Debian/Ubuntu Ardour (calf-plugins, x42-plugins,
 #: dragonfly-reverb) plus Ardour's own, with their real parameter ranges
+VOCODER_URI = "http://calf.sourceforge.net/plugins/Vocoder"
 MOCK_EFFECTS = {
+    VOCODER_URI: {
+        "name": "Calf Vocoder", "creator": "Calf Studio Gear", "category": "Filter Plugin",
+        "params": [("Bands", 0.0, 4.0, 2.0, False), ("High-Q", 0.0, 1.0, 0.0, False),
+                   ("Attack", 0.1, 500.0, 5.0, True), ("Release", 0.1, 5000.0, 50.0, True),
+                   ("Isolation", 2.0, 9.0, 4.0, False), ("Carrier In", 0.015625, 64.0, 1.0, False),
+                   ("Modulator In", 0.015625, 64.0, 1.0, False), ("Out", 0.015625, 64.0, 1.0, False),
+                   ("Carrier", 0.0, 16.0, 0.0, False), ("Modulator", 0.0, 16.0, 0.0, False),
+                   ("Processed", 1.5849e-05, 16.0, 1.0, False)]},
     "http://calf.sourceforge.net/plugins/Filter": {
         "name": "Calf Filter", "creator": "Calf Studio Gear", "category": "Filter Plugin",
         "params": [("Frequency", 10.0, 20000.0, 2000.0, True), ("Resonance", 0.707, 32.0, 0.707, False),
@@ -960,6 +969,35 @@ class MockBridge(Bridge):
         return {"action_id": action_id, "track_id": track_id,
                 "plugin": self._plugin_entry(entry, len(plugins) - 1, True),
                 "preset": preset}
+
+    def add_vocoder(self, track_id: str, modulator_id: str,
+                    plugin_id: Optional[str] = None) -> dict:
+        """Mirrors the Lua add_vocoder handler: the vocoder goes after the
+        carrier's plugins and the modulator's output moves onto its
+        side-chain (it feeds nothing else). One undo step."""
+        routes = self._routes()
+        if track_id not in routes:
+            raise KeyError(f"no such track: {track_id}")
+        if modulator_id not in routes:
+            raise KeyError(f"no such modulator track: {modulator_id}")
+        if "Master" in (track_id, modulator_id):
+            raise ValueError("the Master cannot be a vocoder's carrier or modulator")
+        if track_id == modulator_id:
+            raise ValueError("the carrier and the modulator must be different tracks")
+        uri = plugin_id or VOCODER_URI
+        if uri not in MOCK_EFFECTS:
+            raise ValueError("no vocoder plugin is installed")
+        mod = routes[modulator_id]
+        before = list(mod.output or ["Master"])
+        r = self.add_effect(track_id, uri)   # takes the one checkpoint
+        entry = routes[track_id].plugins[-1]
+        port = f"SC {track_id}/{entry['name']} 1/audio_in 1"
+        entry["sidechain"] = modulator_id
+        mod.output = [port.rsplit("/", 1)[0]]
+        return {"action_id": r["action_id"], "track_id": track_id,
+                "modulator_id": modulator_id, "plugin": r["plugin"],
+                "sidechain_port": port, "modulator_pins": [0, 1, 2, 2],
+                "modulator_feeds": list(mod.output), "modulator_fed_before": before}
 
     def get_plugins(self, track_id: str, plugin=None,
                     parameters: bool = False) -> dict:
