@@ -1184,6 +1184,96 @@ per candidate, exported solo; level of a band relative to the whole file.
 The style guide now hands the ePiano pick those two settings. The zyn presets
 are brighter but sustain like an FM piano; they stay alternatives.
 
+## Vocoder robot lead, and replace dedupe, live (2026-10-22)
+
+Fresh Debian chroots again: stock Ardour 8.12 (trixie) and 9.8 (forky),
+headless, Dummy backend, the "Heavy drop" plugin packages, **no lv2-dev**,
+`python -m stem.kits install`. Exports with a 32-bit float preset (no
+normalising), so levels compare.
+
+**Side-chain routing from Lua works on both versions.** Calf Vocoder has four
+audio inputs: `in_l`/`in_r` (carrier) and `sidechain`/`sidechain2`
+(modulator), the last two not flagged as side-chain pins, so Ardour maps only
+the first two and the vocoder plays silence. What the bridge does:
+- `Route:add_sidechain (proc)` gives the insert a one-port side-chain IO
+  (`SC Carrier/Calf Vocoder 1/audio_in 1`); `PluginInsert:add_sidechain` is
+  not bound.
+- `ins:input_map (0)` / `ChanMapping:set (DataType ("audio"), pin, buffer)` /
+  `ins:set_input_map (0, map)` map pins 2 and 3 to the side-chain buffer. That
+  buffer comes after the channels the route delivers at the plugin
+  (`ins:input_streams ()`): 2 after a stereo synth, but 1 on a mono audio
+  track. `set_input_map` silently ignores a pin mapped to a buffer that does
+  not exist. The first probe hit that: a mono carrier, pins mapped to 2, and
+  the modulator meter read 0. With the right index it read 0.90.
+- The modulator track's outputs are disconnected and connected to the
+  side-chain port, so the dry voice is no longer heard on the Master.
+- A raw probe (9.8, a 110 Hz saw carrier and a two-word voice) proved it:
+  carrier alone through the vocoder was digital silence; with the voice on the
+  side-chain, the output followed the voice's syllables and was silent where
+  the saw kept playing without voice.
+
+**The tools, live** (`live/voc_scen2.py`, 38 calls, 0 errors on each version):
+- A Calf Monosynth carrier set with `VOCODER_CARRIER`, a 2-bar melody (A3-E4).
+- `render_robot_voice("feel the mu-sic to-nite ...", follow_track=Carrier)`:
+  12 syllables placed on the 12 note onsets.
+- `add_vocoder`: pins read back `0,1,2,2`, the voice feeds only the
+  side-chain, and the voice no longer feeds the Master.
+- Measured on the exports, identical on 8.12 and 9.8 (difference -118 dB):
+
+| check | robot | talkbox | choir |
+|---|---|---|---|
+| syllable spectrum matches the voice's (same / other syllable) | 0.44 / -0.08 | 0.24 / -0.05 | 0.23 / -0.05 |
+| syllables at the written note's pitch | 11/12 | 10/12 | 11/12 |
+| RMS / peak (dry carrier -11.9 dB) | -12.8 / -1.7 | -11.0 / +0.3 at Out 0.6 | -12.6 / -2.1 |
+
+  The talkbox character's Out is now 0.5. "Spectrum matches" is the per-syllable
+  correlation of (vocoded minus dry carrier) with the voice's own spectrum,
+  both taken relative to their average over all syllables, in 16 log bands
+  from 200 Hz to 8 kHz.
+- **Register matters.** The same phrase an octave higher (A4-E5) matched only
+  0.28 against -0.06, and the syllables spread over 20 dB instead of 12: the
+  carrier's harmonics are too far apart for the first formant. So
+  `add_vocoder` warns when the carrier's median note is above E4.
+- Out at 1.0 ran 8 dB over the dry carrier with peaks at +7 dBFS. Each
+  character now sets Out to bring the level back.
+- Undo of `add_vocoder`: the vocoder is gone and the voice feeds the Master
+  again; re-adding works. A MIDI track with no instrument is refused as a
+  carrier (no audio to vocode); this was found in the mock, not run live.
+- **Save:** the session file holds the side-chain IO with its connections to
+  the voice and the input map (pins 2, 3 to buffer 2) on both versions.
+  Reopening was **not** verified: the headless reopen stops at a dialog and
+  then at the engine dialog, which this harness does not click through.
+
+**v3 of the proof track** (`examples/deep_house_track.py`): 147 calls, 0
+errors on both versions.
+- The robot lead in the second half of the drop is now the vocoder: the
+  motif an octave down on the carrier, saying "we can feel the music taking
+  over now" four times, 44 syllables.
+- Lead stem (9.8, voice unmuted): silent before beat 224. Its envelope
+  follows the voice at 0.70 correlation (eighth-beat frames). Syllable
+  spectrum match 0.53 against -0.05. 8.12 and 9.8 match to -118 dB.
+- With the voice track muted, the lead stem was digital silence.
+- MP3 at 256k (`/home/user/tab/files/stem_deep_house_v3.mp3`, 2:39):
+
+| LUFS | Intro | Groove | Break | Build | Drop | Drop 2nd half | Outro |
+|---|---|---|---|---|---|---|---|
+| v3 | -16.8 | -14.3 | -19.6 | -15.0 | -11.6 | -11.3 | -15.8 |
+| v2 | -16.9 | -14.4 | -19.8 | -15.1 | -11.8 | -11.8 | -16.0 |
+
+  True peak -1.1 dBTP (v2 -1.2). The drop hits at 1:34 and the vocoder at
+  1:50. Nothing was listened to.
+
+**replace_midi_notes dedupe**, live on both versions (`live/dedupe_live.py`):
+- Kicks at 0, 3.5 and a humanized 4.01. Replacing [3.25, 3.75) with a kick
+  at 4.0 left 0 and 4.0, with `replaced_near_onset: 1`. Before, there were
+  two kicks 19 ticks apart. Undo brought back all three.
+- `edit_midi_notes` moving 3.5 onto 4.0 did the same and reported it.
+- Two stacked identical notes, one edited to velocity 50: both stay.
+- Found live only: each `note_list ()` walk hands out new NotePtr wrappers,
+  so the first version, which keyed "notes this call mentions" by note object,
+  deleted the kept copy. The Lua mock reuses its note tables and could not
+  show it. Notes are now matched by value.
+
 ## Limits
 
 - Debian's builds, not the ardour.org binaries.

@@ -239,3 +239,17 @@ Phase 0/1 build lives in this repo (~/Desktop/stem), agent-first as planned:
   8.x a new region's blank bounce now reads the range it covers (LIVE_ARDOUR.md).
   Still open: add_marker takes seconds; one meter from the start; sends
   unreported; replace_midi_notes doesn't de-duplicate
+- ✅ (2026-10-22) A real vocoder. `render_robot_voice` renders a robot voice from
+  words with Stem's own formant synth, timed to a lead's notes. `add_vocoder`
+  puts Calf Vocoder on a carrier synth and feeds the voice into its side-chain
+  from Lua: `Route:add_sidechain`, then the modulator pins mapped to the
+  side-chain buffer. Checked on 8.12 and 9.8 from exports: the output takes
+  the carrier's pitch and the voice's syllables, and the words come out
+  clearer with the carrier an octave lower (A3-E4). The proof track's drop
+  now has a vocoder lead (v3). replace_midi_notes now replaces a note just
+  outside its range that a new note lands on, as inserts do, and keeps notes
+  written back unchanged (stacked copies). The live run found that note
+  objects can't be matched by identity (LIVE_ARDOUR.md). Still open: reopening
+  a saved vocoder session not verified headless; add_marker takes seconds; one
+  meter from the start; sends unreported; chords still use the stock zyn Hard
+  Saw
