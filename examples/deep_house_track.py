@@ -1,4 +1,4 @@
-"""The deep house proof track, v2 (2026-10-20): the same intro and groove,
+"""The deep house proof track, v3 (2026-10-22; v2 2026-10-20): the same intro and groove,
 then a heavy, French house build and drop, as the Stem tool calls that made it.
 
 Run against a live Ardour 8.12 or 9.8 session with the Stem bridge loaded and the
@@ -12,8 +12,8 @@ Drop 16 (a robot lead joins for the second 8; v3: a real vocoder saying
 words Stem rendered itself, when Calf Vocoder is installed), Outro 16. Every musical and
 mixing decision goes through a tool, including the music bus, the pump, the
 drive, the riser and the master chain; the only things outside Stem are
-Ardour's export and the MP3 encode. Measured (LIVE_ARDOUR.md): groove -14.4
-LUFS, breakdown -19.8, drop -11.8, true peak -1.2 dBTP after MP3.
+Ardour's export and the MP3 encode. Measured on v3 (LIVE_ARDOUR.md): groove
+-14.3 LUFS, breakdown -19.6, drop -11.6, true peak -1.1 dBTP after MP3.
 """
 import json
 
