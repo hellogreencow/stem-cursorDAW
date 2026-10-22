@@ -320,6 +320,8 @@ class ArdourBridge(Bridge):
         # tails nudged a hair past their region's end are trimmed there rather
         # than growing the region a bar (see the Lua handler)
         self.last_replace = {"tails_trimmed": int(r.get("tails_trimmed") or 0),
+                             "replaced_same_onset": int(r.get("replaced_same_onset") or 0),
+                             "replaced_near_onset": int(r.get("replaced_near_onset") or 0),
                              **_hidden_source_fields(r)}
         return self._record_action(r)
 

@@ -397,15 +397,42 @@ class MockBridge(Bridge):
         unchanged = {}
         for n in removed:
             unchanged[key(n)] = unchanged.get(key(n), 0) + 1
-        changed = []
+        changed, written_back = [], []
         for n in incoming:
             if unchanged.get(key(n)):
                 unchanged[key(n)] -= 1
+                written_back.append(n)
             else:
                 changed.append(n)
+        # new notes are checked against what is there, the way inserts are
+        # (as the live bridge): a note outside the range on the same pitch
+        # within NEAR_ONSET_TICKS of a new one is the same hit and goes. The
+        # call's own notes are written as given, and notes it writes back
+        # unchanged stay (an edit to one of two stacked copies keeps the other).
+        def onset(n):
+            return (n.pitch, round(n.start_beat * 1920))
+        by_pitch = {}
+        for n in changed:
+            by_pitch.setdefault(n.pitch, []).append(round(n.start_beat * 1920))
+        exact = near = 0
+
+        def survives(n):
+            nonlocal exact, near
+            p, t = onset(n)
+            d = min((abs(t - u) for u in by_pitch.get(p, [])), default=None)
+            if d is None or d > NEAR_ONSET_TICKS:
+                return True
+            if d == 0:
+                exact += 1
+            else:
+                near += 1
+            return False
+        kept = [n for n in kept if survives(n)]
+        incoming = written_back + changed
         self.notes[track_id] = kept + incoming
         hidden = {k: v for k, v in self._room_past_hidden(track_id, changed).items() if v}
-        self.last_replace = {"tails_trimmed": self._trim_tails(track_id, changed), **hidden}
+        self.last_replace = {"tails_trimmed": self._trim_tails(track_id, changed), **hidden,
+                             "replaced_same_onset": exact, "replaced_near_onset": near}
         return action_id
 
     def set_tempo(self, bpm: float) -> str:

@@ -394,6 +394,17 @@ def _insert(ctx, track_id, notes, start_beat=None):
     else:
         action_id = ctx.bridge.insert_midi_notes(track_id, notes, start_beat)
     info = getattr(ctx.bridge, "last_insert", None) or {}
+    extra = dedupe_report(info)
+    extra.update(tail_trim_report(info))
+    return action_id, extra
+
+
+def dedupe_report(info) -> dict:
+    """Fields for a tool result when new notes replaced notes already there
+    (same pitch at, or within 0.02 beats of, the same start) or repeated each
+    other in one call (insert_midi_notes and replace_midi_notes both apply
+    this rule)."""
+    info = info or {}
     replaced = int(info.get("replaced_same_onset") or 0)
     near = int(info.get("replaced_near_onset") or 0)
     in_call = int(info.get("duplicates_in_call") or 0)
@@ -414,8 +425,7 @@ def _insert(ctx, track_id, notes, start_beat=None):
                          "start and were written once")
         extra["note"] = ("; ".join(parts) + ". Two identical notes at once would sound as "
                          "one louder hit, so nothing is doubled.")
-    extra.update(tail_trim_report(info))
-    return action_id, extra
+    return extra
 
 
 def tail_trim_report(info) -> dict:

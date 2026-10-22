@@ -3568,6 +3568,63 @@ function handlers.replace_midi_notes (args)
         end
         grp.values, grp.src = keep_values, keep_src
     end
+    -- What is left in each group is new (or changed) notes. They are checked
+    -- against what the region already plays, the way inserts are (see
+    -- same_onset_removals): a note there at the same pitch within
+    -- NEAR_ONSET_TICKS, outside the range, is the same hit and is replaced
+    -- in the same diff. Before this, a quantize or a
+    -- move onto a hit just past the replace window (its edges sit in gaps, so
+    -- a humanized neighbour can be outside it) sounded the note twice. Only
+    -- the group's own region is looked at, and only notes Ardour plays: a
+    -- stacked region's notes and notes buried under an opaque region stay.
+    -- The notes of the call itself are written as given, and notes it writes
+    -- back unchanged stay even under a new note of the same pitch: a user
+    -- may have pasted a layer on purpose, and an edit to one copy of two
+    -- stacked notes must leave the other.
+    local rep_same, rep_near = 0, 0
+    for _, grp in ipairs (groups) do
+        if #grp.src > 0 then
+            local wanted = {}
+            for _, v in ipairs (grp.src) do
+                wanted[v.pitch] = wanted[v.pitch] or {}
+                table.insert (wanted[v.pitch], v.start)
+            end
+            local g = grp.g
+            -- notes in the range: removed, or written back unchanged (the
+            -- caller keeps them); either way not a neighbour to replace.
+            -- Counted by value, not by object: LIVE (8.12 and 9.8,
+            -- 2026-10-22) each note_list () walk hands out new NotePtr
+            -- wrappers, so a table keyed by the note object never matched,
+            -- and the kept copy of two stacked identical notes was replaced
+            -- by the edited one.
+            local mentioned = {}
+            for _, n in ipairs (removals[g] or {}) do
+                local k = value_key (note_value (n))
+                mentioned[k] = (mentioned[k] or 0) + 1
+            end
+            local mm = region_model (g.mr)
+            if mm then
+                for note in ARDOUR.LuaAPI.note_list (mm):iter () do
+                    local v = note_value (note)
+                    local best = nil
+                    for _, t in ipairs (wanted[v.pitch] or {}) do
+                        local d = math.abs (t - v.start)
+                        if d <= NEAR_ONSET_TICKS and (best == nil or d < best) then best = d end
+                    end
+                    local abs = v.start + g.frame.offset
+                    local k = value_key (v)
+                    if best and (mentioned[k] or 0) > 0 then
+                        mentioned[k] = mentioned[k] - 1
+                    elseif best and in_frame (g.frame, v.start)
+                       and note_heard (A, g, abs, abs + v.length) then
+                        removals[g] = removals[g] or {}
+                        table.insert (removals[g], note)
+                        if best == 0 then rep_same = rep_same + 1 else rep_near = rep_near + 1 end
+                    end
+                end
+            end
+        end
+    end
     -- after the unchanged notes are taken out, so a note written back as it
     -- was is never trimmed
     local trimmed = trim_all_tails (groups, args.track_id, "replace_midi_notes")
@@ -3592,7 +3649,9 @@ function handlers.replace_midi_notes (args)
     local entry, removed = apply_groups ("replace notes", mt, groups, removals)
     local action_id = journal_push ("replace notes", entry)
     local starts, verified = summary (groups)
-    return { ok = true, removed = removed, added = #values - kept, unchanged = kept,
+    return { ok = true, removed = removed, added = #values - kept,
+             unchanged = kept, replaced_same_onset = rep_same,
+             replaced_near_onset = rep_near,
              hidden_left = kept_hidden, tails_trimmed = trimmed,
              new_region_past_hidden = hid.new_regions, tails_cut_at_hidden = hid.tails_cut,
              action_id = action_id, undoable = true,
