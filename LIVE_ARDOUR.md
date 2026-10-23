@@ -1364,6 +1364,44 @@ default without someone listening. **Hard Saw stays the default.** Still open:
 widen the stack (two detuned copies panned apart, or chorus settings that keep
 the top), then compare again.
 
+## Moombahton / Diplo vibe, live (2026-10-23)
+
+**Run** (`examples/diplo_vibe_track.py` through `live/replay_diplo.py`, fresh session `diplo9c`, stock
+Ardour 9.8, Dummy backend, the Debian LV2s from "Heavy drop", `python -m stem.kits install`). 169 tool
+calls. Three first-run calls failed and the script was fixed: `add_drive amount="light"` (the amounts are
+warm, gritty, heavy and broken), Calf Filter Resonance 0.7 (it runs from 0.707), and `set_track_gain` on the
+riser's Glide track, whose fader `add_riser` already automates. 8.12 was not run this time.
+
+- **`get_style_guide("diplo")`** resolves to moombahton and picks the Stem Moombahton Kit, Calf Monosynth for
+  the 808 and the pluck, zyn Hard Saw for the stabs, nothing missing.
+- **808 slides (fingered legato, Calf "Legato Mode" 3).** Measured from the 808's own export: G1 (50 Hz) to
+  G2 (97.5 Hz) on beat 2, and back down through 90 and 60 Hz to 50 Hz at beat 3, about 0.1 s each. Notes
+  that do not overlap retrigger with no slide.
+- **808 level.** At Volume 0.7 the 808 alone was -6.9 LUFS against -15.2 for the kit, and the whole verse sat
+  -8.3 LUFS with nothing above 300 Hz. BASS_808 now uses Volume 0.35.
+- **Vocal chops** import as stereo audio tracks at the first syllable's beat. In the drop the chop sits
+  -18.5 LUFS on its own against -15.2 for the drums, with nearly all its energy at 300 Hz-3 kHz. The
+  "hey!" (5 layers) shows in the 300 Hz-3 kHz band on beat 79, where the roll has stopped. The half beat
+  of air before the drop is -38 dB in that band.
+- **Final mix** (master chain on; the limiter's input gain is automated to 9 dB in the drops and 3.5 dB in
+  the breakdown):
+
+| Section | LUFS | sub <100 Hz | 300 Hz-3 kHz | 3-10 kHz | side/mid <150 Hz |
+|---|---|---|---|---|---|
+| Intro | -15.1 | -19.4 | -2.9 | -10.3 | -40 dB |
+| Verse | -12.6 | -3.3 | -9.1 | -14.2 | -47 dB |
+| Build | -15.9 | -14.9 | -6.3 | -10.9 | -47 dB |
+| Drop | -10.5 | -4.1 | -6.6 | -14.8 | -48 dB |
+| Breakdown | -14.8 | -4.8 | -5.9 | -13.2 | -65 dB |
+| Drop 2 | -10.5 | -4.1 | -6.7 | -14.6 | -48 dB |
+| Outro | -15.2 | -8.0 | -8.6 | -12.2 | -37 dB |
+
+  The band columns are dB relative to each section's total. Before the master chain the mix peaks at
+  -1.2 dBFS, so nothing clips. The 256k MP3 measures -12.2 LUFS integrated with a true peak of -1.18 dBTP,
+  and audio-proof finds no silence over 0.4 s.
+- **Weak spots:** above 3 kHz the drops are dark (-15 dB), because the formant voice stops at 9 kHz and the
+  hats are moderate. The chop is a formant synth, not a singer. The stabs are a stock zyn preset.
+
 ## Limits
 
 - Debian's builds, not the ardour.org binaries.

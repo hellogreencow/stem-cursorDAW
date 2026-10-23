@@ -123,7 +123,7 @@ ROLE_PICKS = {
     "808": [
         (CALF_MONO, None, "sine 808 with a touch of triangle an octave up (so it reads on "
                           "small speakers), long decay, fingered legato + portamento so "
-                          "overlapping notes slide (BASS_808); add_drive light for grit"),
+                          "overlapping notes slide (BASS_808); add_drive warm for grit"),
         (ZYN, "Companion: 0054-Sub Phase Bass.xiz", "deep sub, no slides"),
     ],
     "pluck_lead": [
@@ -172,7 +172,9 @@ VOCODER_CARRIER = {
 #: (harmonics so the line reads on phones and laptops), filter open, long
 #: decay with some sustain, and fingered legato with a short portamento:
 #: only notes that overlap the next one slide into it (insert_bassline
-#: style 808_glide writes those overlaps). Set with set_plugin_parameter
+#: style 808_glide writes those overlaps). Measured live (9.8, 2026-10-23):
+#: the slides take about 0.1 s; at Volume 0.35 the 808 alone sits ~1 LU
+#: under the moombahton kit, at 0.7 it was 8 LU over it. Set with set_plugin_parameter
 #: on plugin 0 like FRENCH_BASS.
 BASS_808 = {
     "Osc1 Wave": 3, "Osc2 Wave": 4, "Osc2 Transpose": 12, "O1<>2 Detune": 0,
@@ -180,7 +182,7 @@ BASS_808 = {
     "Env->Cutoff": 0, "Env->Res": 0, "Env->Amp": 1, "EG2->Amp": 0,
     "EG1 Attack": 1, "EG1 Decay": 1500, "EG1 Sustain": 0.45, "EG1 Release": 90,
     "Key Follow": 0, "Vel->Filter": 0, "Vel->Amp": 0.25,
-    "Legato Mode": 3, "Portamento": 70, "Volume": 0.7, "LFO1->Pitch": 0,
+    "Legato Mode": 3, "Portamento": 110, "Volume": 0.35, "LFO1->Pitch": 0,
 }
 
 #: Calf Monosynth as a pluck lead: saw plus a square an octave up, a

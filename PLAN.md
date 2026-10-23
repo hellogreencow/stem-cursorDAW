@@ -266,3 +266,14 @@ Phase 0/1 build lives in this repo (~/Desktop/stem), agent-first as planned:
   written pitch with more body and beating than Hard Saw, but it is mono, so
   Hard Saw stays the default (LIVE_ARDOUR.md). Still open: a wide custom saw
   stack; one meter from the start; sends unreported
+- ✅ (2026-10-23) Moombahton, for "match Diplo's vibe": `get_style_guide` answers
+  "diplo", "major lazer", "jack u", "moombahton" and "dembow" with a moombahton
+  playbook. New grooves: `moombahton` (four on the floor under the dembow,
+  with tom turnarounds and fills), `dembow` and `moombahton_break` (half time).
+  New bass styles `808_glide` (slides written as overlaps) and `808_sub`. A
+  Stem Moombahton Kit with tuned synthesized toms and an air horn. The
+  `render_vocal_chop` tool: Stem's formant voice sings a hook in pitched,
+  gated syllables with scoops and falls, doubled wide (no samples). Proof:
+  `examples/diplo_vibe_track.py`, rendered on 9.8, with measurements in
+  LIVE_ARDOUR.md. Still open: a brighter chop (the formants stop at 9 kHz),
+  an 8.12 run of the moombahton track.

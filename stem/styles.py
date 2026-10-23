@@ -39,7 +39,7 @@ STYLES = {
             "bass": {"tool": "insert_bassline", "style": "808_glide", "octave": 1,
                      "setup": "create_midi_track with the Calf Monosynth and no preset, then "
                               "set_plugin_parameter plugin 0 for each BASS_808 value "
-                              "(sound_setup.bass); add_drive amount=light for grit",
+                              "(sound_setup.bass); add_drive amount=warm for grit",
                      "tip": "808_sub (no slides) in the verse, 808_glide in the drop; keep it "
                             "mono and pump it lightly (4-6 dB) from the kick"},
             "lead": {"tool": "insert_midi_notes",
