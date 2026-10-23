@@ -1342,6 +1342,28 @@ marker kept its beat (beat 24 at 14.4 s, beat 37.5 at 22.5 s), and `bar=11` adde
 at 100 landed on beat 40 (24.0 s). Undoing the marker, the tempo and the two
 markers put back exactly the 122 bpm positions and then removed them.
 
+## A custom saw stack for the chords, measured, not shipped (2026-10-23)
+
+Candidate: MDA JX10 (polyphonic, two saws) with `OSC Tune` 0.5 (unison),
+`OSC Fine` 0.56 (+12 cents), the filter wide open and no filter envelope. The same
+Am9 (A3 C4 E4 G4 B4) and a held A3 were exported against zyn "Hard Saw" (`saw_render.py`).
+
+| | JX10 stack | zyn Hard Saw |
+|---|---|---|
+| held A3: strongest peak | 219.6 Hz (written pitch) | 219-437 Hz |
+| chord energy under 200 Hz (dB of total) | -31 | -67 to -75 |
+| beating, 1-5 kHz envelope swing | 8.8 dB | 1.6-3.8 dB |
+| L/R correlation | 1.00 (mono) | 0.41-0.63 |
+
+The JX10 numbers matched to 0.1 dB on 8.12 and 9.8. Hard Saw's centroid and width
+changed between runs (745 Hz on one run, 1375-1853 Hz on others), so brightness was
+not compared. Calf Multi Chorus at its defaults widened the stack (L/R 0.60) but
+took everything above 2 kHz down by more than 30 dB. So the stack has body and
+movement but no width, and a mono chord bed for a French house drop is a worse
+default without someone listening. **Hard Saw stays the default.** Still open:
+widen the stack (two detuned copies panned apart, or chorus settings that keep
+the top), then compare again.
+
 ## Limits
 
 - Debian's builds, not the ardour.org binaries.

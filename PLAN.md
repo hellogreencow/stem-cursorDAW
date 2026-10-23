@@ -262,5 +262,7 @@ Phase 0/1 build lives in this repo (~/Desktop/stem), agent-first as planned:
   repaired in place (one undo), another voice = refused. Markers: Ardour
   keeps them in audio time, so they slid off their bars on a tempo change;
   `set_tempo` now keeps them on their beats, and `add_marker` takes a bar or
-  beat. Still open: one meter from the start; sends unreported; chords still
-  use the stock zyn Hard Saw
+  beat. A JX10 detuned saw stack for the chords was measured: it plays the
+  written pitch with more body and beating than Hard Saw, but it is mono, so
+  Hard Saw stays the default (LIVE_ARDOUR.md). Still open: a wide custom saw
+  stack; one meter from the start; sends unreported
