@@ -231,6 +231,21 @@ def write_wav(path: str, audio: np.ndarray, sr: int = SR) -> str:
     return path
 
 
+def write_wav_stereo(path: str, audio: np.ndarray, sr: int = SR) -> str:
+    """(n, 2) float audio -> a stereo 24-bit WAV."""
+    d = os.path.dirname(path)
+    if d:
+        os.makedirs(d, exist_ok=True)
+    pcm = np.clip(np.asarray(audio, dtype=float), -1.0, 1.0)
+    ints = (pcm.reshape(-1) * (2 ** 23 - 1)).astype("<i4")
+    with wave.open(path, "wb") as w:
+        w.setnchannels(2)
+        w.setsampwidth(3)
+        w.setframerate(sr)
+        w.writeframes(_pack24(ints))
+    return path
+
+
 def _pack24(ints):
     b = ints.astype("<i4").view(np.uint8).reshape(-1, 4)[:, :3]
     return b.tobytes()
@@ -257,4 +272,181 @@ def plan_syllables(syllables: Sequence[str], start_beat: float,
         l = rhythm[i % len(rhythm)]
         out.append((syl, pos, l * gate))
         pos += l
+    return out
+
+
+# ---------------------------------------------------------------- vocal chops
+#
+# The robot voice above buzzes at one pitch because a vocoder supplies the
+# melody. A vocal chop is the opposite: the voice itself sings the hook, in
+# short pitched syllables with scoops and falls (the pitched, chopped vocal
+# lead of moombahton and Major Lazer / Jack U style drops). Same formant
+# synthesizer, but the buzz follows a pitch curve, the formants are scaled
+# for a higher voice, a little breath rides on top, and the result is
+# doubled into a wide stereo pair.
+
+#: formant scale per voice: female formants sit ~15-20 % above male ones
+VOICE_FORMANTS = {"female": 1.17, "male": 1.0, "child": 1.3}
+
+
+def midi_hz(p: float) -> float:
+    return 440.0 * 2 ** ((p - 69) / 12.0)
+
+
+def _voiced_curve(f0: np.ndarray, f_start, f_end, phase0: float, scale: float,
+                  rng, breath: float = 0.06) -> Tuple[np.ndarray, float]:
+    """Buzz following the pitch curve f0 (Hz per sample), formants gliding
+    from f_start to f_end (scaled by `scale`), plus formant-shaped breath."""
+    n = len(f0)
+    if n <= 0:
+        return np.zeros(0), phase0
+    x = np.linspace(0.0, 1.0, n)
+    fm = [scale * (a + (b - a) * x) for a, b in zip(f_start, f_end)]
+    base = phase0 + np.cumsum(2 * math.pi * f0 / SR)
+    nh = int(9000 // max(60.0, float(np.min(f0))))
+    out = np.zeros(n)
+    for k in range(1, nh + 1):
+        fk = k * f0
+        a_k = sum(g / (1.0 + ((fk - F) / (bw * scale)) ** 2)
+                  for F, bw, g in zip(fm, (90.0, 110.0, 170.0), (1.0, 0.6, 0.35)))
+        a_k = np.where(fk < 0.45 * SR, a_k, 0.0)       # nothing above Nyquist
+        out += a_k * np.sin(k * base) / math.sqrt(k)
+    out /= 3.0
+    if breath > 0:
+        noise = _band_noise(n, 1200 * scale, 9000, rng)
+        out += breath * noise * (0.3 + 0.7 * np.abs(out) / (np.max(np.abs(out)) + 1e-9))
+    return out, float(base[-1])
+
+
+def pitch_curve(n: int, pitch: float, scoop: float = 1.5, bend: float = 0.0,
+                vibrato_cents: float = 18.0, rng=None) -> np.ndarray:
+    """f0 in Hz per sample for one sung note: a scoop up from `scoop`
+    semitones below over the first 45 ms, the held pitch with a delayed
+    vibrato on notes longer than 0.3 s, and `bend` semitones (a fall when
+    negative, a flip up when positive) over the last 35 % of the note."""
+    t = np.arange(n) / SR
+    semis = np.full(n, float(pitch))
+    if scoop:
+        ks = min(n, int(0.045 * SR))
+        semis[:ks] -= scoop * (1 - np.linspace(0, 1, ks)) ** 2
+    if bend:
+        kb = int(n * 0.35)
+        if kb > 0:
+            semis[n - kb:] += bend * np.linspace(0, 1, kb) ** 1.6
+    if n / SR > 0.3 and vibrato_cents:
+        depth = np.clip((t - 0.18) / 0.15, 0, 1) * vibrato_cents / 100.0
+        semis += depth * np.sin(2 * math.pi * 5.6 * t)
+    if rng is not None:
+        semis += 0.04 * np.cumsum(rng.standard_normal(n)) / math.sqrt(n)   # tiny drift
+    return 440.0 * 2 ** ((semis - 69) / 12.0)
+
+
+def render_sung_syllable(syl: str, seconds: float, pitch: float, rng, phase=0.0,
+                         scale: float = 1.17, scoop: float = 1.5, bend: float = 0.0,
+                         breath: float = 0.06, detune_cents: float = 0.0):
+    """One sung, pitched syllable lasting `seconds`; consonants keep their
+    noise, the vowel (and voiced consonants) follow the pitch curve."""
+    onset, vowel, coda = parse_syllable(syl)
+    n_total = max(1, int(seconds * SR))
+    v_start, v_end = ([VOWELS[vowel[0]], VOWELS[vowel[-1]]] if len(vowel) <= 1 or vowel in VOWELS
+                      else [VOWELS[vowel[0]], VOWELS[vowel[1]]])
+    def cons_len(c):
+        kind = CONSONANTS[c][0]
+        return int({"fric": 0.05, "asp": 0.035, "stop": 0.018, "nasal": 0.04,
+                    "glide": 0.04}[kind] * SR)
+    cons = [cons_len(c) for c in onset + coda]
+    sc = min(1.0, 0.35 * n_total / max(1, sum(cons)))
+    lens_on = [max(1, int(cons_len(c) * sc)) for c in onset]
+    lens_co = [max(1, int(cons_len(c) * sc)) for c in coda]
+    n_v = max(1, n_total - sum(lens_on) - sum(lens_co))
+    f0_all = pitch_curve(n_total, pitch + detune_cents / 100.0, scoop, bend, rng=rng)
+    parts, pos = [], 0
+    for c, k in zip(onset, lens_on):
+        kind, prm = CONSONANTS[c]
+        if kind in ("nasal", "glide"):
+            seg, phase = _voiced_curve(f0_all[pos:pos + k], prm,
+                                       v_start if kind == "glide" else prm, phase, scale, rng, 0.0)
+            seg = (0.5 if kind == "nasal" else 0.8) * seg * _env(k, 0.004, 0.0)
+        else:
+            seg = _consonant(c, k, v_start, rng) * 0.8
+        parts.append(seg)
+        pos += k
+    vow, phase = _voiced_curve(f0_all[pos:pos + n_v], v_start, v_end, phase, scale, rng, breath)
+    parts.append(vow * _env(len(vow), 0.005, 0.012 if coda else 0.02))
+    pos += n_v
+    for c, k in zip(coda, lens_co):
+        kind, prm = CONSONANTS[c]
+        if kind in ("nasal", "glide"):
+            seg, phase = _voiced_curve(f0_all[pos:pos + k], prm, prm, phase, scale, rng, 0.0)
+            seg = 0.5 * seg * _env(k, 0.0, 0.01)
+        else:
+            seg = _consonant(c, k, v_end, rng) * 0.7
+        parts.append(seg)
+        pos += k
+    y = np.concatenate(parts)[:n_total]
+    if len(y) < n_total:
+        y = np.pad(y, (0, n_total - len(y)))
+    return y, phase
+
+
+def render_vocal_chop(events: Sequence[dict], voice: str = "female", layers: int = 2,
+                      scoop: float = 1.5, breath: float = 0.06, width: float = 0.8,
+                      seed: int = 11) -> np.ndarray:
+    """Stereo (n, 2) float audio of sung syllables. events: dicts with
+    syllable, start_s, seconds, pitch (MIDI, may be fractional), optional
+    bend (semitones over the note's tail). layers: 1 = one dry voice
+    (centre); 2 = a double, one voice a few cents sharp and slightly left,
+    the other flat and right (the wide chop lead); 3-6 = a stack of voices
+    with different formants and timing (a shout or a crowd "hey")."""
+    if not events:
+        raise ValueError("no events to sing")
+    scale0 = VOICE_FORMANTS.get(voice)
+    if scale0 is None:
+        raise ValueError(f"voice is one of {', '.join(VOICE_FORMANTS)}")
+    layers = max(1, min(6, int(layers)))
+    total = max(e["start_s"] + e["seconds"] for e in events) + 0.15
+    out = np.zeros((int(total * SR) + 1, 2))
+    for li in range(layers):
+        rng = np.random.default_rng(seed + 101 * li)
+        if layers == 1:
+            det, pan, delay, scale = 0.0, 0.0, 0.0, scale0
+        else:
+            side = -1 if li % 2 == 0 else 1
+            det = side * (7.0 + 5.0 * (li // 2))
+            pan = side * width * (0.6 + 0.4 * ((li // 2) / max(1, (layers - 1) // 2)))
+            delay = 0.0 if li < 2 else rng.uniform(0.004, 0.022)
+            scale = scale0 * (1.0 if li < 2 else rng.uniform(0.9, 1.12))
+        gl, gr = math.cos((pan + 1) * math.pi / 4), math.sin((pan + 1) * math.pi / 4)
+        phase = 0.0
+        for e in events:
+            y, phase = render_sung_syllable(e["syllable"], e["seconds"], e["pitch"], rng, phase,
+                                            scale=scale, scoop=scoop, bend=e.get("bend", 0.0),
+                                            breath=breath, detune_cents=det)
+            i = int(round((e["start_s"] + delay) * SR))
+            m = min(len(y), len(out) - i)
+            out[i:i + m, 0] += gl * y[:m]
+            out[i:i + m, 1] += gr * y[:m]
+    peak = float(np.max(np.abs(out))) or 1.0
+    return out * (0.7 / peak)
+
+
+def plan_chop(syllables: Sequence[str], notes: Sequence[Tuple[float, float, float]],
+              gate: float = 0.85, fall: float = -2.0, rest_beats: float = 0.5,
+              bends: Optional[dict] = None) -> List[dict]:
+    """Sung events (beats) for a melody: notes are (start, length, pitch).
+    One syllable per note, cycling through the syllables; notes are gated
+    short (the chop); a note followed by a rest of `rest_beats` or more
+    (or the last note) falls by `fall` semitones; `bends` maps a note index
+    to its own bend."""
+    notes = sorted(notes)
+    if not syllables:
+        raise ValueError("no syllables")
+    out = []
+    for i, (s, l, p) in enumerate(notes):
+        nxt = notes[i + 1][0] if i + 1 < len(notes) else None
+        bend = fall if (nxt is None or nxt - (s + l) >= rest_beats - 1e-9) else 0.0
+        if bends and i in bends:
+            bend = bends[i]
+        out.append({"syllable": syllables[i % len(syllables)], "beat": s,
+                    "beats": max(0.06, l * gate), "pitch": p, "bend": bend})
     return out

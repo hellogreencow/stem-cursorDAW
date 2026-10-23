@@ -11,6 +11,88 @@ from typing import Optional
 from . import sounds
 
 STYLES = {
+    "moombahton": {
+        "aliases": ["moombahton", "moombah", "diplo", "major lazer", "jack u", "jack ü",
+                    "mad decent", "dembow", "dancehall", "reggaeton edm",
+                    "moombahton drop"],
+        "tempo": 104, "tempo_range": [98, 110], "meter": "4/4", "swing_percent": 51,
+        "keys": ["G minor", "Bb major", "C minor", "D minor", "F minor"],
+        "progressions": [
+            {"chords": "Gm | Eb | Bb | F", "feel": "bright, summery minor pop loop (i-VI-III-VII)"},
+            {"chords": "Gm | F | Eb | F", "feel": "rocking two-chord tension, dancehall"},
+            {"chords": "Bb | F | Gm | Eb", "feel": "major lift, festival singalong"},
+            {"chords": "Cm | Ab | Eb | Bb", "feel": "darker, Jack U style weight"},
+        ],
+        "roles": {
+            "drums": "moombah_kit", "bass": "808", "lead": "pluck_lead", "stabs": "saw_stabs",
+            "pad": "pad", "noise": "fx", "pitch_riser": "pitch_riser",
+        },
+        "parts": {
+            "drums": {"tool": "insert_drum_pattern",
+                      "styles": {"intro": "dembow", "groove": "moombahton",
+                                 "breakdown": "moombahton_break", "build": "snare_roll",
+                                 "drop": "moombahton"},
+                      "tip": "Stem Moombahton Kit; phrasing gives a tom turnaround in bar 4 "
+                             "and a tom fill in bar 8; air horn (58 long, 59 short) as "
+                             "short-short-long on the drop's one and at phrase ends; impact "
+                             "(57) + crash (49) on the one, reverse_crash (55) 4 beats before"},
+            "bass": {"tool": "insert_bassline", "style": "808_glide", "octave": 1,
+                     "setup": "create_midi_track with the Calf Monosynth and no preset, then "
+                              "set_plugin_parameter plugin 0 for each BASS_808 value "
+                              "(sound_setup.bass); add_drive amount=light for grit",
+                     "tip": "808_sub (no slides) in the verse, 808_glide in the drop; keep it "
+                            "mono and pump it lightly (4-6 dB) from the kick"},
+            "lead": {"tool": "insert_midi_notes",
+                     "setup": "Calf Monosynth set with PLUCK_LEAD (sound_setup.lead)",
+                     "tip": "a short catchy motif of 4-8 notes over 2 bars, minor pentatonic, "
+                            "lots of rests (the space is the bounce); call in bar 1, answer "
+                            "in bar 2; widen with add_effect delay (dotted 8th) or chorus"},
+            "vocal_chop": {"tool": "render_vocal_chop",
+                           "tip": "the signature drop hook: the same motif as the lead, sung "
+                                  "by Stem's own voice in short syllables ('oh', 'ay', 'ya', "
+                                  "'eh'), scoops into each note and falls at phrase ends, "
+                                  "doubled wide (layers 2); follow_track=<lead> so the voice "
+                                  "and the pluck play one hook; transpose 12 for a higher chop"},
+            "shout": {"tool": "render_vocal_chop",
+                      "tip": "a 'hey!' on the last beat of the build: text 'hey', layers 5, "
+                             "one note around E4 with bend -5, breath 0.15 (a crowd shout)"},
+            "stabs": {"tool": "insert_chords", "rhythm": "offbeat", "gate": 0.5,
+                      "tip": "short off-beat chord stabs (the skank), mid register, quiet; "
+                             "or leave chords to the breakdown"},
+        },
+        "sound_setup": {"bass": "BASS_808", "lead": "PLUCK_LEAD"},
+        "movement": [
+            "create_bus 'Music' with the melodic tracks (lead, chop, stabs, pad); drums and "
+            "808 stay out of it",
+            "build (4-8 bars): snare_roll, add_riser (noise + a saw gliding up), add_filter_sweep "
+            "lowpass closing on Music, the kick out, a 'hey!' shout on the last beat, then a "
+            "half beat of silence",
+            "drop: everything back on the one with impact + crash + air horn; space between "
+            "the chop's phrases is what makes it bounce: don't fill it",
+            "half-time breakdown (moombahton_break) after the first drop, chords and a filtered "
+            "chop, then a short build into the second drop with an extra layer (the chop an "
+            "octave up, or the lead doubled)",
+            "add_sidechain_pump on Music from the drums, depth 4-6 dB (lighter than French "
+            "house); add_master_chain at the end, drive so the drop is the loudest section",
+        ],
+        "arrangement": [
+            {"section": "Intro", "bars": 8, "what": "dembow, shaker, chords filtered, a chop teaser"},
+            {"section": "Verse", "bars": 8, "what": "moombahton groove, 808_sub, sparse lead"},
+            {"section": "Build", "bars": 4, "what": "snare_roll, riser, filter closing, 'hey!'"},
+            {"section": "Drop", "bars": 16, "what": "vocal chop + pluck hook, 808_glide, air horn"},
+            {"section": "Breakdown", "bars": 8, "what": "half time, chords, filtered chop"},
+            {"section": "Build", "bars": 4, "what": "shorter roll, riser, 'hey!'"},
+            {"section": "Drop 2", "bars": 16, "what": "the hook again with an octave-up chop"},
+            {"section": "Outro", "bars": 4, "what": "drums and chop, the 808 out"},
+        ],
+        "mix": {
+            "balance": "kick and 808 dominate; the chop and the pluck share the hook 2-4 LU "
+                       "under the drums; air horn loud but short",
+            "low_end": "808 mono; high-pass the chop, lead and stabs around 150-200 Hz",
+            "loudness": "drop around -10 to -11 LUFS after add_master_chain, true peak under "
+                        "-1 dBTP; the breakdown 4-6 LU under the drop",
+        },
+    },
     "french_house": {
         "aliases": ["french house", "french-house", "filter house", "filter-house",
                     "french touch", "disco house", "daft punk", "robot house",

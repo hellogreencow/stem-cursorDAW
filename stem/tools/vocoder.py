@@ -226,3 +226,129 @@ def add_vocoder(args, ctx):
                          "only the vocoder). Words land where both play: carrier notes "
                          "and syllables need to overlap")})
     return out
+
+
+class ChopNote(BaseModel):
+    beat: float = Field(ge=0)
+    beats: float = Field(gt=0, le=16)
+    pitch: float = Field(ge=36, le=96, description="MIDI note (60 = C4); fractions allowed")
+    bend: Optional[float] = Field(default=None, ge=-12, le=12,
+                                  description="Semitones over the note's tail: negative falls")
+
+
+class RenderVocalChop(BaseModel):
+    text: str = Field(min_length=1, max_length=400,
+                      description="Syllables to sing, spelled as they sound, one per note, "
+                                  "cycled ('oh ay ya oh', 'hey'); a hyphen splits a word")
+    follow_track: Optional[str] = Field(
+        default=None, description="Sing the melody of this MIDI track (its top note at each "
+                                  "onset, its rhythm) from start_beat on: the chop doubles "
+                                  "the lead")
+    notes: Optional[List[ChopNote]] = Field(default=None,
+                                            description="Or the melody itself: beat, beats, "
+                                                        "pitch, optional bend")
+    start_beat: float = Field(default=0.0, ge=0)
+    end_beat: Optional[float] = Field(default=None, gt=0)
+    transpose: int = Field(default=0, ge=-24, le=24,
+                           description="Semitones; 12 sings the lead an octave up")
+    voice: Literal["female", "male", "child"] = "female"
+    layers: int = Field(default=2, ge=1, le=6,
+                        description="1 dry centre voice; 2 a wide double (the chop lead); "
+                                    "3-6 a stack of voices (a shout, a crowd 'hey')")
+    scoop: float = Field(default=1.5, ge=0, le=7,
+                         description="Semitones each note scoops up from")
+    fall: float = Field(default=-2.0, ge=-12, le=0,
+                        description="Semitones a note falls when a rest follows it")
+    gate: float = Field(default=0.85, gt=0.1, le=1.0,
+                        description="Share of each note sung: lower is choppier")
+    breath: float = Field(default=0.06, ge=0, le=0.4)
+    name: str = Field(default="Vocal Chop", description="Name of the imported audio track")
+
+    @model_validator(mode="after")
+    def _check(self):
+        if bool(self.follow_track) == bool(self.notes):
+            raise ValueError("give follow_track or notes (one of them)")
+        if not voice.split_syllables(self.text):
+            raise ValueError("text has no letters to sing")
+        if self.end_beat is not None and self.end_beat <= self.start_beat:
+            raise ValueError("end_beat must be after start_beat")
+        return self
+
+
+def _top_line(notes, start, end):
+    """(start, length, pitch) of the highest note at each onset."""
+    top = {}
+    for n in notes:
+        if n.start_beat < start - 1e-6 or (end is not None and n.start_beat >= end - 1e-6):
+            continue
+        k = round(n.start_beat, 4)
+        if k not in top or n.pitch > top[k][1]:
+            top[k] = (n.length_beats, n.pitch)
+    return [(s, l, p) for s, (l, p) in sorted(top.items())]
+
+
+@registry.register(
+    "render_vocal_chop",
+    "Sing a hook as a pitched vocal chop (the chopped vocal lead of moombahton and "
+    "Major Lazer / Jack U style drops, or a 'hey!' shout): Stem's own formant voice "
+    "sings short syllables on a melody (a lead track's notes, or notes given), "
+    "scooping into each note and falling at phrase ends, doubled into a wide "
+    "stereo pair, and imports it as an audio track. No samples, nothing "
+    "copyrighted. Undoable.",
+    RenderVocalChop, mutates=True)
+def render_vocal_chop(args, ctx):
+    syls = voice.split_syllables(args.text)
+    ov = ctx.bridge.get_session_overview()
+    tempo = float(ov.tempo or 120.0)
+    spb = 60.0 / tempo
+    if args.follow_track:
+        try:
+            src = ctx.bridge.get_midi_notes(args.follow_track)
+        except Exception as e:
+            return {"error": f"cannot read the notes of {args.follow_track}: {e}"}
+        line = _top_line(src, args.start_beat, args.end_beat)
+        if not line:
+            return {"error": f"{args.follow_track} has no notes from beat {args.start_beat:g}"
+                             + (f" to {args.end_beat:g}" if args.end_beat else "")}
+        bends = None
+    else:
+        line = sorted((n.beat, n.beats, n.pitch) for n in args.notes)
+        order = sorted(range(len(args.notes)), key=lambda i: args.notes[i].beat)
+        bends = {j: args.notes[i].bend for j, i in enumerate(order)
+                 if args.notes[i].bend is not None}
+    line = [(s, l, p + args.transpose) for s, l, p in line]
+    low = [p for _, _, p in line if p < 45 or p > 88]
+    plan = voice.plan_chop(syls, line, gate=args.gate, fall=args.fall, bends=bends)
+    first = plan[0]["beat"]
+    events = [{"syllable": e["syllable"], "start_s": (e["beat"] - first) * spb,
+               "seconds": e["beats"] * spb, "pitch": e["pitch"], "bend": e["bend"]}
+              for e in plan]
+    audio = voice.render_vocal_chop(events, voice=args.voice, layers=args.layers,
+                                    scoop=args.scoop, breath=args.breath)
+    slug = re.sub(r"[^A-Za-z0-9 _-]+", "", args.name).strip() or "chop"
+    path = os.path.join(voice_dir(), f"{slug}.wav")
+    n = 1
+    while os.path.exists(path):
+        n += 1
+        path = os.path.join(voice_dir(), f"{slug} {n}.wav")
+    voice.write_wav_stereo(path, audio)
+    before = set(_track_ids(ctx))
+    result, err = _bridge_call(ctx.bridge.import_audio, "", path, first * spb)
+    if err:
+        return {"error": err, "file": path}
+    new = [t for t in _track_ids(ctx) if t not in before]
+    out = {"action_id": result, "track_id": new[0] if new else None, "file": path,
+           "starts_at_beat": first, "seconds": round(len(audio) / voice.SR, 2),
+           "stereo": args.layers > 1, "voice": args.voice, "layers": args.layers,
+           "notes_sung": len(plan),
+           "falls": sum(1 for e in plan if e["bend"] < 0),
+           "syllables": [{"text": e["syllable"], "beat": round(e["beat"], 3),
+                          "pitch": round(e["pitch"], 2)} for e in plan[:32]]}
+    if len(plan) > 32:
+        out["syllables_shown"] = 32
+    if low:
+        out["warning"] = (f"{len(low)} note(s) sit outside a singing range (A2-E6); "
+                          "transpose by 12 so the chop sounds like a voice")
+    out["next"] = ("high-pass it around 180 Hz and add_effect reverb or delay for space; "
+                   "route it to the Music bus with the lead")
+    return out
