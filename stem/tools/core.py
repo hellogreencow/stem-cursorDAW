@@ -584,13 +584,40 @@ def set_track_mute(args, ctx):
 
 class AddMarker(BaseModel):
     name: str
-    position_seconds: float = Field(ge=0)
+    bar: Optional[int] = Field(default=None, ge=1,
+                               description="Bar number (1 = the start). Preferred: it "
+                                           "follows the session's tempo and meter")
+    beat: Optional[float] = Field(default=None, ge=0,
+                                  description="Position in beats from the start (0 = bar 1)")
+    position_seconds: Optional[float] = Field(default=None, ge=0,
+                                              description="Position in seconds (only when "
+                                                          "a time is meant, not a bar)")
 
 
-@registry.register("add_marker", "Add a location marker (undoable).",
+@registry.register("add_marker",
+                   "Add a named location marker at a bar, a beat or a time in seconds "
+                   "(undoable). Give bar or beat for song sections: Ardour's tempo map "
+                   "places it, and set_tempo keeps markers on their beat.",
                    AddMarker, mutates=True)
 def add_marker(args, ctx):
-    return {"action_id": ctx.bridge.add_marker(args.name, args.position_seconds)}
+    given = [k for k in ("bar", "beat", "position_seconds") if getattr(args, k) is not None]
+    if len(given) != 1:
+        return {"error": "add_marker takes exactly one of bar, beat or position_seconds"}
+    beat = args.beat
+    if args.bar is not None:
+        meter = ctx.bridge.get_session_overview().meter or "4/4"
+        beat = (args.bar - 1) * _parse_meter(meter)[0]
+    if beat is not None:
+        action_id = ctx.bridge.add_marker(args.name, position_beats=beat)
+    else:
+        action_id = ctx.bridge.add_marker(args.name, args.position_seconds)
+    out = {"action_id": action_id}
+    where = getattr(ctx.bridge, "last_marker", None) or {}
+    if where.get("beat") is not None:
+        out["beat"] = where["beat"]
+    if where.get("position") is not None:
+        out["position_seconds"] = round(where["position"], 4)
+    return out
 
 
 # ============ TRANSPORT ============

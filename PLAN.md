@@ -259,4 +259,8 @@ Phase 0/1 build lives in this repo (~/Desktop/stem), agent-first as planned:
   silence). Headless reopen needs no clicks (three seeded config files,
   LIVE_ARDOUR.md). `add_vocoder` asked again no longer stacks a second
   vocoder that silenced the lead: already wired = no change, broken wiring =
-  repaired in place (one undo), another voice = refused.
+  repaired in place (one undo), another voice = refused. Markers: Ardour
+  keeps them in audio time, so they slid off their bars on a tempo change;
+  `set_tempo` now keeps them on their beats, and `add_marker` takes a bar or
+  beat. Still open: one meter from the start; sends unreported; chords still
+  use the stock zyn Hard Saw

@@ -291,3 +291,54 @@ def test_the_set_tempo_tool_stays_quiet_when_nothing_moved():
     assert out["action_id"] == "stem-1" and out["bpm"] == 100
     for key in ("curves_kept_on_beat", "audio_regions_off_beat", "audio_note"):
         assert key not in out
+
+
+
+# ---- markers keep their beat (2026-10-23) ----
+# Live on 8.12 and 9.8 every Location is audio time: a 122 -> 100 bpm change
+# left a marker placed at beat 16 on beat 13.1. set_tempo now moves Stem's
+# markers back onto their beats, and add_marker takes a beat (or a bar) so
+# nothing converts seconds at a stale tempo.
+
+@requires_lua
+@pytest.mark.parametrize("ardour", ["8", "9"])
+def test_set_tempo_keeps_markers_on_their_beats_and_undo_puts_them_back(tmp_path, ardour):
+    steps, _ = run_script(tmp_path, [
+        call("add_marker", {"name": "Drop", "position_beats": 16}),
+        call("add_marker", {"name": "Intro", "position_seconds": 0}),
+        call("set_tempo", {"bpm": 60}),
+        call("undo", {}),
+    ], ardour=ardour)
+    drop, intro, tempo, undo = steps
+    assert drop.error is None, drop.response
+    assert drop.result["beat"] == 16 and drop.result["position"] == 8.0
+    assert [(m["name"], m["pos"]) for m in drop.state["markers"]] == [("Drop", 16 * BEAT)]
+    assert tempo.error is None, tempo.response
+    assert tempo.result["markers_kept_on_beat"] == 1          # Intro at 0 never moves
+    assert ("Drop", 16 * 2 * BEAT) in [(m["name"], m["pos"]) for m in tempo.state["markers"]]
+    assert undo.result["undone"] is True
+    assert ("Drop", 16 * BEAT) in [(m["name"], m["pos"]) for m in undo.state["markers"]]
+
+
+@requires_lua
+def test_add_marker_by_beat_goes_through_the_tempo_map(tmp_path):
+    # 120 bpm to beat 8, 60 after: beat 12 is 4 s + 4 s, not 6 s
+    steps, _ = run_script(tmp_path, [
+        call("add_marker", {"name": "Chorus", "position_beats": 12}),
+    ], ardour="9", tempo_changes=SLOW)
+    (m,) = steps
+    assert m.error is None, m.response
+    assert m.result["position"] == at(12) / 48000 == 8.0
+    assert m.state["markers"][0]["pos"] == at(12)
+
+
+@requires_lua
+def test_undo_twice_after_set_tempo_removes_the_marker(tmp_path):
+    steps, _ = run_script(tmp_path, [
+        call("add_marker", {"name": "Drop", "position_beats": 16}),
+        call("set_tempo", {"bpm": 60}),
+        call("undo", {}),
+        call("undo", {}),
+    ], ardour="9")
+    assert steps[2].result["undone"] is True and steps[3].result["undone"] is True, steps[3].response
+    assert steps[3].state["markers"] == []

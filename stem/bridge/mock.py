@@ -438,6 +438,9 @@ class MockBridge(Bridge):
     def set_tempo(self, bpm: float) -> str:
         action_id = self._checkpoint()
         self.tempo = bpm
+        for m in self.markers:
+            if m.get("beat") is not None:
+                m["position"] = m["beat"] * 60.0 / bpm
         return action_id
 
     def set_meter(self, divisions: int, note_value: int) -> str:
@@ -473,9 +476,17 @@ class MockBridge(Bridge):
         self._routes()[track_id].muted = muted
         return action_id
 
-    def add_marker(self, name: str, position_seconds: float) -> str:
+    def add_marker(self, name: str, position_seconds: Optional[float] = None,
+                   position_beats: Optional[float] = None) -> str:
+        # what the live bridge does: a beat goes through the tempo map, and
+        # every marker keeps its beat when set_tempo changes the tempo
+        if position_beats is None:
+            position_beats = (position_seconds or 0.0) * self.tempo / 60.0
         action_id = self._checkpoint()
-        self.markers.append({"name": name, "position": position_seconds})
+        beat = round(float(position_beats), 4)
+        self.markers.append({"name": name, "position": beat * 60.0 / self.tempo,
+                             "beat": beat})
+        self.last_marker = {"position": beat * 60.0 / self.tempo, "beat": beat}
         return action_id
 
     def import_audio(self, track_id: str, file_path: str,

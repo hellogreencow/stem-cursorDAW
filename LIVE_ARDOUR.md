@@ -1323,6 +1323,25 @@ Live on both versions: asking again changed nothing; the voice sent to a
 both repaired, and undo put the bus routing back. Exports after each repair
 match the reopened lead (envelope 0.995 on 8.12, 0.999 on 9.8, within 0.9 dB).
 
+## Markers keep their beat across tempo changes, live (2026-10-23)
+
+Ardour keeps every marker in audio time on both versions, even one added at a
+beat-time position or moved with `Location:set_start` (`is_beats ()` reads
+false). So a marker stayed on its second when the tempo changed: at 122 bpm a
+marker on beat 16, after `set_tempo 100`, sat on beat 13.1 (7.87 s). And a chat
+had to turn bars into seconds at whatever tempo it believed was current.
+- `add_marker` takes `bar` or `beat` (seconds still work). The beat goes through
+  Ardour's tempo map in the bridge.
+- `set_tempo` moves markers and ranges back onto their beats, like curves, and
+  its undo moves them back.
+- Undo of a marker finds it by name plus its sample or its beat.
+
+Live (`mark_live.py`), identical on 8.12 and 9.8: at 122 bpm `bar=7` landed on
+beat 24 (11.803 s) and `beat=37.5` on 18.443 s. After `set_tempo 100` every
+marker kept its beat (beat 24 at 14.4 s, beat 37.5 at 22.5 s), and `bar=11` added
+at 100 landed on beat 40 (24.0 s). Undoing the marker, the tempo and the two
+markers put back exactly the 122 bpm positions and then removed them.
+
 ## Limits
 
 - Debian's builds, not the ardour.org binaries.

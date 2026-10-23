@@ -3949,6 +3949,7 @@ function handlers.set_tempo (args)
              on_ardour_undo_stack = (via == "fork"),
              automation_kept_on_beat = kept.moved,
              automation_followed_by_ardour = kept.followed,
+             markers_kept_on_beat = kept.markers_kept_on_beat,
              audio_regions_off_beat = kept.regions_off_beat }
 end
 
@@ -4843,8 +4844,35 @@ local function events_at_ticks (tev)
     return out
 end
 
+-- Markers and ranges (not the session range, loop or punch). LIVE
+-- (2026-10-23, 8.12 and 9.8): Ardour keeps every Location in audio time,
+-- even one added at a beat-time position or moved with Location:set_start
+-- (is_beats () reads false), so a tempo change left "Drop" at its old
+-- second: 122 -> 100 bpm moved a marker at beat 16 to beat 13.1. Stem's
+-- set_tempo keeps beats for notes and curves, so it now keeps them for
+-- markers too.
+local function timeline_marks ()
+    local out = {}
+    local list = try (function () return Session:locations ():list () end)
+    if not list then return out end
+    for l in list:iter () do
+        local mark  = try (function () return l:is_mark () end) == true
+        local range = try (function () return l:is_range_marker () end) == true
+        local xrun  = try (function () return l:is_xrun () end) == true
+        if (mark or range) and not xrun then
+            local s = try (function () return l:start ():samples () end)
+            local e = try (function () return l:_end ():samples () end)
+            if finite (s) then
+                out[#out + 1] = { loc = l, range = range, t = sample_to_tick (s),
+                                  te = finite (e) and sample_to_tick (e) or nil }
+            end
+        end
+    end
+    return out
+end
+
 snapshot_timeline = function ()
-    local snap = { lanes = {}, regions = {} }
+    local snap = { lanes = {}, regions = {}, marks = timeline_marks () }
     for r in Session:get_routes ():iter () do
         for _, p in ipairs ({ "gain", "pan" }) do
             local ok, c = pcall (automation_control, r, p)
@@ -4894,7 +4922,17 @@ realign_timeline = function (snap)
                               was_beat = g.t / TPB, now_beat = t / TPB }
         end
     end
-    return { moved = moved, followed = followed, regions_off_beat = off }
+    local marks = 0
+    for _, m in ipairs (snap.marks or {}) do
+        local okp, t = pcall (function () return sample_to_tick (m.loc:start ():samples ()) end)
+        if okp and math.abs (t - m.t) > 1 then
+            local s = Temporal.timepos_t (to_int (tick_to_sample (m.t)))
+            local e = s
+            if m.range and m.te then e = Temporal.timepos_t (to_int (tick_to_sample (m.te))) end
+            if pcall (function () m.loc:set (s, e) end) then marks = marks + 1 end
+        end
+    end
+    return { moved = moved, followed = followed, regions_off_beat = off, markers_kept_on_beat = marks }
 end
 
 local function lane_points (parameter, events)
@@ -5139,10 +5177,21 @@ function handlers.add_marker (args)
     -- / :1007 (9.8). This is exactly what the bundled share/scripts/add_cdmarker.lua:5
     -- does. Nothing is opened around it (commands cannot nest).
     if not Editor then fail ("no Editor: cannot add a marker") end
-    local secs = tonumber (args.position_seconds or 0)
-    if not finite (secs) or secs < 0 then fail ("bad position_seconds: " .. tostring (args.position_seconds)) end
     local sr  = sample_rate ()
-    local pos = Temporal.timepos_t (math.floor (secs * sr))
+    local secs, pos
+    if args.position_beats ~= nil then
+        -- a beat goes through Ardour's tempo map, so "bar 17" lands on bar 17
+        -- whatever the tempo (the caller does no seconds arithmetic)
+        local b = tonumber (args.position_beats)
+        if not finite (b) or b < 0 then fail ("bad position_beats: " .. tostring (args.position_beats)) end
+        local s = tick_to_sample (b * TPB)
+        pos = Temporal.timepos_t (to_int (s))
+        secs = s / sr
+    else
+        secs = tonumber (args.position_seconds or 0)
+        if not finite (secs) or secs < 0 then fail ("bad position_seconds: " .. tostring (args.position_seconds)) end
+        pos = Temporal.timepos_t (math.floor (secs * sr))
+    end
 
     assert_no_open_command ()
     -- LIVE FIX (2026-10-17, 8.12 and 9.8): Locations were told apart by
@@ -5193,10 +5242,26 @@ function handlers.add_marker (args)
     -- Journal: the inverse removes exactly this Location (Locations:remove is
     -- bound, luabindings.cc:1307 in 9.8). Bridge-side because the matching
     -- MementoCommand cannot be built from Lua (Locations:get_state is unbound).
+    -- found again by name and flags plus its sample OR its beat: set_tempo
+    -- moves Stem's markers to keep their beat (2026-10-23), and a tempo
+    -- change made in Ardour keeps their sample
     local key = sig (loc)
+    local function idkey (l)
+        local nm = try (function () return l:name () end) or ""
+        local fl = try (function () return tostring (l:flags ()) end) or ""
+        return nm .. "\0" .. fl
+    end
+    local kname = idkey (loc)
+    local ktick = try (function () return sample_to_tick (loc:start ():samples ()) end)
     local function find_it ()
         for l in Session:locations ():list ():iter () do
             if sig (l) == key then return l end
+        end
+        for l in Session:locations ():list ():iter () do
+            if idkey (l) == kname and ktick then
+                local t = try (function () return sample_to_tick (l:start ():samples ()) end)
+                if t and math.abs (t - ktick) <= 1 then return l end
+            end
         end
         return nil
     end
@@ -5210,7 +5275,10 @@ function handlers.add_marker (args)
             if l then Session:locations ():remove (l) end
         end,
     })
+    local s = try (function () return loc:start ():samples () end)
     return { ok = true, named = renamed, name = args.name or "",
+             position = finite (s) and s / sr or secs,
+             beat = finite (s) and round4 (sample_to_tick (s) / TPB) or nil,
              action_id = action_id, undoable = true }
 end
 

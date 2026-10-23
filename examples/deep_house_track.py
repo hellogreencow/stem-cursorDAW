@@ -201,5 +201,5 @@ S("write_automation", track_id="Master", parameter="plugin", plugin="x42-dpl - D
 S("write_automation", track_id="Master", parameter="gain", points=[
     {"beat": 312, "value": 0}, {"beat": 320, "value": -12}, {"beat": 323.5, "value": -90}])
 for name, beat in (("Intro", 0), ("Groove", 64), ("Breakdown", 128), ("Build", 160), ("Drop", 192), ("Outro", 256)):
-    S("add_marker", name=name, position_seconds=sec(beat))
+    S("add_marker", name=name, beat=beat)
 print(len(CALLS), "tool calls")

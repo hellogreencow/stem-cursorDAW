@@ -1249,6 +1249,12 @@ local function mklocation(name, pos, kind, end_pos)
   l._end = function() return mktpos(l._end_pos or l._pos) end
   l.name = function() return l._name end
   l.set_name = function(self, n) rec("marker renamed: "..n) l._name = n end
+  -- Location::set (start, end): a mark's end follows its start
+  l.set = function(self, s, e)
+    rec("Location:set " .. l._name)
+    l._pos = s:samples()
+    if kind == "range" then l._end_pos = e:samples() end
+  end
   make_stateful(l)
   -- Measured live (8.12 and 9.8, 2026-10-17): Location:id () reads back as
   -- garbage, 0 or a value another marker also has, so it tells nothing apart.

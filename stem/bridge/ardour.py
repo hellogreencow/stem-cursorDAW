@@ -349,9 +349,15 @@ class ArdourBridge(Bridge):
                          {"track_id": track_id, "muted": muted})
         return self._record_action(r)
 
-    def add_marker(self, name: str, position_seconds: float) -> str:
-        r = self._mutate("add_marker", {"name": name,
-                                        "position_seconds": position_seconds})
+    def add_marker(self, name: str, position_seconds: Optional[float] = None,
+                   position_beats: Optional[float] = None) -> str:
+        args = {"name": name}
+        if position_beats is not None:
+            args["position_beats"] = position_beats
+        else:
+            args["position_seconds"] = position_seconds or 0.0
+        r = self._mutate("add_marker", args)
+        self.last_marker = {k: r.get(k) for k in ("position", "beat") if r.get(k) is not None}
         return self._record_action(r)
 
     def import_audio(self, track_id: str, file_path: str,

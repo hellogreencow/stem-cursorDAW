@@ -194,7 +194,8 @@ class Bridge(ABC):
     def set_track_mute(self, track_id: str, muted: bool) -> str: ...
 
     @abstractmethod
-    def add_marker(self, name: str, position_seconds: float) -> str: ...
+    def add_marker(self, name: str, position_seconds: Optional[float] = None,
+                   position_beats: Optional[float] = None) -> str: ...
 
     @abstractmethod
     def import_audio(self, track_id: str, file_path: str,
