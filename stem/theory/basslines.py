@@ -8,6 +8,11 @@ from answering bars that differ from the call. Each pattern here is a bar
 of (beat, length, tone, velocity) where tone is a chord-tone role:
 
   R root   O octave above   L octave below   5 fifth   3 third   7 seventh
+
+A fifth element "G" marks a glide: the note is held until just past the
+next note's start (even into the next chord), so a mono synth in legato
+mode with portamento slides into it, the 808 slide of moombahton, trap
+and dancehall. ``glides`` in the result counts them.
 """
 from typing import List, Tuple
 
@@ -47,6 +52,19 @@ BASS_PATTERNS = {
          (2.5, 0.2, "O", 100), (3.0, 0.2, "3", 94), (3.25, 0.2, "5", 98),
          (3.5, 0.2, "O", 110), (3.75, 0.2, "7", 96)],
     ],
+    # 808 for moombahton / dancehall (100-110 bpm): a long root on the one,
+    # the dembow's push notes, slides up to the octave and back, and a slide
+    # into the next bar's root. Meant for a sine/808 voice in legato mode
+    # with portamento (sounds.BASS_808); octave=1.
+    "808_glide": [
+        [(0.0, 1.3, "R", 116), (1.5, 0.4, "R", 100, "G"), (2.0, 0.85, "O", 108, "G"),
+         (3.0, 0.4, "R", 102), (3.5, 0.4, "R", 98)],
+        [(0.0, 0.65, "R", 116), (0.75, 0.6, "R", 100), (1.5, 0.4, "5", 102, "G"),
+         (2.0, 1.3, "R", 110), (3.5, 0.45, "7", 98, "G")],
+    ],
+    # the same weight without slides: dembow-locked roots for verses
+    "808_sub": [[(0.0, 1.3, "R", 114), (1.5, 0.4, "R", 98), (2.0, 1.3, "R", 110),
+                 (3.5, 0.4, "R", 96)]],
     # straight 8th octaves, the disco / French touch pulse under a filtered loop
     "disco_octaves": [[(b * 0.5, 0.3, "R" if b % 2 == 0 else "O", 112 if b % 2 == 0 else 96)
                        for b in range(8)]],
@@ -101,7 +119,9 @@ def bass_events(progression, style="deep_house", octave=1, beats_per_bar=4.0,
             bar_no = int(round(base / beats_per_bar))
             pat = bars_pat[bar_no % len(bars_pat)]
             bar_off = s % beats_per_bar
-            for b, ln, tone, vel in pat:
+            for step in pat:
+                b, ln, tone, vel = step[:4]
+                glide = len(step) > 4 and step[4] == "G"
                 b *= scale
                 if not (bar_off - 1e-9 <= b < bar_off + length - 1e-9):
                     continue
@@ -109,7 +129,26 @@ def bass_events(progression, style="deep_house", octave=1, beats_per_bar=4.0,
                 end_limit = base + length
                 ln = min(ln * scale, end_limit - at)
                 p = root + tone_offset(tone, ch) + transpose
-                out.append({"pitch": p, "start_beat": round(start_beat + at, 4),
-                            "length_beats": round(max(0.05, ln), 4),
-                            "velocity": max(1, min(127, int(round(vel * velocity_scale))))})
+                ev = {"pitch": p, "start_beat": round(start_beat + at, 4),
+                      "length_beats": round(max(0.05, ln), 4),
+                      "velocity": max(1, min(127, int(round(vel * velocity_scale))))}
+                if glide:
+                    ev["glide"] = True
+                out.append(ev)
+    out.sort(key=lambda e: e["start_beat"])
+    for i, ev in enumerate(out):
+        if not ev.pop("glide", False):
+            continue
+        nxt = next((e for e in out[i + 1:] if e["start_beat"] > ev["start_beat"] + 1e-9), None)
+        if nxt is None:
+            continue          # the line's last note: nothing to slide into
+        if nxt["pitch"] == ev["pitch"]:
+            continue          # same note: nothing to slide, and no overlap
+        # held just past the next note's start: legato + portamento slides
+        ev["length_beats"] = round(nxt["start_beat"] - ev["start_beat"] + GLIDE_OVERLAP, 4)
+        ev["glides_to"] = nxt["pitch"]
     return out
+
+
+#: beats a glide note overlaps the note it slides into
+GLIDE_OVERLAP = 0.06

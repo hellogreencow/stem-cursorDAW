@@ -31,6 +31,12 @@ DRUMS = {
     # Stem's house kits put synthesized FX here (stem/kits.py); a GM kit
     # plays a splash and a second crash instead
     "reverse_crash": 55, "impact": 57,
+    # toms (GM numbers). Stem's moombahton kit plays tuned, boomy
+    # synthesized toms here, the kind moombahton and dancehall fills use.
+    "tom_floor": 41, "tom_lo": 45, "tom_mid": 47, "tom_hi": 50,
+    # Stem's moombahton kit: a synthesized air horn (no sample) on the
+    # vibraslap note; a GM kit plays a vibraslap
+    "air_horn": 58, "air_horn_short": 59,
 }
 
 
@@ -138,6 +144,70 @@ GROOVES: Dict[str, dict] = {
             "open_hat": _s(".... .... .... ..o."),
         },
     },
+    # Moombahton / dancehall (Mad Decent, Major Lazer energy), 100-110 bpm:
+    # four on the floor under the dembow (the reggaeton "boom-ch-boom-chick":
+    # snare on the last 16th of beat 1 and the and of 2, twice a bar), a big
+    # clap on 2 and 4, straight shaker 16ths, rim and conga ghosts, tuned toms
+    # answering. Bar 4 turns around on the toms, bar 8 is a tom fill.
+    "moombahton": {
+        "about": "moombahton / Major Lazer bounce at 100-110 bpm: four on the floor, dembow "
+                 "snare (x..x..x. twice a bar), big clap on 2 and 4, straight shaker 16ths, "
+                 "rim and conga ghosts, tom answers, a tom fill every 8 bars",
+        "swing": 51,
+        "lanes": {
+            "kick":     _s("X... X... X... X..."),
+            "snare":    _s("...x ..o. ...x ..o."),
+            "clap":     _s(".... X... .... X..."),
+            "hat":      _s("4.x. 4.x. 4.x. 4.x."),
+            "shaker":   _s("5o4o 5o4o 5o4o 5o4o"),
+            "rim":      _s(".... ...g .g.. ...."),
+            "conga_hi": _s("..g. .... ..o. .o.."),
+        },
+        "answer": {
+            "snare":    _s("...x ..o. ...x .gx."),
+            "tom_hi":   _s(".... .... .... ...o"),
+            "conga_lo": _s(".... ...o .... ...."),
+        },
+        "turn": {      # bar 4: the toms pick up into bar 5
+            "tom_mid":  _s(".... .... .... ..o."),
+            "tom_lo":   _s(".... .... .... ...x"),
+        },
+        "fill": {      # bar 8: half a bar of dembow, then the toms roll down
+            "snare":    _s("...x ..o. .... ...."),
+            "clap":     _s(".... X... .... ...."),
+            "hat":      _s("4.x. 4.x. .... ...."),
+            "tom_hi":   _s(".... .... x.x. ...."),
+            "tom_mid":  _s(".... .... ...x x..."),
+            "tom_lo":   _s(".... .... .... .xxX"),
+            "conga_hi": _s(".... .... .... ...."),
+        },
+    },
+    "dembow": {
+        "about": "plain reggaeton dembow (90-100 bpm): kick on every beat, snare "
+                 "x..x..x. twice a bar, 8th hats; the skeleton under moombahton",
+        "swing": 50,
+        "lanes": {
+            "kick":  _s("X... X... X... X..."),
+            "snare": _s("...x ..x. ...x ..x."),
+            "hat":   _s("x.o. x.o. x.o. x.o."),
+        },
+    },
+    "moombahton_break": {
+        "about": "half-time moombahton breakdown: one kick a bar, a big clap on 3, the "
+                 "dembow as soft rims, shaker and quiet 8th hats; space for chords and "
+                 "a vocal chop",
+        "swing": 51,
+        "lanes": {
+            "kick":   _s("X... .... .... ...."),
+            "clap":   _s(".... .... X... ...."),
+            "rim":    _s("...o ..g. ...o ..g."),
+            "shaker": _s("4g4g 4g4g 4g4g 4g4g"),
+            "hat":    _s("..4. ..4. ..4. ..4."),
+        },
+        "answer": {"kick": _s("X... .... .... ..o."),
+                   "tom_lo": _s(".... .... .... o..."),},
+        "fill": {"clap": _s(".... .... X... ..xX"), "tom_mid": _s(".... .... ..o. o..."),},
+    },
     # A snare roll that accelerates: eighths for the first half of its bars,
     # sixteenths for the next quarter, thirty-seconds for the last quarter,
     # snare and clap stacked, crescendo from ghost to full; no kick, and the
@@ -226,7 +296,8 @@ def groove_notes(style: str, bars: int = 4, swing: Optional[float] = None,
     delay = (sw - 50) / 100 * 0.5    # beats added to every in-between 16th
     rng = random.Random(seed)
     lanes = dict(g["lanes"])
-    known = set(lanes) | set(g.get("answer", {})) | set(PHRASE_FILL_LAST) | set(PHRASE_TURN)
+    known = (set(lanes) | set(g.get("answer", {})) | set(PHRASE_FILL_LAST) | set(PHRASE_TURN)
+             | set(g.get("fill", {})) | set(g.get("turn", {})))
     for p in (parts or []) + (exclude or []):
         if p not in DRUMS:
             raise ValueError(f"unknown drum {p!r}; lanes are {', '.join(DRUMS)}")
@@ -253,11 +324,18 @@ def groove_notes(style: str, bars: int = 4, swing: Optional[float] = None,
             if phrasing and pos % 2 == 1:
                 bar.update(g.get("answer", {}))
             if phrasing and pos == 3 and bars > 4:
-                bar.update({k: v for k, v in PHRASE_TURN.items() if k in bar or k == "open_hat"})
+                if "turn" in g:            # the style's own turnaround
+                    bar.update(g["turn"])
+                else:
+                    bar.update({k: v for k, v in PHRASE_TURN.items()
+                                if k in bar or k == "open_hat"})
             if phrasing and pos == 7 and bars >= 8:
-                for k, v in PHRASE_FILL_LAST.items():
-                    if k in bar or k in ("clap", "open_hat"):
-                        bar[k] = v
+                if "fill" in g:            # the style's own fill (e.g. toms)
+                    bar.update(g["fill"])
+                else:
+                    for k, v in PHRASE_FILL_LAST.items():
+                        if k in bar or k in ("clap", "open_hat"):
+                            bar[k] = v
             # a closed hat on the same 16th as an open one would choke it dead
             if "open_hat" in bar:
                 for lane in ("hat", "pedal_hat"):

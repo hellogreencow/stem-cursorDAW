@@ -1117,6 +1117,13 @@ def insert_bassline(args, ctx):
                    "notes_inserted": len(notes),
                    "lowest_note": min(n.pitch for n in notes) - comp["semitones"],
                    **extra}
+            glides = sum(1 for e in events if "glides_to" in e)
+            if glides:
+                out["glides"] = glides
+                out["glide_note"] = (
+                    f"{glides} note(s) overlap the next one to slide into it: the synth needs "
+                    "legato with portamento (style guide role 808: Calf Monosynth set with "
+                    "BASS_808), otherwise they play as separate notes")
             if comp.get("note"):
                 out["octave_note"] = comp["note"]
             return out

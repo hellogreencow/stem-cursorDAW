@@ -304,12 +304,14 @@ def test_style_guide_tool_answers_french_house():
 
 def test_synth_fx_writes_crash_reverse_crash_and_impact(tmp_path):
     paths = kits.synth_fx(str(tmp_path))
-    assert sorted(os.path.basename(p) for p in paths) == [
-        "stem_impact.wav", "stem_noise_crash.wav", "stem_reverse_crash.wav"]
+    names = {os.path.basename(p) for p in paths}
+    assert {"stem_impact.wav", "stem_noise_crash.wav", "stem_reverse_crash.wav"} <= names
     for p in paths:
         with wave.open(p) as w:
             assert w.getframerate() == 48000 and w.getnchannels() == 1
-            assert w.getnframes() > 48000
+            # the moombahton kit's short horn and toms are short one-shots
+            assert w.getnframes() > (48000 if os.path.basename(p) in (
+                "stem_impact.wav", "stem_noise_crash.wav", "stem_reverse_crash.wav") else 7000)
     with wave.open(os.path.join(str(tmp_path), "stem_reverse_crash.wav")) as w:
         assert abs(w.getnframes() / 48000 - 1.95) < 0.01
 

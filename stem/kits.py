@@ -115,6 +115,29 @@ KITS = {
     },
 }
 
+KITS["Stem Moombahton Kit"] = {
+    "about": "moombahton / dancehall kit: punchy kick, tight dembow snare, big clap, "
+             "tuned boomy toms and a synthesized air horn (long on 58, short on 59), "
+             "shaker, rim, congas, electronic crash and impact",
+    "notes": {
+        36: (HE, "HardHse_K_02.flac", {}),
+        35: (EE, "EE_Kick_Power.flac", {}),
+        38: (EE, "EE_Snare_3.flac", {}),
+        39: (HE, "Amp_Clap_1.flac", {}),
+        40: (HE, "Clap_1.flac", {}),
+        42: (HE, "CHH_1.flac", HAT),
+        44: (HE, "PowR_HH_1.flac", HAT),
+        46: (HE, "Hard_Hse_OHH_1.flac", HAT),
+        **_PERC,
+        41: (SYNTH, "stem_tom_41.wav", {}),
+        45: (SYNTH, "stem_tom_45.wav", {}),
+        47: (SYNTH, "stem_tom_47.wav", {}),
+        50: (SYNTH, "stem_tom_50.wav", {}),
+        58: (SYNTH, "stem_air_horn.wav", {}),
+        59: (SYNTH, "stem_air_horn_short.wav", {}),
+    },
+}
+
 _BY_NAME = {49: ("crash",), 51: ("ride",)}
 
 
@@ -225,6 +248,63 @@ def _impact(sr=48000, seconds=2.4, seed=57):
     return out
 
 
+def _tom(f_end, sr=48000, seconds=0.9, seed=41):
+    """A tuned electronic tom (the boomy, pitched toms of moombahton and
+    dancehall fills): a sine dropping from 2.3x to its pitch in ~35 ms,
+    a 0.3 s decay, a 4 ms noise click, softly saturated, faded out over
+    the last 80 ms so the sample ends without a click."""
+    import math
+    import random
+    rng = random.Random(seed)
+    n = int(sr * seconds)
+    out, ph = [], 0.0
+    for i in range(n):
+        t = i / sr
+        f = f_end * (1 + 1.3 * math.exp(-t / 0.035))
+        ph += 2 * math.pi * f / sr
+        body = math.sin(ph) * math.exp(-t / 0.3) * (1 - math.exp(-t / 0.0015))
+        click = rng.uniform(-1, 1) * math.exp(-t / 0.004) * 0.35
+        fade = min(1.0, (seconds - t) / 0.08)
+        out.append(math.tanh(1.5 * (body + click)) * 0.9 * fade)
+    return out
+
+
+def _air_horn(seconds, sr=48000, f0=466.16):
+    """A dancehall air horn stab, synthesized (no sample): three detuned
+    saw-like tones that scoop up into pitch, a rough 28 Hz flutter, driven
+    hard, with a brassy resonance near 1.6 kHz; fast attack, short release."""
+    import math
+    import numpy as np
+    n = int(sr * seconds)
+    t = np.arange(n) / sr
+    y = np.zeros(n)
+    for det, g in ((1.0, 1.0), (1.0045, 0.8), (0.9958, 0.8), (0.5, 0.35)):
+        f = f0 * det * (1 - 0.07 * np.exp(-t / 0.025))
+        ph = np.cumsum(2 * math.pi * f / sr)
+        for h in range(1, 26):
+            if h * f0 * det > 0.45 * sr:
+                break
+            y += g * np.sin(h * ph) / h
+    y *= 1 + 0.18 * np.sin(2 * math.pi * 28 * t)
+    # brassy resonance: a two-pole band-pass around 1.6 kHz mixed in
+    r, w = 0.985, 2 * math.pi * 1600 / sr
+    a1, a2 = -2 * r * math.cos(w), r * r
+    bp = np.zeros(n)
+    y1 = y2 = 0.0
+    for i in range(n):
+        v = (1 - r) * y[i] - a1 * y1 - a2 * y2
+        bp[i] = v
+        y2, y1 = y1, v
+    y = y / (np.max(np.abs(y)) + 1e-9) + 2.5 * bp / (np.max(np.abs(bp)) + 1e-9)
+    y = np.tanh(2.2 * y / (np.max(np.abs(y)) + 1e-9))
+    env = np.minimum(1.0, t / 0.008) * np.minimum(1.0, (seconds - t) / 0.06)
+    return list(0.85 * y * env / (np.max(np.abs(y)) + 1e-9))
+
+
+#: Stem's tuned toms (G minor friendly): GM note -> Hz
+TOM_TUNING = {41: 87.31, 45: 98.0, 47: 116.54, 50: 146.83}
+
+
 def synth_fx(folder):
     """Write Stem's synthesized one-shots into folder; returns their paths."""
     os.makedirs(folder, exist_ok=True)
@@ -234,7 +314,11 @@ def synth_fx(folder):
     fade = int(48000 * 0.01)                          # no click at the start
     rev = [v * min(1.0, i / fade) for i, v in enumerate(rev)]
     files = {"stem_noise_crash.wav": crash, "stem_reverse_crash.wav": rev,
-             "stem_impact.wav": _impact()}
+             "stem_impact.wav": _impact(),
+             "stem_air_horn.wav": _air_horn(0.85),
+             "stem_air_horn_short.wav": _air_horn(0.16)}
+    for note, hz in TOM_TUNING.items():
+        files[f"stem_tom_{note}.wav"] = _tom(hz, seed=note)
     out = []
     for fn, data in files.items():
         p = os.path.join(folder, fn)

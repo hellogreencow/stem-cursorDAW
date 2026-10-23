@@ -113,6 +113,25 @@ ROLE_PICKS = {
                           "the harmonics a vocoder needs to form words"),
         (ZYN, "Collection: 0034-Hard Saw.xiz", "thick detuned saw stack if Calf is missing"),
     ],
+    # moombahton / Major Lazer roles (2026-10-23)
+    "moombah_kit": [
+        (DRUMKV1, "Stem Moombahton Kit", "punchy kick, tight dembow snare, big clap, tuned "
+                                        "boomy toms, synthesized air horn on 58 (long) / 59 "
+                                        "(short)"),
+        (DRUMKV1, "Stem Classic House Kit", "house kit: no toms or horn"),
+    ],
+    "808": [
+        (CALF_MONO, None, "sine 808 with a touch of triangle an octave up (so it reads on "
+                          "small speakers), long decay, fingered legato + portamento so "
+                          "overlapping notes slide (BASS_808); add_drive light for grit"),
+        (ZYN, "Companion: 0054-Sub Phase Bass.xiz", "deep sub, no slides"),
+    ],
+    "pluck_lead": [
+        (CALF_MONO, None, "bright saw + square pluck with a snappy filter envelope "
+                          "(PLUCK_LEAD) for the short catchy drop motif; widen it with a "
+                          "delay or chorus"),
+        (ZYN, "Collection: 0034-Hard Saw.xiz", "thicker detuned saw if Calf is missing"),
+    ],
     "pitch_riser": [
         (CALF_MONO, None, "saw that glides (add_riser sets legato + portamento)"),
     ],
@@ -146,6 +165,34 @@ VOCODER_CARRIER = {
     "Legato Mode": 0, "Portamento": 30, "Volume": 0.5,
     "EG2 Attack": 2, "EG2 Decay": 100, "EG2 Sustain": 1.0, "Release": 60,
     "LFO1->Pitch": 0,
+}
+
+
+#: Calf Monosynth as an 808: a sine with a little triangle an octave up
+#: (harmonics so the line reads on phones and laptops), filter open, long
+#: decay with some sustain, and fingered legato with a short portamento:
+#: only notes that overlap the next one slide into it (insert_bassline
+#: style 808_glide writes those overlaps). Set with set_plugin_parameter
+#: on plugin 0 like FRENCH_BASS.
+BASS_808 = {
+    "Osc1 Wave": 3, "Osc2 Wave": 4, "Osc2 Transpose": 12, "O1<>2 Detune": 0,
+    "O1<>2 Mix": 0.2, "Filter": 0, "Cutoff": 1800, "Resonance": 0.7,
+    "Env->Cutoff": 0, "Env->Res": 0, "Env->Amp": 1, "EG2->Amp": 0,
+    "EG1 Attack": 1, "EG1 Decay": 1500, "EG1 Sustain": 0.45, "EG1 Release": 90,
+    "Key Follow": 0, "Vel->Filter": 0, "Vel->Amp": 0.25,
+    "Legato Mode": 3, "Portamento": 70, "Volume": 0.7, "LFO1->Pitch": 0,
+}
+
+#: Calf Monosynth as a pluck lead: saw plus a square an octave up, a
+#: resonant 24 dB low-pass snapped open by a fast filter envelope, no
+#: sustain, so each note is a short bright pluck that leaves space.
+PLUCK_LEAD = {
+    "Osc1 Wave": 0, "Osc2 Wave": 1, "Osc2 Transpose": 12, "O1<>2 Detune": 14,
+    "O1<>2 Mix": 0.4, "Filter": 1, "Cutoff": 700, "Resonance": 2.2,
+    "Env->Cutoff": 6500, "Env->Res": 0, "Env->Amp": 1, "EG2->Amp": 0,
+    "EG1 Attack": 1, "EG1 Decay": 210, "EG1 Sustain": 0.0, "EG1 Release": 140,
+    "Vel->Filter": 0.5, "Vel->Amp": 0.3, "Legato Mode": 0, "Portamento": 1,
+    "Volume": 0.5, "LFO1->Pitch": 0,
 }
 
 
