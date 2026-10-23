@@ -168,3 +168,45 @@ def test_add_vocoder_warns_when_the_carrier_sits_too_high(ctx):
     v = run(ctx, "render_robot_voice", text="ro-bot rock", follow_track=tid)["track_id"]
     r = run(ctx, "add_vocoder", track_id=tid, modulator_id=v)
     assert "an octave lower" in r["warning"] and "76" in r["warning"]
+
+
+# --------------------------------- asking twice / after a reopen (2026-10-23)
+
+def test_add_vocoder_again_is_a_noop_with_no_undo_step(ctx):
+    tid = lead(ctx)
+    v = run(ctx, "render_robot_voice", text="feel the mu-sic", follow_track=tid)["track_id"]
+    run(ctx, "add_vocoder", track_id=tid, modulator_id=v, character="talkbox")
+    r = run(ctx, "add_vocoder", track_id=tid, modulator_id=v)
+    assert r["already_wired"] and r["actions"] == [] and "nothing changed" in r["note"]
+    assert r["undo"]["available"] is False
+    names = [p["name"] for p in ctx.bridge.get_plugins(tid)["plugins"]]
+    assert names.count("Calf Vocoder") == 1
+    # the talkbox settings were kept (not reset to robot)
+    p = ctx.bridge.get_plugins(tid, plugin="Calf Vocoder")["plugins"][0]
+    from stem.tools.vocoder import CHARACTERS
+    assert {x["name"]: x["value"] for x in p["parameters"]}["Out"] == CHARACTERS["talkbox"]["Out"] != 0.35
+    run(ctx, "undo")
+    assert ctx.bridge.get_plugins(tid)["plugins"] == []
+
+
+def test_add_vocoder_repairs_a_voice_sent_to_a_bus(ctx):
+    tid = lead(ctx)
+    v = run(ctx, "render_robot_voice", text="feel the mu-sic", follow_track=tid)["track_id"]
+    run(ctx, "add_vocoder", track_id=tid, modulator_id=v)
+    run(ctx, "create_bus", name="Music", tracks=[v])
+    r = run(ctx, "add_vocoder", track_id=tid, modulator_id=v)
+    assert r["repaired"] == [f"{v} reconnected to the side-chain", f"{v} taken off Music"]
+    assert ctx.bridge._routes()[v].output == [f"SC {tid}/Calf Vocoder 1"]
+    assert len(r["actions"]) == 1 and "repaired" in r["note"]
+    run(ctx, "undo")
+    assert ctx.bridge._routes()[v].output == ["Music"]
+
+
+def test_add_vocoder_refuses_a_second_voice_on_the_same_carrier(ctx):
+    tid = lead(ctx)
+    v = run(ctx, "render_robot_voice", text="feel the mu-sic", follow_track=tid)["track_id"]
+    run(ctx, "add_vocoder", track_id=tid, modulator_id=v)
+    w = run(ctx, "render_robot_voice", text="ro-bot", follow_track=tid, name="Voice B")["track_id"]
+    r = registry.execute("add_vocoder", {"track_id": tid, "modulator_id": w}, ctx)
+    assert f"fed by {v}" in r["error"]
+    assert ctx.bridge._routes()[v].output == [f"SC {tid}/Calf Vocoder 1"]

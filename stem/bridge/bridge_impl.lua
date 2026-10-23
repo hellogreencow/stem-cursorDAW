@@ -4446,6 +4446,124 @@ local function vocoder_pins (ins)
     return out
 end
 
+-- The vocoder already on a carrier, if any (the first plugin whose id is a
+-- known vocoder, or the one asked for by id or name).
+local function find_vocoder (route, wanted)
+    for i, p in ipairs (route_plugin_list (route)) do
+        local _, pl = plugin_of (p)
+        if pl then
+            local id = try (function () return pl:unique_id () end)
+            local nm = try (function () return pl:name () end)
+            local hit = false
+            if wanted and wanted ~= "" then
+                hit = (id == wanted or nm == wanted)
+            else
+                for _, u in ipairs (VOCODER_URIS) do if id == u then hit = true end end
+            end
+            if hit then return p, i - 1 end
+        end
+    end
+    return nil
+end
+
+-- How a vocoder insert is wired right now, read from Ardour: its
+-- side-chain IO, whether the modulator pins sit on the side-chain buffer,
+-- which routes feed the side-chain, and whether the modulator also still
+-- reaches somewhere else (the Master, where the bare voice would be heard).
+local function vocoder_wiring (ins, mod)
+    local w = { n = ins:input_streams ():n_audio (), pins = vocoder_pins (ins), fed = false,
+                others = {}, leaks = {} }
+    local sc = ins:sidechain_input ()
+    if sc and not sc:isnil () and sc:n_ports ():n_audio () >= 1 then
+        w.sc = sc
+        w.port = sc:audio (0):name ()
+    end
+    w.pins_ok = w.sc ~= nil and w.pins[3] == w.n and w.pins[4] == w.n
+    if w.sc then
+        local o = mod:output ()
+        for i = 0, o:n_ports ():n_audio () - 1 do
+            if o:audio (i):connected_to (w.port) then w.fed = true end
+        end
+        local mkey = object_key (mod)
+        for r in Session:get_routes ():iter () do
+            if object_key (r) ~= mkey and r:output ():n_ports ():n_audio () > 0 then
+                local ro = r:output ()
+                for i = 0, ro:n_ports ():n_audio () - 1 do
+                    if ro:audio (i):connected_to (w.port) then w.others[#w.others + 1] = r:name (); break end
+                end
+            end
+        end
+        -- feeds () lists route inputs only, never a side-chain port
+        w.leaks = feeds (mod)
+    end
+    return w
+end
+
+-- Give a vocoder insert its side-chain (when it has none), put both
+-- modulator pins on the side-chain buffer and move the modulator's
+-- outputs onto the side-chain port. Raises on any step Ardour refuses.
+local function wire_vocoder (car, proc, ins, mod, name)
+    local sc = ins:sidechain_input ()
+    if not sc or sc:isnil () or sc:n_ports ():n_audio () < 1 then
+        if not car:add_sidechain (proc) then error ("Ardour refused a side-chain input on " .. name) end
+        sc = ins:sidechain_input ()
+    end
+    if not sc or sc:isnil () or sc:n_ports ():n_audio () < 1 then
+        error ("the side-chain input of " .. name .. " has no audio port")
+    end
+    local n = ins:input_streams ():n_audio ()
+    if n == 0 then
+        error (car:name () .. " has no audio to vocode (a MIDI track needs an instrument first)")
+    end
+    local dt = ARDOUR.DataType ("audio")
+    local m = ins:input_map (0)
+    if n == 1 then m:set (dt, 1, 0) end     -- a mono carrier feeds both carrier pins
+    m:set (dt, 2, n); m:set (dt, 3, n)
+    ins:set_input_map (0, m)
+    local pins = vocoder_pins (ins)
+    if pins[3] ~= n or pins[4] ~= n then
+        error ("Ardour did not map the modulator pins to the side-chain (pins "
+               .. table.concat (pins, ",") .. ", side-chain buffer " .. n .. ")")
+    end
+    local o = mod:output ()
+    o:disconnect_all (nil)
+    local scp = sc:audio (0):name ()
+    for i = 0, o:n_ports ():n_audio () - 1 do
+        local c = o:audio (i):connect (scp)
+        if c ~= 0 then error ("Ardour refused to connect " .. mod:name () .. " to the side-chain") end
+    end
+    if not sc:audio (0):connected () then error ("the side-chain port reads unconnected") end
+end
+
+local function vocoder_result (car, proc, ins, index, mod, extra)
+    local sc = ins:sidechain_input ()
+    local out = {
+        ok = true, track_id = car:name (), modulator_id = mod:name (),
+        plugin = plugin_summary (car, proc, index, false),
+        sidechain_port = sc:audio (0):name (),
+        modulator_pins = vocoder_pins (ins),
+        modulator_feeds = (function ()
+            local f = feeds (mod)
+            if mod:output ():audio (0):connected_to (sc:audio (0):name ()) then
+                f[#f + 1] = sc:name ()
+            end
+            return f
+        end) (),
+    }
+    for k, v in pairs (extra or {}) do out[k] = v end
+    return out
+end
+
+-- LIVE (2026-10-23, 8.12 and 9.8): the side-chain IO, the pin map and the
+-- modulator's connection all come back after save, quit and reopen, and the
+-- reopened session renders the same vocoded lead. A chat that asks for the
+-- vocoder again after a reopen (or twice in one session) used to add a
+-- SECOND vocoder in series: the modulator was moved off the first one, so
+-- the first played silence and the second vocoded that silence. Now a
+-- carrier that already has a vocoder fed by this modulator is left alone
+-- ("already wired"), and one whose wiring is broken (no side-chain, pins
+-- off it, the modulator unplugged or also feeding the Master) is repaired
+-- in place as one undoable step.
 function handlers.add_vocoder (args)
     local car = find_route (args.track_id)
     if not car or car:isnil () then fail ("no such track: " .. tostring (args.track_id)) end
@@ -4455,6 +4573,60 @@ function handlers.add_vocoder (args)
     if object_key (car) == object_key (mod) then fail ("the carrier and the modulator must be different tracks") end
     local n_mod = mod:output ():n_ports ():n_audio ()
     if n_mod == 0 then fail (mod:name () .. " has no audio outputs to feed the vocoder") end
+    local key, mkey = object_key (car), object_key (mod)
+
+    local existing, eidx = find_vocoder (car, args.plugin_id)
+    if existing then
+        local eins = existing:to_insert ()
+        local ename = existing:display_name ()
+        local w = vocoder_wiring (eins, mod)
+        if not w.fed and #w.others > 0 then
+            fail (car:name () .. " already has " .. ename .. ", fed by " .. table.concat (w.others, ", ")
+                  .. "; undo that one or use another carrier track for " .. mod:name ())
+        end
+        if w.pins_ok and w.fed and #w.leaks == 0 then
+            return vocoder_result (car, existing, eins, eidx, mod, {
+                track_id = args.track_id, modulator_id = args.modulator_id,
+                already_wired = true, undoable = false,
+                note = car:name () .. " already has " .. ename .. " fed by " .. mod:name () .. "; nothing changed" })
+        end
+        local fixed = {}
+        if not w.sc then fixed[#fixed + 1] = "side-chain input added" end
+        if w.sc and not w.pins_ok then fixed[#fixed + 1] = "modulator pins put back on the side-chain" end
+        if not w.fed then fixed[#fixed + 1] = mod:name () .. " reconnected to the side-chain" end
+        if #w.leaks > 0 then fixed[#fixed + 1] = mod:name () .. " taken off " .. table.concat (w.leaks, ", ") end
+        assert_no_open_command ()
+        local saved = output_targets (mod)
+        local old_map = eins:input_map (0)
+        local had_sc = w.sc ~= nil
+        local function unrepair ()
+            local m = route_by_key (mkey)
+            if m then restore_outputs (m, saved) end
+            try (function () eins:set_input_map (0, old_map) end)
+            local r = route_by_key (key)
+            if r and not had_sc then try (function () return r:remove_sidechain (existing) end) end
+        end
+        local ok, err = pcall (wire_vocoder, car, existing, eins, mod, ename)
+        if not ok then
+            unrepair ()
+            fail ("add_vocoder: repairing " .. ename .. ": " .. tostring (err))
+        end
+        local action_id = journal_push ("repair vocoder on " .. car:name () .. " from " .. mod:name (), {
+            check = function ()
+                local r = route_by_key (key)
+                if not r then return false, "the carrier track is gone" end
+                for _, p in ipairs (route_plugin_list (r)) do
+                    if p:sameinstance (existing) then return true end
+                end
+                return false, "that vocoder is no longer on the track"
+            end,
+            inverse = unrepair,
+        })
+        return vocoder_result (car, existing, eins, eidx, mod, {
+            track_id = args.track_id, modulator_id = args.modulator_id,
+            repaired = fixed, undoable = true, action_id = action_id })
+    end
+
     local info = vocoder_info (args.plugin_id)
     if not info then
         fail ("no vocoder plugin is installed (Calf Vocoder, from Debian's calf-plugins, takes a carrier and a modulator)")
@@ -4467,7 +4639,6 @@ function handlers.add_vocoder (args)
     if rv ~= 0 then fail ("Ardour refused to add " .. info.name .. " (" .. tostring (rv) .. ")") end
     local ins = proc:to_insert ()
     local saved = output_targets (mod)
-    local key, mkey = object_key (car), object_key (mod)
 
     local function undo_now ()
         local m = route_by_key (mkey)
@@ -4476,35 +4647,7 @@ function handlers.add_vocoder (args)
         if r then r:remove_processor (proc, nil, true) end
     end
 
-    local ok, err = pcall (function ()
-        if not car:add_sidechain (proc) then error ("Ardour refused a side-chain input on " .. info.name) end
-        local sc = ins:sidechain_input ()
-        if not sc or sc:isnil () or sc:n_ports ():n_audio () < 1 then
-            error ("the side-chain input of " .. info.name .. " has no audio port")
-        end
-        local n = ins:input_streams ():n_audio ()
-        if n == 0 then
-            error (car:name () .. " has no audio to vocode (a MIDI track needs an instrument first)")
-        end
-        local dt = ARDOUR.DataType ("audio")
-        local m = ins:input_map (0)
-        if n == 1 then m:set (dt, 1, 0) end     -- a mono carrier feeds both carrier pins
-        m:set (dt, 2, n); m:set (dt, 3, n)
-        ins:set_input_map (0, m)
-        local pins = vocoder_pins (ins)
-        if pins[3] ~= n or pins[4] ~= n then
-            error ("Ardour did not map the modulator pins to the side-chain (pins "
-                   .. table.concat (pins, ",") .. ", side-chain buffer " .. n .. ")")
-        end
-        local o = mod:output ()
-        o:disconnect_all (nil)
-        local scp = sc:audio (0):name ()
-        for i = 0, n_mod - 1 do
-            local c = o:audio (i):connect (scp)
-            if c ~= 0 then error ("Ardour refused to connect " .. mod:name () .. " to the side-chain") end
-        end
-        if not sc:audio (0):connected () then error ("the side-chain port reads unconnected") end
-    end)
+    local ok, err = pcall (wire_vocoder, car, proc, ins, mod, info.name)
     if not ok then
         undo_now ()
         fail ("add_vocoder: " .. tostring (err))
@@ -4526,20 +4669,9 @@ function handlers.add_vocoder (args)
         end,
         inverse = undo_now,
     })
-    local sc = ins:sidechain_input ()
-    return {
-        ok = true, action_id = action_id, undoable = true,
+    return vocoder_result (car, proc, ins, index, mod, {
+        undoable = true, action_id = action_id,
         track_id = args.track_id, modulator_id = args.modulator_id,
-        plugin = plugin_summary (car, proc, index, false),
-        sidechain_port = sc:audio (0):name (),
-        modulator_pins = vocoder_pins (ins),
-        modulator_feeds = (function ()
-            local f = feeds (mod)
-            if mod:output ():audio (0):connected_to (sc:audio (0):name ()) then
-                f[#f + 1] = sc:name ()
-            end
-            return f
-        end) (),
         modulator_fed_before = (function ()
             local names, seen = {}, {}
             for i = 0, n_mod - 1 do
@@ -4550,7 +4682,7 @@ function handlers.add_vocoder (args)
             end
             return names
         end) (),
-    }
+    })
 end
 
 function handlers.set_plugin_parameter (args)

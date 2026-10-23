@@ -1131,6 +1131,11 @@ local function mkroute(name, kind, instrument_uri, no_panner, strict_io)
        local owner = { name = function() return "SC " .. name .. "/" .. p.display_name() .. " 1" end }
        p._sc = mkio(owner, "in", 1)
        return true end,
+    remove_sidechain=function(self, p)
+       rec("Route:remove_sidechain")
+       if not p._sc then return false end
+       p._sc = nil
+       return true end,
     remove_processor=function(self, p, err, lock)
        rec("remove_processor")
        if inst == p then inst = nil return 0 end

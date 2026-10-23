@@ -1241,8 +1241,7 @@ the first two and the vocoder plays silence. What the bridge does:
   carrier (no audio to vocode); this was found in the mock, not run live.
 - **Save:** the session file holds the side-chain IO with its connections to
   the voice and the input map (pins 2, 3 to buffer 2) on both versions.
-  Reopening was **not** verified: the headless reopen stops at a dialog and
-  then at the engine dialog, which this harness does not click through.
+  Reopening was verified on 2026-10-23 (below).
 
 **v3 of the proof track** (`examples/deep_house_track.py`): 147 calls, 0
 errors on both versions.
@@ -1274,11 +1273,61 @@ errors on both versions.
   deleted the kept copy. The Lua mock reuses its note tables and could not
   show it. Notes are now matched by value.
 
+## Vocoder survives save, quit and reopen, live (2026-10-23)
+
+**Reopening headless, no dialogs.** Yesterday's reopen stopped at the
+first-run wizard and then the engine dialog. Three files in the Ardour
+config dir (`~/.config/ardour8` or `ardour9`) skip every startup dialog when
+a saved session is opened (`ardour9 <session dir>`):
+- an empty `.a9` (`.a8`): Ardour's "been here before" mark, so no first-run wizard;
+- `instant.xml` with `<no-memory-warning/>`: no memory-locking warning;
+- `config` with `<Option name="try-autostart-engine" value="1"/>` and a saved
+  Dummy state under `<Extra><AudioMIDISetup><EngineStates>`: the engine
+  starts on its own. A new session (`-N`) still shows the engine dialog
+  (one click on Start).
+The harness had also written `config` as root, so Ardour could never save
+its engine state there. The real-level export preset (id `c0ffee00-…-032`,
+"BWAV 32float Export", no normalize) is a file in `export/` beside it.
+Quitting goes through `Editor:access_action ("Common", "Quit")` after a save,
+not a kill. Script: `live/seed_config.sh` in the task folder.
+
+**The run** (`voc_save.py`, `voc_reopen2.py`, `voc_repair.py`), both versions:
+a Monosynth carrier, a robot voice from `render_robot_voice`, `add_vocoder`,
+an export, `save_session`, quit, reopen, then read Ardour and export again.
+
+| after reopen | 8.12 | 9.8 |
+|---|---|---|
+| Calf Vocoder still on the carrier, active | yes | yes |
+| side-chain IO, modulator pins | 1 port, pins 2,2 | 1 port, pins 2,2 |
+| voice feeds the side-chain only (not the Master) | yes | yes |
+| lead RMS before / after | -17.7 / -17.5 dB | -17.7 / -17.7 dB |
+| eighth-note envelope vs before: correlation, worst bar | 0.997, 0.8 dB | 1.000, 0.002 dB |
+| voice muted after reopen | digital silence | digital silence |
+| vocoder bypassed (dry carrier) | -12.3 dB, envelope corr -0.16 | same |
+
+So the wiring is not dropped and the reopened session renders the vocoded
+lead. 9.8 matches sample for sample (residual -42 dB); 8.12 starts the
+oscillators at a different phase after reopen, so only the envelope matches.
+A second reopen after the repairs below rendered the same as the first.
+
+**Bug found on the way: asking twice stacked a second vocoder.** A chat that
+asks for the vocoder again (or after reopening) got a second Calf Vocoder in
+series. The voice moved off the first one, which then played silence, and the
+second vocoded that silence. `add_vocoder` now looks at the carrier first:
+- already wired to this voice: nothing changes, no undo step ("already wired");
+- wiring broken (no side-chain, pins off it, the voice unplugged or also going
+  to a bus or the Master): repaired in place, one undo, settings kept;
+- fed by another voice: refused with the name of that voice.
+Live on both versions: asking again changed nothing; the voice sent to a
+"Music" bus by `create_bus` and, separately, moved to the Master by hand were
+both repaired, and undo put the bus routing back. Exports after each repair
+match the reopened lead (envelope 0.995 on 8.12, 0.999 on 9.8, within 0.9 dB).
+
 ## Limits
 
 - Debian's builds, not the ardour.org binaries.
 - Dummy backend and Xvfb: nothing was listened to, and no audio device was involved.
-- The engine dialog was clicked through with xdotool. In runs before 2026-10-09 the one empty MIDI region on
+- The engine dialog of a new session was clicked through with xdotool (a reopened session needs no click since 2026-10-23). In runs before 2026-10-09 the one empty MIDI region on
   8.12 was drawn with the mouse; since then Stem makes it (see above).
 - The other "user edits" were made through Ardour's Lua API as real reversible commands, not with the GUI.
 - Automation was checked as lane contents and fader values, and since 2026-10-06 against exported audio

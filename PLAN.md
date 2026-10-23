@@ -253,3 +253,10 @@ Phase 0/1 build lives in this repo (~/Desktop/stem), agent-first as planned:
   a saved vocoder session not verified headless; add_marker takes seconds; one
   meter from the start; sends unreported; chords still use the stock zyn Hard
   Saw
+- ✅ (2026-10-23) A saved vocoder session reopens intact on 8.12 and 9.8: the
+  side-chain, pin map and voice connection come back and the reopened session
+  renders the same vocoded lead (envelope match from exports; voice muted =
+  silence). Headless reopen needs no clicks (three seeded config files,
+  LIVE_ARDOUR.md). `add_vocoder` asked again no longer stacks a second
+  vocoder that silenced the lead: already wired = no change, broken wiring =
+  repaired in place (one undo), another voice = refused.

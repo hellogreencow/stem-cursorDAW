@@ -96,3 +96,59 @@ def test_add_vocoder_refuses_the_same_track_and_the_master(session):
     r = registry.execute("add_vocoder", {"track_id": "Chords", "modulator_id": "Master"}, ctx)
     assert "Master" in r["error"]
     assert "Calf Vocoder" not in [p["name"] for p in b.get_plugins("Chords")["plugins"]]
+
+
+# ---- 2026-10-23: a second add_vocoder on the same carrier ----
+# Live (8.12 and 9.8) the wiring survives save, quit and reopen. A chat that
+# asks for the vocoder again used to stack a second one in series and move
+# the voice off the first, silencing the lead.
+
+def plugin_names(b, track):
+    return [p["name"] for p in b.get_plugins(track)["plugins"]]
+
+
+@pytest.mark.parametrize("ardour", VERSIONS)
+def test_add_vocoder_twice_leaves_the_wired_vocoder_alone(session, ardour):
+    b, ctx = session(ardour, effects=True, plugins=[MONO])
+    run(ctx, "add_vocoder", track_id=carrier(ctx), modulator_id="Drums")
+    n = len(b.ardour_calls())
+    r = run(ctx, "add_vocoder", track_id="Carrier", modulator_id="Drums", character="choir")
+    assert r["already_wired"] is True and r["actions"] == []
+    assert "nothing changed" in r["note"]
+    assert plugin_names(b, "Carrier").count("Calf Vocoder") == 1
+    assert route(b.state(), "Drums")["feeds"] == ["SC Carrier/Calf Vocoder 1"]
+    later = b.ardour_calls()[n:]
+    assert "Route:add_sidechain" not in later and "IO:disconnect_all Drums out" not in later
+    # no phantom undo step: one undo takes the vocoder away
+    u = run(ctx, "undo")
+    assert u["undone"] and "Calf Vocoder" not in plugin_names(b, "Carrier")
+    assert route(b.state(), "Drums")["feeds"] == ["Master"]
+
+
+@pytest.mark.parametrize("ardour", VERSIONS)
+def test_add_vocoder_repairs_a_modulator_routed_away_and_undo_puts_it_back(session, ardour):
+    b, ctx = session(ardour, effects=True, plugins=[MONO])
+    run(ctx, "add_vocoder", track_id=carrier(ctx), modulator_id="Drums")
+    run(ctx, "create_bus", name="Music", tracks=["Drums"])   # the voice sent to a bus by mistake
+    assert route(b.state(), "Drums")["feeds"] == ["Music"]
+    r = run(ctx, "add_vocoder", track_id="Carrier", modulator_id="Drums")
+    assert r["repaired"] == ["Drums reconnected to the side-chain", "Drums taken off Music"]
+    assert len(r["actions"]) == 1 and "settings" not in r
+    assert plugin_names(b, "Carrier").count("Calf Vocoder") == 1
+    assert route(b.state(), "Drums")["feeds"] == ["SC Carrier/Calf Vocoder 1"]
+    assert r["modulator_pins"] == [0, 1, 2, 2]
+    u = run(ctx, "undo")
+    assert u["undone"]
+    assert route(b.state(), "Drums")["feeds"] == ["Music"]
+    assert "Calf Vocoder" in plugin_names(b, "Carrier")
+
+
+@pytest.mark.parametrize("ardour", VERSIONS)
+def test_add_vocoder_refuses_a_second_voice_on_a_carrier_fed_by_another(session, ardour):
+    b, ctx = session(ardour, effects=True, plugins=[MONO])
+    run(ctx, "add_vocoder", track_id=carrier(ctx), modulator_id="Drums")
+    r = registry.execute("add_vocoder", {"track_id": "Carrier", "modulator_id": "Chords"}, ctx)
+    assert "already has Calf Vocoder, fed by Drums" in r["error"]
+    assert plugin_names(b, "Carrier").count("Calf Vocoder") == 1
+    assert route(b.state(), "Drums")["feeds"] == ["SC Carrier/Calf Vocoder 1"]
+    assert route(b.state(), "Chords")["feeds"] == ["Master"]

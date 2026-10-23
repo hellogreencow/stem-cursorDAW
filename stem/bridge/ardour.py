@@ -501,7 +501,10 @@ class ArdourBridge(Bridge):
             args["plugin_id"] = plugin_id
         r = self._mutate("add_vocoder", args)
         out = dict(r)
-        out["action_id"] = self._record_action(r)
+        # a carrier already wired to this modulator changes nothing: no undo
+        # step is recorded (one would undo the action before it)
+        out["action_id"] = None if r.get("already_wired") else self._record_action(r)
+        out["repaired"] = _as_list(out.get("repaired")) or []
         for k in ("modulator_pins", "modulator_feeds", "modulator_fed_before"):
             out[k] = _as_list(out.get(k)) or []
         return out

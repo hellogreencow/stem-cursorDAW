@@ -179,6 +179,23 @@ def add_vocoder(args, ctx):
     result, err = _bridge_call(ctx.bridge.add_vocoder, args.track_id, args.modulator_id)
     if err:
         return {"error": err}
+    if result.get("already_wired") or result.get("repaired"):
+        # The carrier already has this vocoder (asked twice, or after the
+        # session was reopened): its settings are left as they are, and only
+        # broken wiring is put back (one undo). A second vocoder in series
+        # would take the voice off the first and silence the lead.
+        out = {k: v for k, v in result.items() if v is not None and k != "ok"}
+        out["actions"] = [result["action_id"]] if result.get("action_id") else []
+        if result.get("already_wired"):
+            out["noop"] = True
+            out["note"] = (f"{args.track_id} already speaks with {args.modulator_id}'s words "
+                           "through its vocoder; nothing changed. Change its sound with "
+                           "set_plugin_parameter")
+        else:
+            out["note"] = (f"{args.track_id}'s vocoder was there but its wiring was broken; "
+                           "repaired (" + "; ".join(result["repaired"]) + "). Its settings "
+                           "were left as they were. One undo puts the old wiring back")
+        return out
     actions = [result["action_id"]]
     idx = (result.get("plugin") or {}).get("index")
     ch = dict(CHARACTERS[args.character])

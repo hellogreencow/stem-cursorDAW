@@ -1012,9 +1012,44 @@ class MockBridge(Bridge):
         if track_id == modulator_id:
             raise ValueError("the carrier and the modulator must be different tracks")
         uri = plugin_id or VOCODER_URI
+        mod = routes[modulator_id]
+        # a carrier that already has a vocoder is not given a second one in
+        # series (that silenced the lead): left alone when wired to this
+        # modulator, repaired in place when its wiring is broken
+        for i, entry in enumerate(routes[track_id].plugins):
+            if entry.get("id") != uri:
+                continue
+            port = f"SC {track_id}/{entry['name']} 1/audio_in 1"
+            sc_io = port.rsplit("/", 1)[0]
+            others = [n for n, r in routes.items()
+                      if n != modulator_id and sc_io in (r.output or [])]
+            fed = sc_io in (mod.output or [])
+            if not fed and others:
+                raise ValueError(f"{track_id} already has {entry['name']}, fed by "
+                                 f"{', '.join(others)}; undo that one or use another "
+                                 f"carrier track for {modulator_id}")
+            leaks = [o for o in (mod.output or ["Master"]) if o != sc_io]
+            base = {"track_id": track_id, "modulator_id": modulator_id,
+                    "plugin": self._plugin_entry(entry, i, False),
+                    "sidechain_port": port, "modulator_pins": [0, 1, 2, 2]}
+            if fed and not leaks and entry.get("sidechain") == modulator_id:
+                return {**base, "action_id": None, "already_wired": True,
+                        "undoable": False, "modulator_feeds": [sc_io], "repaired": []}
+            fixed = []
+            if entry.get("sidechain") is None:
+                fixed.append("side-chain input added")
+            if not fed:
+                fixed.append(f"{modulator_id} reconnected to the side-chain")
+            if leaks:
+                fixed.append(f"{modulator_id} taken off {', '.join(leaks)}")
+            action_id = self._checkpoint()
+            routes = self._routes()
+            routes[track_id].plugins[i]["sidechain"] = modulator_id
+            routes[modulator_id].output = [sc_io]
+            return {**base, "action_id": action_id, "undoable": True,
+                    "repaired": fixed, "modulator_feeds": [sc_io]}
         if uri not in MOCK_EFFECTS:
             raise ValueError("no vocoder plugin is installed")
-        mod = routes[modulator_id]
         before = list(mod.output or ["Master"])
         r = self.add_effect(track_id, uri)   # takes the one checkpoint
         entry = routes[track_id].plugins[-1]
