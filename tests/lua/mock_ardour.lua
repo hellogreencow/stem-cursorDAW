@@ -934,6 +934,23 @@ local ALL_EFFECTS = {
       { "Activate Pre", 0, 1, 0, toggle=true },
       { "Activate Post", 0, 1, 0, toggle=true },
   } },
+  { uri = "urn:ardour:a-eq", name = "ACE EQ", params = {   -- read live on 8.12, 2026-10-24
+      { "Frequency L", 20, 20000, 160, log=true }, { "Gain L", -20, 20, 0 },
+      { "Frequency 1", 20, 20000, 300, log=true }, { "Gain 1", -20, 20, 0 },
+      { "Bandwidth 1", 0.1, 4, 1, log=true },
+      { "Frequency 2", 20, 20000, 1000, log=true }, { "Gain 2", -20, 20, 0 },
+      { "Bandwidth 2", 0.1, 4, 1, log=true },
+      { "Frequency 3", 20, 20000, 2500, log=true }, { "Gain 3", -20, 20, 0 },
+      { "Bandwidth 3", 0.1, 4, 1, log=true },
+      { "Frequency 4", 20, 20000, 6000, log=true }, { "Gain 4", -20, 20, 0 },
+      { "Bandwidth 4", 0.1, 4, 1, log=true },
+      { "Frequency H", 20, 20000, 9000, log=true }, { "Gain H", -20, 20, 0 },
+      { "Master Gain", -20, 20, 0 },
+      { "Filter L", 0, 1, 1, toggle=true, int=true }, { "Filter 1", 0, 1, 1, toggle=true, int=true },
+      { "Filter 2", 0, 1, 1, toggle=true, int=true }, { "Filter 3", 0, 1, 1, toggle=true, int=true },
+      { "Filter 4", 0, 1, 1, toggle=true, int=true }, { "Filter H", 0, 1, 1, toggle=true, int=true },
+      { "Enable", 0, 1, 1, toggle=true, int=true },
+  } },
   { uri = "urn:ardour:a-comp#stereo", name = "ACE Compressor (stereo)", params = {
       { "Attack", 0.1, 100, 10 },
       { "Release", 1, 2000, 80 },
@@ -1073,6 +1090,10 @@ local function mkfxproc(spec)
     for i = 0, math.min(nch, spec.audio_in or 2) - 1 do pin_map[i] = i end
   end
   make_stateful(p)
+  -- live 8.12/9.8 (2026-10-24): a Processor has no id () of its own, only
+  -- through to_stateful (), and it does have name (); keep the mock honest
+  p.id = nil
+  p.name = function() return spec.name end
   return p
 end
 

@@ -174,10 +174,15 @@ def test_add_compressor_glue_on_a_bus(session, ardour):
 def test_master_chain_lands_on_the_master_and_plain_undo_takes_all_of_it(session, ardour):
     b, ctx = session(ardour, effects=True)
     r = run(ctx, "add_master_chain")
-    assert len(r["action_ids"]) == 12
+    assert len(r["action_ids"]) == 22      # 10 for the air shelf, 12 for comp + limiter
     m = b.state()["master"]["effects"]
-    assert [e["name"] for e in m] == ["ACE Compressor (stereo)", "x42-dpl - Digital Peak Limiter Stereo"]
-    lim = m[1]["params"]
+    assert [e["name"] for e in m] == ["ACE EQ", "ACE Compressor (stereo)",
+                                      "x42-dpl - Digital Peak Limiter Stereo"]
+    eq = m[0]["params"]
+    assert eq["Filter H"]["value"] == 1 and eq["Gain H"]["value"] == 4
+    assert eq["Frequency H"]["value"] == 6000
+    assert all(eq[f"Filter {k}"]["value"] == 0 for k in ("L", "1", "2", "3", "4"))
+    lim = m[2]["params"]
     assert lim["Threshold"]["value"] == -2 and lim["True Peak"]["value"] == 1
     assert lim["Input Gain"]["value"] == 4
     # "undo that": the whole chain, not its last parameter
@@ -193,8 +198,54 @@ def test_master_limiter_drive_curve_through_write_automation(session, ardour):
     run(ctx, "write_automation", track_id="Master", parameter="plugin",
         plugin="x42-dpl - Digital Peak Limiter Stereo", plugin_parameter="Input Gain",
         points=[{"beat": 0, "value": 4}, {"beat": 8, "value": 7.8}])
-    ig = b.state()["master"]["effects"][1]["params"]["Input Gain"]
+    ig = b.state()["master"]["effects"][2]["params"]["Input Gain"]
     assert [p["v"] for p in ig["points"]] == [4, 7.8] and ig["auto"] == 4   # Play
+
+
+@pytest.mark.parametrize("ardour", VERSIONS)
+def test_master_chain_without_air_is_the_old_two_plugins(session, ardour):
+    b, ctx = session(ardour, effects=True)
+    r = run(ctx, "add_master_chain", air_db=0)
+    assert len(r["action_ids"]) == 12 and "air" not in r
+    assert [e["name"] for e in b.state()["master"]["effects"]] == [
+        "ACE Compressor (stereo)", "x42-dpl - Digital Peak Limiter Stereo"]
+
+
+@pytest.mark.parametrize("ardour", VERSIONS)
+def test_undo_on_a_second_plugin_of_the_same_name_leaves_the_first_alone(session, ardour):
+    # live 8.12, 2026-10-24: a Processor has no id () in Lua, so both ACE
+    # Compressors keyed as "name:ACE Compressor (stereo)"; undoing the second
+    # one's Threshold checked and reset the FIRST one
+    b, ctx = session(ardour, effects=True)
+    run(ctx, "add_compressor", track_id="Master", character="glue")
+    run(ctx, "add_compressor", track_id="Master", character="crush")
+    m = b.state()["master"]["effects"]
+    assert [e["params"]["Threshold"]["value"] for e in m] == [-16, -30]
+    r = run(ctx, "set_plugin_parameter", track_id="Master", plugin=1, parameter="Threshold",
+            value=-40)
+    u = run(ctx, "undo", action_id=r["action_id"])
+    assert u["undone"], u
+    m = b.state()["master"]["effects"]
+    assert [e["params"]["Threshold"]["value"] for e in m] == [-16, -30]
+
+
+@pytest.mark.parametrize("ardour", VERSIONS)
+def test_second_master_chain_undoes_by_id_without_touching_the_first(session, ardour):
+    # the live failure: a replayed session already has a master chain whose
+    # limiter Input Gain is automated; adding a second chain and undoing it by
+    # its action id was refused ("the parameter has been changed since",
+    # read off the FIRST limiter) and a plain undo reset the first compressor
+    b, ctx = session(ardour, effects=True)
+    run(ctx, "add_master_chain", air_db=0, glue_threshold_db=-12)
+    before = b.state()["master"]["effects"]
+    run(ctx, "set_plugin_parameter", track_id="Master", plugin=1, parameter="Input Gain",
+        value=9)
+    before = b.state()["master"]["effects"]
+    r = run(ctx, "add_master_chain", drive_db=6, air_db=3)
+    assert len(b.state()["master"]["effects"]) == 5
+    u = run(ctx, "undo", action_id=r["action_id"])
+    assert u["undone"] and u.get("restored") is not False, u
+    assert b.state()["master"]["effects"] == before
 
 
 # ----------------------------------------------------------------- riser

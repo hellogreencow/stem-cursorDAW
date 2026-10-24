@@ -406,6 +406,13 @@ local function fail (msg) error (msg, 0) end
 local function object_key (obj)
     local ok, k = pcall (function () return obj:id ():to_s () end)
     if ok and k then return k end
+    -- A Processor (a plugin insert) has no id () in Ardour's Lua bindings
+    -- (8.12 and 9.8, checked 2026-10-24), but its Stateful does. Falling
+    -- through to the name made two plugins of the same name on one track
+    -- (a second ACE Compressor, a second master chain) the same key, so
+    -- undoing a parameter on the second checked and reset the first.
+    local ok1, k1 = pcall (function () return obj:to_stateful ():id ():to_s () end)
+    if ok1 and k1 then return k1 end
     local ok2, n = pcall (function () return obj:name () end)
     if ok2 and n then return "name:" .. n end
     return tostring (obj)

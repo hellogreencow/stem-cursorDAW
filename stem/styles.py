@@ -10,6 +10,16 @@ from typing import Optional
 
 from . import sounds
 
+#: Measured 2026-10-24 (LIVE_ARDOUR.md "Top end"): the Diplo and French house
+#: drops sat ~15 dB under their total from 3 to 10 kHz. add_master_chain's
+#: air shelf (4 dB at 6 kHz) lifts that 1-2 dB without moving 2-5 kHz; past
+#: that the top has to come from the sources.
+TOP_END = ("add_master_chain's air shelf is on by default (air_db 4 at 6 kHz): about "
+           "+1.5 dB from 3-10 kHz, 2-5 kHz untouched. Want more? Brighten sources, not "
+           "the shelf: open the lead's Cutoff / filter envelope, hats 1-2 dB up, the "
+           "vocal chop's breath up a little. Measure 3-10 kHz against the total on the "
+           "drop export; keep 2-5 kHz from climbing (that is harshness)")
+
 STYLES = {
     "moombahton": {
         "aliases": ["moombahton", "moombah", "diplo", "major lazer", "jack u", "jack ü",
@@ -91,6 +101,7 @@ STYLES = {
             "low_end": "808 mono; high-pass the chop, lead and stabs around 150-200 Hz",
             "loudness": "drop around -10 to -11 LUFS after add_master_chain, true peak under "
                         "-1 dBTP; the breakdown 4-6 LU under the drop",
+            "top_end": TOP_END,
         },
     },
     "french_house": {
@@ -179,6 +190,7 @@ STYLES = {
                        "high-pass the stabs and lead around 150 Hz (Calf Filter highpass)",
             "loudness": "drop around -10 to -12 LUFS after add_master_chain, true peak "
                         "under -1 dBTP; measure, don't guess",
+            "top_end": TOP_END,
         },
     },
     "deep_house": {

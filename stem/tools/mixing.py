@@ -285,6 +285,14 @@ def add_compressor(args, ctx):
 # ------------------------------------------------------------- master chain
 
 LIMITERS = ["x42-dpl - Digital Peak Limiter Stereo", "Calf Limiter", "MDA Limiter"]
+EQS = ["ACE EQ"]
+#: The master's air shelf. Measured 2026-10-24 on the Diplo drop (LIVE_ARDOUR.md
+#: "Top end"), which sat 14.8 dB under its total from 3 to 10 kHz: 4 dB at
+#: 6 kHz lifted 3-10 kHz by 1.5 dB and 10-20 kHz by 2.7 dB while 2-5 kHz (the
+#: harsh band) moved 0.2 dB and the loudness 0.1 LU. A shelf cannot fix a dark
+#: source; it is a sane default, not a cure.
+AIR_DB = 4.0
+AIR_HZ = 6000.0
 
 
 class MasterChain(BaseModel):
@@ -299,11 +307,19 @@ class MasterChain(BaseModel):
                                           "leaves room for the encoder")
     glue: bool = Field(default=True, description="A gentle 2:1 compressor before the limiter")
     glue_threshold_db: float = Field(default=-12.0, ge=-60, le=0)
+    air_db: float = Field(default=AIR_DB, ge=0, le=8,
+                          description="High shelf (ACE EQ) before the compressor: lifts "
+                                      "the air band so a dense drop is not dark above "
+                                      "3 kHz. 0 = no EQ. Measured default, see "
+                                      "LIVE_ARDOUR.md 'Top end'")
+    air_hz: float = Field(default=AIR_HZ, ge=2000, le=16000,
+                          description="Shelf corner frequency")
 
 
 @registry.register(
     "add_master_chain",
-    "Master the session inside Ardour: an optional glue compressor and a "
+    "Master the session inside Ardour: an air shelf (ACE EQ high shelf, "
+    "air_db at air_hz; 0 turns it off), an optional glue compressor and a "
     "true-peak limiter on the Master bus, driven by drive_db with a ceiling "
     "under -1 dBTP, so the export is loud and never clips. Raise drive_db "
     "for a louder drop (measure the export: each dB of drive is ~1 LU on "
@@ -313,6 +329,17 @@ class MasterChain(BaseModel):
 def add_master_chain(args, ctx):
     actions, out = [], {}
     try:
+        if args.air_db > 0:
+            applied = {}
+            q = _add(ctx, "Master", EQS, actions, reuse=False)
+            if q is not None:
+                _set(ctx, "Master", q[0], {
+                    "Filter L": 0, "Filter 1": 0, "Filter 2": 0, "Filter 3": 0,
+                    "Filter 4": 0, "Filter H": 1, "Frequency H": args.air_hz,
+                    "Gain H": args.air_db, "Enable": 1}, actions, applied)
+                out["air"] = {"plugin": q[1], "plugin_index": q[0], "settings": applied}
+            else:
+                out["air"] = {"skipped": "ACE EQ not found"}
         if args.glue:
             applied = {}
             c = _add(ctx, "Master", COMPRESSORS, actions, reuse=False)
