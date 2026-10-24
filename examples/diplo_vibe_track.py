@@ -211,12 +211,14 @@ for t, db in zip(CHOPS, (-9, -7.5, -7.5, -12, -10)):
 for t in HEYS:
     S("set_track_gain", track_id=t, gain_db=-6)
 
+# the air shelf (on by default since 2026-10-24) and a -2.5 ceiling; the drops get
+# 1.2 dB more drive (10.2 in the drops) to keep them around -10.5 LUFS
 S("add_master_chain", drive_db=4.0)
 S("write_automation", track_id="Master", parameter="plugin", plugin="x42-dpl - Digital Peak Limiter Stereo",
   plugin_parameter="Input Gain", points=[
-      {"beat": 0, "value": 5}, {"beat": DROP1 - 0.05, "value": 5}, {"beat": DROP1, "value": 9},
-      {"beat": BREAK - 0.05, "value": 9}, {"beat": BREAK, "value": 3.5}, {"beat": BUILD2, "value": 5},
-      {"beat": DROP2 - 0.05, "value": 5}, {"beat": DROP2, "value": 9}, {"beat": OUTRO - 0.05, "value": 9},
+      {"beat": 0, "value": 5}, {"beat": DROP1 - 0.05, "value": 5}, {"beat": DROP1, "value": 10.2},
+      {"beat": BREAK - 0.05, "value": 10.2}, {"beat": BREAK, "value": 3.5}, {"beat": BUILD2, "value": 5},
+      {"beat": DROP2 - 0.05, "value": 5}, {"beat": DROP2, "value": 10.2}, {"beat": OUTRO - 0.05, "value": 10.2},
       {"beat": OUTRO, "value": 5}])
 S("write_automation", track_id="Master", parameter="gain", points=[
     {"beat": END - 6, "value": 0}, {"beat": END, "value": -14}, {"beat": END + 2, "value": -90}])
