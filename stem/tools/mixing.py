@@ -300,11 +300,14 @@ class MasterChain(BaseModel):
     drive_db: float = Field(default=4.0, ge=-10, le=30,
                             description="Gain into the limiter: how much louder the "
                                         "loudest parts get (and how hard they're limited)")
-    ceiling_db: float = Field(default=-2.0, ge=-10, le=0,
+    ceiling_db: float = Field(default=-2.5, ge=-10, le=0,
                               description="Limiter ceiling, true-peak detection on. "
-                                          "Measured 2026-10-20: a -1.2 ceiling came out "
-                                          "at -0.56 dBTP after 256k MP3 encoding; -2.0 "
-                                          "leaves room for the encoder")
+                                          "Measured: a -1.2 ceiling came out at -0.56 "
+                                          "dBTP after 256k MP3 encoding (2026-10-20); "
+                                          "with the air shelf on, a -2.0 ceiling came "
+                                          "out at -0.8 dBTP (2026-10-24: the brighter "
+                                          "top overshoots 1.1 dB in the encoder), so "
+                                          "-2.5")
     glue: bool = Field(default=True, description="A gentle 2:1 compressor before the limiter")
     glue_threshold_db: float = Field(default=-12.0, ge=-60, le=0)
     air_db: float = Field(default=AIR_DB, ge=0, le=8,
@@ -468,6 +471,73 @@ def add_riser(args, ctx):
                             "to": args.from_pitch + args.rise_semitones,
                             "glide": glide, "notes": len(notes), "cut_at": b}
         return _result(actions, **out)
+    except Exception as e:
+        _undo_all(ctx, actions)
+        return {"error": f"{type(e).__name__}: {e}"}
+
+
+# ---------------------------------------------------------------- saw stack
+
+JX10 = "http://drobilla.net/plugins/mda/JX10"
+#: Measured 2026-10-24 on 8.12 (LIVE_ARDOUR.md "Wide saw stack"): two JX10
+#: copies, each two saws +12 / +24 cents apart (OSC Fine), the copies tuned
+#: -4 / +4 cents (Tuning 0.48 / 0.52), filter open, panned +-0.85: L/R
+#: correlation 0.34 against 0.65 for zyn Hard Saw, +2.9 dB above 2 kHz and
+#: +4.9 dB above 5 kHz, but twice the beating (14 vs 7 dB envelope swing) and
+#: 2 dB lost in a mono sum. An option, not the default: nobody has listened.
+SAW_STACK_BASE = {"OSC Mix": 0.5, "OSC Tune": 0.5, "Glide": 0.0, "Vibrato": 0.5,
+                  "VCF Freq": 1.0, "VCF Reso": 0.15, "VCF Env": 0.3, "ENV Att": 0.0,
+                  "ENV Dec": 0.5, "ENV Sus": 0.8, "ENV Rel": 0.3, "Octave": 0.5}
+SAW_STACK_SIDES = (("L", {"OSC Fine": 0.56}, -1), ("R", {"OSC Fine": 0.63}, 1))
+
+
+class SawStack(BaseModel):
+    name: str = Field(default="Saw Stack", description="Base name: tracks '<name> L' and "
+                                                       "'<name> R' feed a bus '<name>'")
+    detune_cents: float = Field(default=4.0, ge=0, le=25,
+                                description="Each copy's tuning off centre (one flat, "
+                                            "one sharp); about 1 cent per 0.005 of JX10 "
+                                            "Tuning, measured")
+    width: float = Field(default=0.85, ge=0, le=1, description="Pan of each copy, 0-1")
+
+
+@registry.register(
+    "create_saw_stack",
+    "A wide detuned saw stack for French house / big room chords: two MDA JX10 "
+    "tracks ('<name> L' and '<name> R'), detuned against each other and panned "
+    "apart, summed on a bus '<name>' (filter, pump and fader go on the bus). "
+    "Write the SAME chords on both tracks (insert_chords twice). Measured wider "
+    "and brighter than zyn Hard Saw, with more beating; an option, not the "
+    "default. One undo of action_id removes it all.",
+    SawStack, mutates=True)
+def create_saw_stack(args, ctx):
+    actions, tracks = [], []
+    tune = args.detune_cents * 0.005
+    try:
+        for side, extra, sign in SAW_STACK_SIDES:
+            name = f"{args.name} {side}"
+            r = registry.execute("create_midi_track", {"name": name, "instrument_id": JX10}, ctx)
+            if r.get("error"):
+                raise RuntimeError(r["error"])
+            actions.append(r["action_id"])
+            tid = r["track_id"]
+            tracks.append(tid)
+            params = dict(SAW_STACK_BASE, **extra)
+            params["Tuning"] = 0.5 + sign * tune
+            for k, v in params.items():
+                rr = ctx.bridge.set_plugin_parameter(tid, 0, k, float(v))
+                actions.append(rr["action_id"])
+            aid = ctx.bridge.write_automation(tid, "pan", _pts([(0, sign * args.width)]))
+            actions.append(aid["action_id"] if isinstance(aid, dict) else aid)
+        result, err = _bridge_call(ctx.bridge.create_bus, args.name, tracks)
+        if err:
+            raise RuntimeError(err)
+        actions.append(result.get("action_id") if isinstance(result, dict) else result)
+        bus = (result.get("bus_id") if isinstance(result, dict) else None) or args.name
+        return _result([a for a in actions if a], track_ids=tracks, bus_id=bus,
+                       detune_cents=args.detune_cents, width=args.width,
+                       next="insert_chords on both tracks with the same chords; "
+                            "filter / pump / gain on the bus")
     except Exception as e:
         _undo_all(ctx, actions)
         return {"error": f"{type(e).__name__}: {e}"}

@@ -166,7 +166,7 @@ def test_master_chain_compressor_then_true_peak_limiter_under_the_mp3_margin():
     names = [p["name"] for p in c.bridge.get_plugins("Master")["plugins"]]
     assert names == ["ACE Compressor (stereo)", "x42-dpl - Digital Peak Limiter Stereo"]
     lim = plugin(c, "Master", "x42-dpl - Digital Peak Limiter Stereo")
-    assert lim["Input Gain"] == 6 and lim["Threshold"] == -2.0 and lim["True Peak"] == 1.0
+    assert lim["Input Gain"] == 6 and lim["Threshold"] == -2.5 and lim["True Peak"] == 1.0
     assert r["verified"]["changed"]                             # the Master is read back
     run(c, "undo", action_id=r["action_id"])
     assert c.bridge.get_plugins("Master")["plugins"] == []

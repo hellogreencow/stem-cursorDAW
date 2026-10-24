@@ -183,7 +183,7 @@ def test_master_chain_lands_on_the_master_and_plain_undo_takes_all_of_it(session
     assert eq["Frequency H"]["value"] == 6000
     assert all(eq[f"Filter {k}"]["value"] == 0 for k in ("L", "1", "2", "3", "4"))
     lim = m[2]["params"]
-    assert lim["Threshold"]["value"] == -2 and lim["True Peak"]["value"] == 1
+    assert lim["Threshold"]["value"] == -2.5 and lim["True Peak"]["value"] == 1
     assert lim["Input Gain"]["value"] == 4
     # "undo that": the whole chain, not its last parameter
     u = run(ctx, "undo")
