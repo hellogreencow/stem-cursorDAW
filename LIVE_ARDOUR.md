@@ -1402,6 +1402,64 @@ riser's Glide track, whose fader `add_riser` already automates. 8.12 was not run
 - **Weak spots:** above 3 kHz the drops are dark (-15 dB), because the formant voice stops at 9 kHz and the
   hats are moderate. The chop is a formant synth, not a singer. The stabs are a stock zyn preset.
 
+## Moombahton on 8.12, top end, chop tone and a wide saw stack, live (2026-10-24)
+
+Fresh chroots again: stock Ardour 8.12 (trixie) and 9.8 (forky), headless, Dummy backend, no
+`lv2-dev`, `python -m stem.kits install`, dialogs skipped with the seeded config (a new session
+needs one click on Start). Screenshots work with `ffmpeg -f x11grab` inside the chroot (no `xwd` there).
+
+- **Moombahton on 8.12.** `examples/diplo_vibe_track.py` ran with 169 calls and 0 errors. Per-section
+  LUFS matched the 9.8 table within 0.1 LU (drop -10.5, breakdown -14.8). In the 808's own export,
+  G1 slides to G2 (49 to 98 Hz) in 0.12 s on beat 2. In the drums' own export, the air horn adds
+  13.5 dB in 0.7-4 kHz on the drop's first beat compared with the same beat a bar later. The chop
+  imports as stereo (L/R 0.63).
+- **Chop tone** (offline, the same 12-note hook, `tone` soft vs buzz). 2-5 kHz against 0.3-2 kHz
+  went from -9.5 to -15.6 dB. Spectral flatness at 2-8 kHz went from 0.056 to 0.174. Air at
+  8-14 kHz went from -32.7 to -20.3 dB of the total. Above 3 kHz it was -15.9 before and -16.5 after.
+  On a 5-layer "hey" the flatness went from 0.061 to 0.211.
+- **Top end.** On 8.12 the Diplo drop measured 14.8 dB under its total from 3 to 10 kHz. These are
+  master air shelves tried through `add_master_chain` (drop export, limiter drive 9; bands are dB of the total):
+
+| shelf | 3-10 kHz | 2-5 kHz | 10-20 kHz | LUFS |
+|---|---|---|---|---|
+| none | -14.8 | -14.9 | -16.2 | -10.6 |
+| 3 dB at 8 kHz | -14.3 | -14.9 | -14.2 | -10.7 |
+| **4 dB at 6 kHz (default)** | -13.3 | -14.7 | -13.5 | -10.7 |
+| 3 dB at 5 kHz | -13.4 | -14.5 | -14.2 | -10.7 |
+| 6 dB at 8 kHz | -13.3 | -15.0 | -12.4 | -10.9 |
+
+  In an on/off A/B of the default shelf in the same session, the French house drop (deep house
+  replay on 8.12) went from -9.7 to -8.6 dB at 3-10 kHz and from -12.0 to -9.9 dB at 10-20 kHz.
+  The Diplo drop on 9.8 went from -14.8 to -13.2 and from -15.8 to -13.1. 2-5 kHz moved 0.2 dB or
+  less, and loudness moved 0.2 LU or less. A shelf cannot fix a dark source: the chop has the most
+  midrange energy in the drop and the least above 3 kHz.
+- **Ceiling.** With the shelf on, a -2.0 ceiling gave -1.9 dBTP in the WAV but -0.8 dBTP after 256k
+  MP3. The default ceiling is now -2.5.
+- **Undo bug (8.12 and 9.8).** A Processor has no `id()` in Lua; only `to_stateful():id()` exists.
+  Plugin keys therefore fell back to the name. On a replayed session that already had a master
+  chain, undoing a second `add_master_chain` by its id was refused ("the parameter has been
+  changed since", read off the first, automated limiter). A plain undo reset the first compressor.
+  Keys now come from the Stateful id; undo by id restores cleanly on both versions.
+- **Wide saw stack** (`create_saw_stack`, 8.12). Two JX10 tracks, OSC Fine 0.56 and 0.63, Tuning
+  0.48 and 0.52 (the copies measure -4 and +4 cents), filter open, panned ±0.85, on a bus.
+  Measured on a held Am9 against zyn Hard Saw: L/R 0.35 vs 0.65; above 2 kHz -9.5 vs -12.1 dB;
+  above 5 kHz -13.7 vs -18.9 dB; 1-5 kHz envelope swing 15 vs 7 dB; 2 dB lost in a mono sum
+  vs 0.8. The stack is wider and brighter, but it has twice the beating. **Not the default**
+  without someone listening.
+- **Diplo v2 (9.8).** The same replay with the soft chop, the shelf, the -2.5 ceiling and drops
+  driven to 10.2 dB: 169 calls, 0 errors.
+
+| Section | LUFS | 3-10 kHz | 10-20 kHz |
+|---|---|---|---|
+| Verse | -12.8 | -12.7 | -12.4 |
+| Drop | -11.0 | -13.4 | -13.4 |
+| Breakdown | -14.8 | -11.6 | -9.8 |
+| Drop 2 | -11.0 | -13.3 | -13.5 |
+
+  The lows stay mono (side 35 dB under mid below 150 Hz). The 256k MP3 measures -12.5 LUFS
+  integrated with a true peak of -1.38 dBTP. The drop is 0.5 LU quieter than v1: the drive buys
+  little once the limiter is working (+0.7 dB of drive gave +0.15 LU).
+
 ## Limits
 
 - Debian's builds, not the ardour.org binaries.

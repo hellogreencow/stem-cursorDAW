@@ -264,8 +264,8 @@ Phase 0/1 build lives in this repo (~/Desktop/stem), agent-first as planned:
   `set_tempo` now keeps them on their beats, and `add_marker` takes a bar or
   beat. A JX10 detuned saw stack for the chords was measured: it plays the
   written pitch with more body and beating than Hard Saw, but it is mono, so
-  Hard Saw stays the default (LIVE_ARDOUR.md). Still open: a wide custom saw
-  stack; one meter from the start; sends unreported
+  Hard Saw stays the default (LIVE_ARDOUR.md). The wide stack followed on
+  2026-10-24 (below)
 - ✅ (2026-10-23) Moombahton, for "match Diplo's vibe": `get_style_guide` answers
   "diplo", "major lazer", "jack u", "moombahton" and "dembow" with a moombahton
   playbook. New grooves: `moombahton` (four on the floor under the dembow,
@@ -275,5 +275,16 @@ Phase 0/1 build lives in this repo (~/Desktop/stem), agent-first as planned:
   `render_vocal_chop` tool: Stem's formant voice sings a hook in pitched,
   gated syllables with scoops and falls, doubled wide (no samples). Proof:
   `examples/diplo_vibe_track.py`, rendered on 9.8, with measurements in
-  LIVE_ARDOUR.md. Still open: a brighter chop (the formants stop at 9 kHz),
-  an 8.12 run of the moombahton track.
+  LIVE_ARDOUR.md. The 8.12 run followed on 2026-10-24.
+- ✅ (2026-10-24) Top end and chop tone. The moombahton replay runs on stock 8.12
+  too (169 calls, 0 errors, within 0.1 LU of 9.8; the 808 slides and the air horn were
+  checked in the exports). `render_vocal_chop` now sings with a softer source by default (`tone`:
+  soft or buzz): 6 dB less 2-5 kHz harshness, 3x flatter 2-8 kHz, +12 dB air.
+  `add_master_chain` adds an air shelf (ACE EQ, 4 dB at 6 kHz) and its ceiling
+  is -2.5 (the brighter top overshot in the MP3 encoder). `create_saw_stack`:
+  two detuned JX10s panned apart on a bus (L/R 0.35, brighter than Hard Saw,
+  twice the beating), an option, not the default. Fixed: undo mixed up two
+  plugins with the same name on one track. Proof: the v2 Diplo render from the same
+  replay. Still open: the darkness is mostly in the sources
+  (chop, stabs); someone listening to the chop and the saw stack; one meter
+  from the start; sends unreported
