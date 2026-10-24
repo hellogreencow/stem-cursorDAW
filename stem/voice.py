@@ -293,10 +293,45 @@ def midi_hz(p: float) -> float:
     return 440.0 * 2 ** ((p - 69) / 12.0)
 
 
+def _schroeder(k: int, n: int = 64) -> float:
+    """Schroeder phase of harmonic k: spreads the harmonics' peaks over the
+    period, so the wave is not one sharp pulse per cycle (the 'buzz' of a
+    phase-aligned harmonic stack). Fixed per k, so it is continuous across
+    segments."""
+    return math.pi * k * (k - 1) / n
+
+
+def _air_shaped_noise(n, formants, scale, rng):
+    """Breath: white noise shaped by the vowel's formants (a whisper of the
+    same vowel) plus a soft air band from 5 kHz up, the part of a real
+    voice that is noise rather than harmonics."""
+    if n <= 0:
+        return np.zeros(0)
+    w = rng.standard_normal(n)
+    spec = np.fft.rfft(w)
+    f = np.fft.rfftfreq(n, 1.0 / SR)
+    shape = _formant_env(f, [scale * F for F in formants],
+                         bws=(130.0 * scale, 160.0 * scale, 260.0 * scale))
+    air = 1.2 / (1.0 + (5000.0 / np.maximum(f, 1.0)) ** 4) / (1.0 + (f / 13000.0) ** 6)
+    spec *= shape + air
+    spec[f < 150] = 0
+    y = np.fft.irfft(spec, n)
+    return y / (np.sqrt(np.mean(y ** 2)) + 1e-12)
+
+
 def _voiced_curve(f0: np.ndarray, f_start, f_end, phase0: float, scale: float,
-                  rng, breath: float = 0.06) -> Tuple[np.ndarray, float]:
+                  rng, breath: float = 0.06, tone: str = "soft") -> Tuple[np.ndarray, float]:
     """Buzz following the pitch curve f0 (Hz per sample), formants gliding
-    from f_start to f_end (scaled by `scale`), plus formant-shaped breath."""
+    from f_start to f_end (scaled by `scale`), plus formant-shaped breath.
+
+    tone "soft" (the default since 2026-10-24) is a gentler source: the
+    harmonics fall 6 dB per octave (a glottal pulse with lip radiation,
+    instead of 3 dB), roll off above 6 kHz, carry Schroeder phases instead
+    of all peaking together, and shimmer by about 2 %; the breath is the
+    vowel whispered plus air above 5 kHz. Measured on a chop hook: spectral
+    flatness from 2 to 8 kHz went from 0.056 to the value in LIVE_ARDOUR.md,
+    with the energy above 3 kHz kept (see LIVE_ARDOUR.md). tone "buzz" is the
+    original source."""
     n = len(f0)
     if n <= 0:
         return np.zeros(0), phase0
@@ -304,17 +339,33 @@ def _voiced_curve(f0: np.ndarray, f_start, f_end, phase0: float, scale: float,
     fm = [scale * (a + (b - a) * x) for a, b in zip(f_start, f_end)]
     base = phase0 + np.cumsum(2 * math.pi * f0 / SR)
     nh = int(9000 // max(60.0, float(np.min(f0))))
+    soft = tone != "buzz"
     out = np.zeros(n)
     for k in range(1, nh + 1):
         fk = k * f0
         a_k = sum(g / (1.0 + ((fk - F) / (bw * scale)) ** 2)
                   for F, bw, g in zip(fm, (90.0, 110.0, 170.0), (1.0, 0.6, 0.35)))
         a_k = np.where(fk < 0.45 * SR, a_k, 0.0)       # nothing above Nyquist
-        out += a_k * np.sin(k * base) / math.sqrt(k)
+        if soft:
+            a_k = a_k / (1.0 + (fk / 6000.0) ** 4)
+            out += a_k * np.sin(k * base + _schroeder(k)) * (1.6 / k)
+        else:
+            out += a_k * np.sin(k * base) / math.sqrt(k)
     out /= 3.0
+    if soft and n > 64:
+        # shimmer: a slow ~2 % wobble of the level, as a real voice has
+        lp = np.convolve(rng.standard_normal(n), np.ones(441) / 441.0, mode="same")
+        out *= 1.0 + 0.02 * lp / (np.std(lp) + 1e-12)
     if breath > 0:
-        noise = _band_noise(n, 1200 * scale, 9000, rng)
-        out += breath * noise * (0.3 + 0.7 * np.abs(out) / (np.max(np.abs(out)) + 1e-9))
+        if soft:
+            mid = [(a + b) / 2.0 for a, b in zip(f_start, f_end)]
+            noise = _air_shaped_noise(n, mid, scale, rng)
+            lvl = np.sqrt(np.mean(out ** 2)) + 1e-12
+            env = 0.35 + 0.65 * np.abs(out) / (np.max(np.abs(out)) + 1e-9)
+            out += breath * 3.5 * lvl * noise * env
+        else:
+            noise = _band_noise(n, 1200 * scale, 9000, rng)
+            out += breath * noise * (0.3 + 0.7 * np.abs(out) / (np.max(np.abs(out)) + 1e-9))
     return out, float(base[-1])
 
 
@@ -343,7 +394,7 @@ def pitch_curve(n: int, pitch: float, scoop: float = 1.5, bend: float = 0.0,
 
 def render_sung_syllable(syl: str, seconds: float, pitch: float, rng, phase=0.0,
                          scale: float = 1.17, scoop: float = 1.5, bend: float = 0.0,
-                         breath: float = 0.06, detune_cents: float = 0.0):
+                         breath: float = 0.06, detune_cents: float = 0.0, tone: str = "soft"):
     """One sung, pitched syllable lasting `seconds`; consonants keep their
     noise, the vowel (and voiced consonants) follow the pitch curve."""
     onset, vowel, coda = parse_syllable(syl)
@@ -365,19 +416,21 @@ def render_sung_syllable(syl: str, seconds: float, pitch: float, rng, phase=0.0,
         kind, prm = CONSONANTS[c]
         if kind in ("nasal", "glide"):
             seg, phase = _voiced_curve(f0_all[pos:pos + k], prm,
-                                       v_start if kind == "glide" else prm, phase, scale, rng, 0.0)
+                                       v_start if kind == "glide" else prm, phase, scale, rng, 0.0,
+                                       tone)
             seg = (0.5 if kind == "nasal" else 0.8) * seg * _env(k, 0.004, 0.0)
         else:
             seg = _consonant(c, k, v_start, rng) * 0.8
         parts.append(seg)
         pos += k
-    vow, phase = _voiced_curve(f0_all[pos:pos + n_v], v_start, v_end, phase, scale, rng, breath)
+    vow, phase = _voiced_curve(f0_all[pos:pos + n_v], v_start, v_end, phase, scale, rng, breath,
+                               tone)
     parts.append(vow * _env(len(vow), 0.005, 0.012 if coda else 0.02))
     pos += n_v
     for c, k in zip(coda, lens_co):
         kind, prm = CONSONANTS[c]
         if kind in ("nasal", "glide"):
-            seg, phase = _voiced_curve(f0_all[pos:pos + k], prm, prm, phase, scale, rng, 0.0)
+            seg, phase = _voiced_curve(f0_all[pos:pos + k], prm, prm, phase, scale, rng, 0.0, tone)
             seg = 0.5 * seg * _env(k, 0.0, 0.01)
         else:
             seg = _consonant(c, k, v_end, rng) * 0.7
@@ -391,18 +444,21 @@ def render_sung_syllable(syl: str, seconds: float, pitch: float, rng, phase=0.0,
 
 def render_vocal_chop(events: Sequence[dict], voice: str = "female", layers: int = 2,
                       scoop: float = 1.5, breath: float = 0.06, width: float = 0.8,
-                      seed: int = 11) -> np.ndarray:
+                      seed: int = 11, tone: str = "soft") -> np.ndarray:
     """Stereo (n, 2) float audio of sung syllables. events: dicts with
     syllable, start_s, seconds, pitch (MIDI, may be fractional), optional
     bend (semitones over the note's tail). layers: 1 = one dry voice
     (centre); 2 = a double, one voice a few cents sharp and slightly left,
     the other flat and right (the wide chop lead); 3-6 = a stack of voices
-    with different formants and timing (a shout or a crowd "hey")."""
+    with different formants and timing (a shout or a crowd "hey"). tone:
+    "soft" (default) or "buzz" (the original, harsher source)."""
     if not events:
         raise ValueError("no events to sing")
     scale0 = VOICE_FORMANTS.get(voice)
     if scale0 is None:
         raise ValueError(f"voice is one of {', '.join(VOICE_FORMANTS)}")
+    if tone not in ("soft", "buzz"):
+        raise ValueError("tone is soft or buzz")
     layers = max(1, min(6, int(layers)))
     total = max(e["start_s"] + e["seconds"] for e in events) + 0.15
     out = np.zeros((int(total * SR) + 1, 2))
@@ -421,7 +477,7 @@ def render_vocal_chop(events: Sequence[dict], voice: str = "female", layers: int
         for e in events:
             y, phase = render_sung_syllable(e["syllable"], e["seconds"], e["pitch"], rng, phase,
                                             scale=scale, scoop=scoop, bend=e.get("bend", 0.0),
-                                            breath=breath, detune_cents=det)
+                                            breath=breath, detune_cents=det, tone=tone)
             i = int(round((e["start_s"] + delay) * SR))
             m = min(len(y), len(out) - i)
             out[i:i + m, 0] += gl * y[:m]

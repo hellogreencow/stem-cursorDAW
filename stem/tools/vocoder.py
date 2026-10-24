@@ -262,6 +262,11 @@ class RenderVocalChop(BaseModel):
     gate: float = Field(default=0.85, gt=0.1, le=1.0,
                         description="Share of each note sung: lower is choppier")
     breath: float = Field(default=0.06, ge=0, le=0.4)
+    tone: Literal["soft", "buzz"] = Field(
+        default="soft",
+        description="soft: a gentler voice (6 dB/oct harmonics, spread phases, breath "
+                    "and air above 5 kHz), less buzzy; buzz: the original harsher "
+                    "formant buzz")
     name: str = Field(default="Vocal Chop", description="Name of the imported audio track")
 
     @model_validator(mode="after")
@@ -324,7 +329,7 @@ def render_vocal_chop(args, ctx):
                "seconds": e["beats"] * spb, "pitch": e["pitch"], "bend": e["bend"]}
               for e in plan]
     audio = voice.render_vocal_chop(events, voice=args.voice, layers=args.layers,
-                                    scoop=args.scoop, breath=args.breath)
+                                    scoop=args.scoop, breath=args.breath, tone=args.tone)
     slug = re.sub(r"[^A-Za-z0-9 _-]+", "", args.name).strip() or "chop"
     path = os.path.join(voice_dir(), f"{slug}.wav")
     n = 1
@@ -340,6 +345,7 @@ def render_vocal_chop(args, ctx):
     out = {"action_id": result, "track_id": new[0] if new else None, "file": path,
            "starts_at_beat": first, "seconds": round(len(audio) / voice.SR, 2),
            "stereo": args.layers > 1, "voice": args.voice, "layers": args.layers,
+           "tone": args.tone,
            "notes_sung": len(plan),
            "falls": sum(1 for e in plan if e["bend"] < 0),
            "syllables": [{"text": e["syllable"], "beat": round(e["beat"], 3),
