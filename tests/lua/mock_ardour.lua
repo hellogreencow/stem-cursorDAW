@@ -312,12 +312,58 @@ function tcnt:str() return (self.domain == 1 and "b" or "a") .. tostring(self.ti
 local function mktcnt(s, domain, ticks) return setmetatable({s=s, domain=domain, ticks=ticks},tcnt) end
 
 METER = { 4, 4 }
+-- meter changes later in the song, made by hand in Ardour: { {beat=, d=, n=} }
+-- in order. Live 8.12/9.8 (2026-10-25): a meter set at beat 16 reads back from
+-- meter_at (16.0) as the OLD meter and from 16.5 on as the new one, and
+-- bbt_at counts bars in each meter
+METER_CHANGES = {}
+-- STEM_MOCK_METER_CHANGES="16:3/4,25:6/8": the session opens with them
+for b, d, n in string.gmatch(env("STEM_MOCK_METER_CHANGES") or "", "([%d%.]+):(%d+)/(%d+)") do
+  METER_CHANGES[#METER_CHANGES+1] = { beat = tonumber(b), d = tonumber(d), n = tonumber(n) }
+end
+local function pos_ticks(pos)
+  local ok, t = pcall(function() return pos:beats():to_ticks() end)
+  return ok and t or 0
+end
+local function meter_for_beat(b, inclusive)
+  local d, n = METER[1], METER[2]
+  for _, c in ipairs(METER_CHANGES) do
+    if b > c.beat or (inclusive and b >= c.beat) then d, n = c.d, c.n end
+  end
+  return d, n
+end
 local function mk_tempomap(get_bpm, set_bpm, set_meter_cb)
   return {
     -- TempoMap:meter_at(pos) -> MeterPoint (divisions_per_bar, note_value)
     meter_at = function(self, pos)
-        return { divisions_per_bar = function() return METER[1] end,
-                 note_value = function() return METER[2] end }
+        local d, n = meter_for_beat(pos_ticks(pos) / 1920, false)
+        return { divisions_per_bar = function() return d end,
+                 note_value = function() return n end }
+    end,
+    -- TempoMap:bbt_at(pos):str () -> "bar|beat|ticks", beats of the meter's note value
+    bbt_at = function(self, pos)
+        local b = pos_ticks(pos) / 1920
+        local bar, start = 1, 0
+        local seg = { { beat = 0, d = METER[1], n = METER[2] } }
+        for _, c in ipairs(METER_CHANGES) do seg[#seg+1] = c end
+        for i, s in ipairs(seg) do
+          local nxt = seg[i + 1]
+          local len = s.d * 4 / s.n
+          local stop = (nxt and nxt.beat < b) and nxt.beat or b
+          if s.beat <= b then
+            local whole = math.floor((stop - s.beat) / len + 1e-9)
+            if nxt and nxt.beat < b then bar = bar + math.ceil((nxt.beat - s.beat) / len - 1e-9)
+            else
+              bar = bar + whole
+              local rem = (b - s.beat) - whole * len
+              local q = rem * s.n / 4
+              local beat = math.floor(q + 1e-9)
+              local ticks = math.floor((q - beat) * 1920 + 0.5)
+              return { str = function() return string.format("%d|%d|%d", bar, beat + 1, ticks) end }
+            end
+          end
+        end
+        return { str = function() return "1|1|0" end }
     end,
     quarters_per_minute_at = function(self,pos)
         if QPM_FAILS then error("quarters_per_minute_at unavailable on this build") end
@@ -1687,6 +1733,9 @@ function USER.add_effect(a)
   fx[#fx+1] = f
 end
 function USER.set_meter(a) METER = { a.divisions, a.note_value } end
+function USER.add_meter_change(a)
+  METER_CHANGES[#METER_CHANGES+1] = { beat = a.beat, d = a.divisions, n = a.note_value }
+end
 function USER.add_location(a)
   MARKS[#MARKS+1] = mklocation(a.name, a.samples, a.kind, a.end_samples)
 end

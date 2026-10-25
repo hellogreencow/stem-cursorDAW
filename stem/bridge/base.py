@@ -65,6 +65,9 @@ class SessionOverview:
     # feeds: [route names], sends: [...], sent_from: [{track_id, level_db,
     # placement}]}]
     buses: list = field(default_factory=list)
+    # meter changes after the start, made in Ardour by hand:
+    # [{bar, beat, meter}]; Stem's bar math uses the first meter throughout
+    meter_changes: list = field(default_factory=list)
 
 
 #: lanes write_automation / get_automation know, and their value ranges

@@ -220,7 +220,8 @@ class ArdourBridge(Bridge):
             sample_rate=r.get("sample_rate", 48000),
             tracks=tracks, markers=markers,
             playhead_seconds=r.get("playhead_seconds", 0.0),
-            buses=[_bus(b) for b in _as_list(r.get("buses")) or []])
+            buses=[_bus(b) for b in _as_list(r.get("buses")) or []],
+            meter_changes=[dict(m) for m in _as_list(r.get("meter_changes")) or []])
 
     def get_midi_notes(self, track_id: str) -> list:
         r = self._call("get_midi_notes", {"track_id": track_id})

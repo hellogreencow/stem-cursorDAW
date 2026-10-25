@@ -86,6 +86,15 @@ def get_session_overview(args, ctx):
         "tracks": [_track_out(t) for t in s.tracks],
         "markers": s.markers,
     }
+    changes = list(getattr(s, "meter_changes", None) or [])
+    if changes:
+        out["meter_changes"] = changes
+        first = changes[0]
+        out["meter_warning"] = (
+            f"the meter changes to {first.get('meter')} at bar {first.get('bar')} (beat "
+            f"{first.get('beat')}), set in Ardour. Stem counts every bar in the first "
+            f"meter ({s.meter}), so bar numbers, 'a chord a bar' and drum-pattern bars "
+            "from there on are off: place notes there by beat, not by bar")
     buses = [b for b in (getattr(s, "buses", None) or []) if isinstance(b, dict)]
     if buses:
         out["buses"] = [{k: b.get(k) for k in ("bus_id", "gain_db", "muted", "inputs",

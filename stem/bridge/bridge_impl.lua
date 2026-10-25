@@ -1484,6 +1484,42 @@ function handlers.route_to_bus (args)
     return { ok = true, action_id = action_id, undoable = true, bus_id = dest:name (), tracks = names }
 end
 
+-- Meter changes later in the song (2026-10-25). Stem writes one meter, at the
+-- start, and counts every bar in it. A meter change a user makes in Ardour
+-- later in the song would make Stem's bar numbers wrong from there on, without
+-- a word. Live 8.12/9.8: the tempo map has no list of its meter points in Lua
+-- (no meters (), no get_state ()), so they are found by reading meter_at every
+-- half beat; at the exact beat of a change meter_at still reads the old meter,
+-- and bbt_at counts bars in each meter, so the bar a change opens is read
+-- from bbt_at.
+local function meter_changes (max_beats)
+    local out = {}
+    pcall (function ()
+        local m = Temporal.TempoMap.read ()
+        local function pos (b) return Temporal.timepos_t.from_ticks (math.floor (b * TPB + 0.5)) end
+        local function at (b)
+            local x = m:meter_at (pos (b))
+            return math.floor (x:divisions_per_bar () + 0.5), math.floor (x:note_value () + 0.5)
+        end
+        local pd, pn = at (0)
+        local b = 0.5
+        while b <= max_beats do
+            local d, n = at (b)
+            if d ~= pd or n ~= pn then
+                local s = m:bbt_at (pos (b)):str ()
+                local bar, beat, ticks = string.match (s, "^(%d+)|(%d+)|(%d+)$")
+                bar, beat, ticks = tonumber (bar), tonumber (beat), tonumber (ticks)
+                local start = b - ((beat - 1) + ticks / TPB) * 4 / n
+                out[#out + 1] = { bar = bar, beat = math.floor (start * 1000 + 0.5) / 1000,
+                                  meter = string.format ("%d/%d", d, n) }
+                pd, pn = d, n
+            end
+            b = b + 0.5
+        end
+    end)
+    return out
+end
+
 function handlers.get_session_overview (args)
     local tracks = {}
     for r in Session:get_routes ():iter () do
@@ -1520,6 +1556,8 @@ function handlers.get_session_overview (args)
         tracks           = tracks,
         buses            = try (bus_list),
         markers          = session_markers (sr),
+        -- 1024 beats: 256 bars of 4/4 (each read is one meter_at call)
+        meter_changes    = meter_changes (tonumber (args.meter_scan_beats) or 1024),
     }
 end
 

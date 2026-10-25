@@ -1536,3 +1536,38 @@ against the send-less export:
 **Not covered.** External (port) sends and foldback sends are listed with `internal: false` or not at all;
 Stem makes only aux sends. Send pan follows the track's panner (Ardour's default) and is not reported. Send
 level automation is not a `write_automation` lane. The replay tracks do not use sends yet (no re-render).
+
+
+## More than one meter: what Ardour's Lua allows, and what Stem does now (2026-10-25)
+
+Probed on stock 8.12 and 9.8, identical on both (`live/` probes in the task folder):
+- **Writing a change works.** `TempoMap.write_copy ()`, `set_meter (Temporal.Meter (3, 4),
+  timepos_t.from_ticks (16 * 1920))`, `TempoMap.update`. Bars then follow it: `bbt_at` reads beat 16 as 5|1|0,
+  beat 19 as 6|1|0 (a 3-beat bar 5). `meter_at` at the exact beat of the change still reads the OLD meter;
+  half a beat later the new one.
+- **Removing one does not.** `TempoMap:remove_meter` is not bound in either version (`attempt to call a nil
+  value`). The only way back is writing the old meter at the same place, which leaves a redundant point
+  (counts are right again: beat 19 -> 5|4|0, beat 20 -> 6|1|0). Ardour's own tempo-map undo command
+  (TempoCommand) is not reachable from Lua either.
+- **Listing them does not.** No `meters ()`, no `get_state ()` on the map; points can only be found by
+  reading `meter_at` along the timeline.
+- **BBT to beats has no inverse.** `quarters_at` takes a timepos only (a BBT argument is refused) and
+  `Temporal.BBT_Time` is not constructible; `bbt_walk` works on BBT only. A bar's beat has to be found by
+  walking.
+
+**Why Stem still writes one meter.** Following a mid-song change means a bar map (bar -> beat) behind every
+bar count: region sizing, loop copies, `insert_drum_pattern` bars, "a chord a bar", the swing tail rule,
+`add_marker` by bar, and the Python tools that compute beats from `beats_per_bar`. That is a change across
+most tools, and its undo could only overwrite (no `remove_meter`), so a `set_meter` at a bar would leave
+points behind on every undo. Not built today.
+
+**What changed (this commit).** The overview now reads meter changes that a user made in Ardour
+(`meter_changes`: [{bar, beat, meter}], found by reading `meter_at` every half beat over the first 1024 beats,
+with `bbt_at` for the bar; the read costs about as much as a ping) and `get_session_overview` adds a
+`meter_warning` saying bar counts are off from that bar on and to place notes by beat there. Before, Stem
+miscounted those bars without a word. Live on both versions, with 3/4 written at beat 16 and 6/8 at beat 25:
+`[{bar 5, beat 16, 3/4}, {bar 8, beat 25, 6/8}]`, the warning, `beats_per_bar` still 4.
+
+**The way to build it next:** a Lua `bar_map` handler (bar starts by walking `bbt_at`, cached per call) that
+`beats_per_bar`, `bar_ceil_beats` and the Python bar math take instead of one number; `set_meter` with
+`at_bar`, undone by writing the previous meter back and saying a redundant point stays.

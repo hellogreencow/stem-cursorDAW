@@ -296,4 +296,9 @@ Phase 0/1 build lives in this repo (~/Desktop/stem), agent-first as planned:
   9.8 by level arithmetic in real-level exports (+6.02 dB at a 0 dB send into an
   empty bus, +3.53 at -6), a reverb tail only with the send, pre-fader ignoring
   the fader, and save/quit/reopen (LIVE_ARDOUR.md). Still open: send pan and send
-  automation; one meter from the start; the darkness is mostly in the sources
+  automation; the darkness is mostly in the sources
+- ✅ (2026-10-25) Meter changes read back, not yet followed. Ardour's Lua can write
+  a meter mid-song but cannot remove or list one (no `remove_meter`, no `meters`),
+  and has no BBT-to-beats call. The overview now finds a user's meter changes
+  (`meter_changes`) and warns that Stem's bars are off from there. Still open:
+  a bar map behind every bar count, and `set_meter` at a bar (LIVE_ARDOUR.md)
