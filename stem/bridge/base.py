@@ -46,6 +46,9 @@ class TrackInfo:
     # what the track's output feeds, by route name (["Master"], ["Music"]);
     # None when the bridge does not report routing
     output: Optional[list] = None
+    # aux sends: [{bus_id, level_db (None = -inf), placement "pre"|"post",
+    # active}]; None when the bridge does not report sends
+    sends: Optional[list] = None
 
 
 @dataclass
@@ -59,7 +62,8 @@ class SessionOverview:
     playhead_seconds: float
     snapshot_id: Optional[str] = None
     # buses: [{bus_id, name, gain_db, muted, plugins, inputs: [track ids],
-    # feeds: [route names]}]
+    # feeds: [route names], sends: [...], sent_from: [{track_id, level_db,
+    # placement}]}]
     buses: list = field(default_factory=list)
 
 
@@ -352,8 +356,24 @@ class Bridge(ABC):
         modulator_pins, modulator_feeds and modulator_fed_before."""
         raise NotImplementedError("this bridge cannot add a vocoder")
 
+    def add_send(self, tracks: list, bus_id: str, level_db: float,
+                 pre_fader: bool = False) -> dict:
+        """Give each track (or bus) an aux send to bus_id at level_db, or
+        set the level of the send it already has (Ardour keeps one send per
+        target). Post-fader unless pre_fader. ONE undoable action: undo
+        removes the new sends and puts changed levels back. Returns
+        action_id, bus_id, sends [{track_id, level_db, placement, added,
+        previous_level_db?}] and sent_from (every send into the bus)."""
+        raise NotImplementedError("this bridge cannot add sends")
+
+    def remove_send(self, tracks: list, bus_id: str) -> dict:
+        """Remove the tracks' sends to bus_id. ONE undoable action: undo
+        puts each send back at its level and place."""
+        raise NotImplementedError("this bridge cannot remove sends")
+
     def get_buses(self) -> list:
-        """[{bus_id, name, gain_db, muted, plugins, inputs, feeds}]"""
+        """[{bus_id, name, gain_db, muted, plugins, inputs, feeds, sends,
+        sent_from}]"""
         return []
 
     # ---- audio health (concrete defaults; live bridge overrides) ----

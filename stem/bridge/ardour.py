@@ -86,10 +86,27 @@ def _as_list(v):
     return list(v)
 
 
+def _sends(rows) -> list:
+    """Aux sends as the bridge reports them; an empty Lua table arrives
+    as {} and a -inf level as a missing level_db."""
+    out = []
+    for s in _as_list(rows) or []:
+        s = dict(s)
+        s.setdefault("level_db", None)
+        s.pop("silent", None)
+        out.append(s)
+    return out
+
+
 def _bus(b: dict) -> dict:
     b = dict(b)
     for k in ("plugins", "inputs", "feeds"):
         b[k] = _as_list(b.get(k)) or []
+    # a bridge from before 2026-10-25 reports no sends: leave them out
+    # rather than claim there are none
+    for k in ("sends", "sent_from"):
+        if k in b:
+            b[k] = _sends(b.get(k))
     return b
 
 class ArdourBridge(Bridge):
@@ -189,7 +206,11 @@ class ArdourBridge(Bridge):
                                     soloed=bool(t.get("soloed", False)),
                                     gain_db=t.get("gain_db", 0.0),
                                     pan=pan, plugins=plugins,
-                                    output=_as_list(t.get("output"))))
+                                    output=_as_list(t.get("output")),
+                                    # a bridge from before 2026-10-25 sends
+                                    # no sends at all: None, not "none"
+                                    sends=(_sends(t.get("sends"))
+                                           if "sends" in t else None)))
         markers = r.get("markers") or []
         if isinstance(markers, dict):
             markers = list(markers.values())
@@ -513,6 +534,24 @@ class ArdourBridge(Bridge):
         out["repaired"] = _as_list(out.get("repaired")) or []
         for k in ("modulator_pins", "modulator_feeds", "modulator_fed_before"):
             out[k] = _as_list(out.get(k)) or []
+        return out
+
+    def add_send(self, tracks: list, bus_id: str, level_db: float,
+                 pre_fader: bool = False) -> dict:
+        r = self._mutate("add_send", {"tracks": list(tracks), "bus_id": bus_id,
+                                      "level_db": float(level_db),
+                                      "pre_fader": bool(pre_fader)})
+        out = dict(r)
+        out["action_id"] = self._record_action(r)
+        out["sends"] = _sends(out.get("sends"))
+        out["sent_from"] = _sends(out.get("sent_from"))
+        return out
+
+    def remove_send(self, tracks: list, bus_id: str) -> dict:
+        r = self._mutate("remove_send", {"tracks": list(tracks), "bus_id": bus_id})
+        out = dict(r)
+        out["action_id"] = self._record_action(r)
+        out["tracks"] = _as_list(out.get("tracks")) or []
         return out
 
     def get_buses(self) -> list:

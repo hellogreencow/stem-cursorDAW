@@ -160,6 +160,8 @@ def _mock_env(home, profile):
         env["STEM_MOCK_TEMPO_AT_OK"] = "1"
     if profile.get("marker_fails"):
         env["STEM_MOCK_MARKER_FAILS"] = "1"
+    if profile.get("send_add_fails"):
+        env["STEM_MOCK_SEND_ADD_FAILS"] = "1"
     if "bpm" in profile:
         env["STEM_MOCK_BPM"] = str(profile["bpm"])
     if "sample_rate" in profile:

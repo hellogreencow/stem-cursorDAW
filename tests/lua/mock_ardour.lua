@@ -95,6 +95,8 @@ local RESIZE_WRONG = env("STEM_MOCK_RESIZE_WRONG") == "1"
 local MOVE_WRONG = env("STEM_MOCK_MOVE_WRONG") == "1"
 local NO_BOUNCE = env("STEM_MOCK_NO_BOUNCE") == "1"
 local BOUNCE_FAILS = env("STEM_MOCK_BOUNCE_FAILS") == "1"
+-- Route::add_aux_send failing (an IO it cannot make): no send appears
+SEND_ADD_FAILS = env("STEM_MOCK_SEND_ADD_FAILS") == "1"
 local BOUNCE_SHORT = env("STEM_MOCK_BOUNCE_SHORT") == "1"
 -- Installed instruments, by URI (STEM_MOCK_PLUGINS). Names as the real
 -- plugins report them (read live on Debian 8.12 and 9.8, 2026-10-10).
@@ -1111,6 +1113,11 @@ local function mkroute(name, kind, instrument_uri, no_panner, strict_io)
   local pan = (not no_panner) and mkcontrol("pan", 0.5) or nil
   local solo = mkcontrol("solo", 0)
   local fx = {}   -- effects after the instrument (USER.add_effect)
+  -- aux sends (InternalSend), in chain order; s._pre: before the Fader
+  local sends = {}
+  local amp = { isnil = function() return false end,
+                display_name = function() return "Fader" end }
+  amp.sameinstance = function(self, o) return o == amp end
   local inst = instrument_uri and mkproc(instrument_uri, UNFLAGGED[instrument_uri] == nil) or nil
   local strict = (kind == "midi") and strict_io ~= false
   midi_track = { isnil=function() return kind~="midi" end, playlist=function() return pl end }
@@ -1161,7 +1168,47 @@ local function mkroute(name, kind, instrument_uri, no_panner, strict_io)
        rec("remove_processor")
        if inst == p then inst = nil return 0 end
        for i, f in ipairs(fx) do if f == p then table.remove(fx, i) return 0 end end
+       for i, s in ipairs(sends) do if s == p then table.remove(sends, i) return 0 end end
        return -1 end,
+    -- live 8.12/9.8 (2026-10-25): Route:amp () is the Fader processor;
+    -- nth_processor lists the chain (Recorder, latcomp, Player, TriggerBox,
+    -- Polarity, plugins, [pre sends], Fader, [post sends], Meter, main outs);
+    -- nth_send lists the sends only, nth_plugin the plugins only
+    amp=function() return amp end,
+    nth_send=function(self, n) return sends[n + 1] or nilptr() end,
+    nth_processor=function(self, n)
+       local chain = {}
+       if inst then chain[#chain+1] = inst end
+       for _, f in ipairs(fx) do chain[#chain+1] = f end
+       for _, s in ipairs(sends) do if s._pre then chain[#chain+1] = s end end
+       chain[#chain+1] = amp
+       for _, s in ipairs(sends) do if not s._pre then chain[#chain+1] = s end end
+       return chain[n + 1] or nilptr()
+    end,
+    -- Route::add_aux_send: a second send to the same target is not made;
+    -- a new InternalSend's gain is 0.0 (-inf), measured live
+    _add_send=function(self, dest, pre)
+       for _, s in ipairs(sends) do if s._dest == dest then return 0 end end
+       if SEND_ADD_FAILS then return -1 end
+       local gain = mkcontrol("send " .. dest:name(), 0.0)
+       local s = { _dest = dest, _pre = pre, _gain = gain }
+       s.isnil = function() return false end
+       s.display_name = function() return dest:name() end
+       s.name = function() return dest:name() end
+       s.active = function() return true end
+       s.sameinstance = function(_, o) return o == s end
+       s.gain_control = function() return gain end
+       s.to_send = function() return s end
+       s.to_internalsend = function() return { isnil = function() return false end,
+                                               target_route = function() return dest end } end
+       sends[#sends+1] = s
+       rec("add_aux_send " .. name .. " -> " .. dest:name() .. (pre and " pre" or " post"))
+       return 0
+    end,
+    _drop_sends_to=function(self, dest)
+       for i = #sends, 1, -1 do if sends[i]._dest == dest then table.remove(sends, i) end end
+    end,
+    _sends=function() return sends end,
     replace_processor=function(self, old, new, err)
        rec("replace_processor") if inst == old then inst = new return 0 end return -1 end,
     -- Route::nth_plugin(n): the n-th plugin insert in the chain, null past the end
@@ -1241,6 +1288,8 @@ local function remove_route(r)
   for i, x in ipairs(ROUTES) do
     if x == r then
       table.remove(ROUTES, i)
+      -- Session::remove_routes drops every aux send to the removed route
+      for _, o in ipairs(ROUTES) do o:_drop_sends_to(r) end
       -- Ardour drops every connection to and from a removed route's ports
       local o = r:output()
       for k = 0, o:n_ports():n_audio() - 1 do CONN[o:audio(k):name()] = nil end
@@ -1314,6 +1363,16 @@ Session = {
   transport_sample=function() return 0 end,
   transport_rolling=function() return false end,
   get_routes=function() return mklist(ROUTES) end,
+  -- Session::add_internal_sends -> add_internal_send: no send from or to a
+  -- singleton (the Master), none from a route to itself (session.cc)
+  add_internal_sends=function(self, dest, placement, rl)
+     rec("add_internal_sends -> " .. dest:name())
+     for r in rl:iter() do
+       if r ~= dest and not r:is_master() and not dest:is_master() then
+         r:_add_send(dest, placement == ARDOUR.Placement.PreFader)
+       end
+     end
+  end,
   route_by_name=function(self, n) for _, r in ipairs(ROUTES) do if r:name()==n then return r end end return nilptr() end,
   remove_route=function(self,r) rec("remove_route") remove_route(r) end,
   request_locate=function() rec("request_locate") end,
@@ -1466,6 +1525,13 @@ ARDOUR = {
   PluginType={ LV2=1, name=function(t,short) return "LV2" end },
   PresentationInfo={ max_order=4294967295, Flag={ AudioTrack=1, MidiTrack=2, AudioBus=4 } },
   TrackMode={ Normal=0 },
+  Placement={ PreFader=0, PostFader=1 },
+  RouteListPtr=function()
+    local items = {}
+    return { push_back=function(self, r) items[#items+1] = r end,
+             size=function() return #items end,
+             iter=function() return mklist(items):iter() end }
+  end,
   TransportRequestSource={ TRS_UI=0 },
   LocateTransportDisposition={ MustRoll=0, MustStop=1 },
   AutoState=AUTO,
@@ -1732,6 +1798,14 @@ function fx_state(r)
   return out
 end
 
+function send_state(r)
+  local out = {}
+  for _, s in ipairs(r:_sends()) do
+    out[#out+1] = { bus = s._dest:name(), gain = s._gain._v, pre = s._pre }
+  end
+  return out
+end
+
 function mock_state_json()
   local routes = {}
   local master
@@ -1762,7 +1836,8 @@ function mock_state_json()
     routes[#routes+1] = { name = r:name(), gain = r._gain._v, pan = r._pan and r._pan._v or "none", mute = r._mute._v,
                           gain_auto = lane(r._gain), pan_auto = r._pan and lane(r._pan) or "none",
                           instrument = (not inst:isnil()) and inst._uri or "", regions = regions,
-                          kind = r._kind, feeds = route_feeds(r), effects = fx_state(r) }
+                          kind = r._kind, feeds = route_feeds(r), effects = fx_state(r),
+                          sends = send_state(r) }
     ::next_route::
   end
   master = { gain = MASTER._gain._v, gain_auto = { state = MASTER._gain._auto, points = MASTER._gain._al._points() },

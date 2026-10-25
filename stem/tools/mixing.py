@@ -13,6 +13,8 @@ clipping. These tools give the agent those moves as single calls:
   track id like any other for add_effect, add_filter_sweep,
   add_sidechain_pump, write_automation (gain) and set_track_gain; the
   Master is "Master".
+* ``add_send`` / ``remove_send``: aux sends from tracks into a bus at a
+  level (a shared reverb or delay bus), the tracks' own outputs untouched.
 * ``add_drive``: saturation / distortion with a level-compensated output,
   in four amounts (warm, gritty, heavy, broken).
 * ``add_compressor``: bus or drum compression in named characters (glue,
@@ -133,14 +135,74 @@ def route_to_bus(args, ctx):
     return {k: v for k, v in result.items() if v is not None and k != "ok"}
 
 
+class AddSend(BaseModel):
+    tracks: List[str] = Field(min_length=1, description="Track (or bus) ids that send")
+    bus_id: str = Field(description="The bus they send to, e.g. a shared 'Reverb' bus "
+                                    "made with create_bus (no tracks) and a 100% wet reverb")
+    level_db: float = Field(default=-12.0, ge=-60.0, le=6.0,
+                            description="Send level in dB (0 = unity). A reverb send is "
+                                        "usually -18 to -8; the same call on a track that "
+                                        "already sends to this bus just sets its level")
+    pre_fader: bool = Field(default=False,
+                            description="Pre-fader: the send ignores the track's fader "
+                                        "(a fade-out leaves the reverb). Default post-fader")
+
+
+@registry.register(
+    "add_send",
+    "Add an aux send from tracks to a bus at a level, keeping their own "
+    "output where it is: the way to share ONE reverb or delay between many "
+    "tracks (create_bus 'Reverb' with no tracks, add_effect a reverb on it at "
+    "100% wet, then add_send each track at its own amount). A track that "
+    "already sends to the bus gets its level set instead (Ardour keeps one "
+    "send per bus). One undoable step. get_buses / get_session_overview show "
+    "every send.",
+    AddSend, mutates=True)
+def add_send(args, ctx):
+    result, err = _bridge_call(ctx.bridge.add_send, args.tracks, args.bus_id,
+                               args.level_db, args.pre_fader)
+    if err:
+        return {"error": err}
+    out = {k: v for k, v in result.items() if v is not None and k != "ok"}
+    if any(s.get("added") for s in result.get("sends") or []):
+        buses = {}
+        try:
+            buses = {b["bus_id"]: b for b in ctx.bridge.get_buses()}
+        except Exception:
+            pass
+        bus = buses.get(args.bus_id)
+        if bus is not None and not bus.get("plugins"):
+            out["hint"] = (f"{args.bus_id} has no effect on it yet, so the sends add dry "
+                           "signal; add_effect a reverb or delay on it (fully wet)")
+    return out
+
+
+class RemoveSend(BaseModel):
+    tracks: List[str] = Field(min_length=1, description="Track (or bus) ids")
+    bus_id: str = Field(description="The bus their sends go to")
+
+
+@registry.register(
+    "remove_send",
+    "Remove tracks' aux sends to a bus. One undoable step that puts each "
+    "send back at its level and place.",
+    RemoveSend, mutates=True)
+def remove_send(args, ctx):
+    result, err = _bridge_call(ctx.bridge.remove_send, args.tracks, args.bus_id)
+    if err:
+        return {"error": err}
+    return {k: v for k, v in result.items() if v is not None and k != "ok"}
+
+
 class NoArgs(BaseModel):
     pass
 
 
 @registry.register(
     "get_buses",
-    "List the session's buses: which tracks feed each, where it goes, its "
-    "fader and plugins.",
+    "List the session's buses: which tracks feed each (inputs), which send "
+    "to it and how loud (sent_from), its own sends, where it goes, its fader "
+    "and plugins.",
     NoArgs)
 def get_buses(args, ctx):
     try:

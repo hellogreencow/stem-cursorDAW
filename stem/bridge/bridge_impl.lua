@@ -1107,6 +1107,261 @@ local function routes_for (ids, what)
     return out
 end
 
+-- ======================================================================
+-- aux sends: route_sends / add_send / remove_send
+-- ======================================================================
+--
+-- Measured live on stock 8.12 and 9.8 (2026-10-25): Session:add_internal_sends
+-- (bus, ARDOUR.Placement.PostFader | PreFader, RouteListPtr) is the path
+-- Ardour's own "Send Tracks to Bus" script takes; it adds an InternalSend
+-- right after (PostFader) or right before (PreFader) the Fader, makes the
+-- bus's internal return if needed, and re-sorts the graph. A second send to
+-- the same bus, a send from a bus to itself and a send to the Master are
+-- quietly not made (Route::add_aux_send / Session::add_internal_send), so the
+-- bridge reads back what is there instead of trusting the call. A new send's
+-- level is -inf (gain_control () reads 0.0), so it is set right away.
+-- Route:nth_send (n) lists sends only (no plugins); nth_plugin lists plugins
+-- only. InternalSend has target_route () but no target_id () in Lua; a
+-- Processor has no id () of its own, its Stateful does.
+
+local SEND_FLOOR = 1e-9   -- a coefficient at or under this is -inf dB
+
+local function send_level_db (s)
+    local v = try (function () return s:to_send ():gain_control ():get_value () end)
+    if not finite (v) or v <= SEND_FLOOR then return nil end
+    return math.floor (ARDOUR.DSP.accurate_coefficient_to_dB (v) * 100 + 0.5) / 100
+end
+
+local function send_target (s)
+    local is = try (function () return s:to_internalsend () end)
+    if not is or try (function () return is:isnil () end) ~= false then return nil end
+    local t = try (function () return is:target_route () end)
+    if not t or try (function () return t:isnil () end) ~= false then return nil end
+    return t
+end
+
+-- "pre" when the send sits before the route's Fader, "post" after it
+local function send_placement (r, s)
+    local amp = try (function () return r:amp () end)
+    local seen_amp = false
+    for i = 0, 127 do
+        local p = try (function () return r:nth_processor (i) end)
+        if not p or try (function () return p:isnil () end) ~= false then break end
+        if amp and try (function () return p:sameinstance (amp) end) then seen_amp = true end
+        if try (function () return p:sameinstance (s) end) then
+            return seen_amp and "post" or "pre"
+        end
+    end
+    return nil
+end
+
+local function each_send (r, fn)
+    for i = 0, 63 do
+        local s = try (function () return r:nth_send (i) end)
+        if not s or try (function () return s:isnil () end) ~= false then break end
+        if fn (s, i) then return s end
+    end
+    return nil
+end
+
+-- the route's aux send to dest (one at most: Ardour makes no second one)
+local function send_to (r, dest)
+    return each_send (r, function (s)
+        local t = send_target (s)
+        return t ~= nil and t:sameinstance (dest)
+    end)
+end
+
+local function route_sends (r)
+    local out = {}
+    each_send (r, function (s)
+        local t = send_target (s)
+        local lvl = send_level_db (s)
+        out[#out + 1] = {
+            bus_id    = t and t:name () or nil,
+            name      = try (function () return s:display_name () end),
+            level_db  = lvl,
+            silent    = (lvl == nil),
+            active    = try (function () return s:active () end),
+            placement = send_placement (r, s),
+            internal  = (t ~= nil),
+        }
+        return false
+    end)
+    return out
+end
+
+-- who sends to bus, at what level: [{track_id, level_db, placement}]
+local function sends_into (bus)
+    local out = {}
+    for r in Session:get_routes ():iter () do
+        if not r:sameinstance (bus) then
+            local s = send_to (r, bus)
+            if s then
+                out[#out + 1] = { track_id = r:name (), level_db = send_level_db (s),
+                                  placement = send_placement (r, s) }
+            end
+        end
+    end
+    return out
+end
+
+local function set_send_coef (s, coef)
+    local c = s:to_send ():gain_control ()
+    c:set_value (coef, PBD.GroupControlDisposition.NoGroup)
+    return c:get_value ()
+end
+
+local function send_coef (s)
+    return try (function () return s:to_send ():gain_control ():get_value () end) or 0
+end
+
+local function add_one_send (r, dest, pre)
+    local rl = ARDOUR.RouteListPtr ()
+    rl:push_back (r)
+    Session:add_internal_sends (dest, pre and ARDOUR.Placement.PreFader or ARDOUR.Placement.PostFader, rl)
+    return send_to (r, dest)
+end
+
+local function send_dest (bus_id)
+    local dest = find_route (bus_id or "")
+    if not dest or dest:isnil () then fail ("no such bus: " .. tostring (bus_id)) end
+    if dest:is_master () then fail ("the Master is not a send target; route_to_bus sends a track's output there") end
+    if not dest:to_track ():isnil () then fail (tostring (bus_id) .. " is a track, not a bus; sends go to buses") end
+    return dest
+end
+
+function handlers.add_send (args)
+    local dest = send_dest (args.bus_id)
+    local members = routes_for (args.tracks, "a send source")
+    if #members == 0 then fail ("no tracks to send from") end
+    local db = tonumber (args.level_db)
+    if not finite (db) then fail ("bad level_db: " .. tostring (args.level_db)) end
+    if db > 6 then fail ("a send level above +6 dB is refused (got " .. tostring (db) .. ")") end
+    local want = ARDOUR.DSP.dB_to_coefficient (db)
+    local pre = args.pre_fader and true or false
+    local dest_feeds = {}
+    for _, n in ipairs (feeds (dest)) do dest_feeds[n] = true end
+    for _, r in ipairs (members) do
+        if r:sameinstance (dest) then fail ("a bus cannot send to itself") end
+        if dest_feeds[r:name ()] then
+            fail (dest:name () .. " feeds " .. r:name () .. "; a send back would loop")
+        end
+    end
+    assert_no_open_command ()
+    local dest_key = object_key (dest)
+    local done, rows = {}, {}
+    local ok, err = pcall (function ()
+        for _, r in ipairs (members) do
+            local s = send_to (r, dest)
+            local rec = { key = object_key (r), new = (s == nil) }
+            if s then
+                rec.prior = send_coef (s)
+                rec.placement = send_placement (r, s)
+            else
+                s = add_one_send (r, dest, pre)
+                if not s then fail ("Ardour did not add a send from " .. r:name () .. " to " .. dest:name ()) end
+                rec.placement = send_placement (r, s)
+            end
+            done[#done + 1] = rec
+            set_send_coef (s, want)
+            local row = { track_id = r:name (), level_db = send_level_db (s), added = rec.new,
+                          placement = rec.placement }
+            if not rec.new then
+                row.previous_level_db = (rec.prior > SEND_FLOOR)
+                    and math.floor (ARDOUR.DSP.accurate_coefficient_to_dB (rec.prior) * 100 + 0.5) / 100 or nil
+                if pre ~= (rec.placement == "pre") then
+                    row.note = "the send was already there " .. tostring (rec.placement)
+                               .. "-fader; its level changed, its place did not"
+                end
+            end
+            rows[#rows + 1] = row
+        end
+    end)
+    local function revert ()
+        local d = route_by_key (dest_key)
+        for i = #done, 1, -1 do
+            local rec = done[i]
+            local r = route_by_key (rec.key)
+            local s = (r and d) and send_to (r, d) or nil
+            if s then
+                if rec.new then r:remove_processor (s, nil, true)
+                else set_send_coef (s, rec.prior) end
+            end
+        end
+    end
+    if not ok then revert (); fail (tostring (err)) end
+    local names = {}
+    for _, r in ipairs (members) do names[#names + 1] = r:name () end
+    local action_id = journal_push ("send " .. table.concat (names, ", ") .. " to " .. dest:name (), {
+        check = function ()
+            local d = route_by_key (dest_key)
+            if not d then return false, "the bus is gone" end
+            for _, rec in ipairs (done) do
+                local r = route_by_key (rec.key)
+                if not r then return false, "a sending track is gone" end
+                if not send_to (r, d) then return false, "a send was already removed" end
+            end
+            return true
+        end,
+        inverse = revert,
+    })
+    return { ok = true, action_id = action_id, undoable = true, bus_id = dest:name (),
+             sends = rows, sent_from = sends_into (dest) }
+end
+
+function handlers.remove_send (args)
+    local dest = send_dest (args.bus_id)
+    local members = routes_for (args.tracks, "a send source")
+    if #members == 0 then fail ("no tracks named") end
+    local found = {}
+    for _, r in ipairs (members) do
+        local s = send_to (r, dest)
+        if not s then fail (r:name () .. " has no send to " .. dest:name ()) end
+        found[#found + 1] = { r = r, s = s, key = object_key (r), coef = send_coef (s),
+                              pre = (send_placement (r, s) == "pre"),
+                              active = try (function () return s:active () end) }
+    end
+    assert_no_open_command ()
+    local dest_key = object_key (dest)
+    local removed = {}
+    for _, f in ipairs (found) do
+        local rv = f.r:remove_processor (f.s, nil, true)
+        if rv ~= 0 or send_to (f.r, dest) then
+            -- put back what was taken so far
+            for _, g in ipairs (removed) do
+                local s = add_one_send (g.r, dest, g.pre)
+                if s then set_send_coef (s, g.coef) end
+            end
+            fail ("Ardour did not remove the send from " .. f.r:name ())
+        end
+        removed[#removed + 1] = f
+    end
+    local names = {}
+    for _, f in ipairs (found) do names[#names + 1] = f.r:name () end
+    local action_id = journal_push ("remove send " .. table.concat (names, ", ") .. " to " .. dest:name (), {
+        check = function ()
+            local d = route_by_key (dest_key)
+            if not d then return false, "the bus is gone" end
+            for _, f in ipairs (found) do
+                local r = route_by_key (f.key)
+                if not r then return false, "a track is gone" end
+                if send_to (r, d) then return false, "a send to the bus is there again" end
+            end
+            return true
+        end,
+        inverse = function ()
+            local d = route_by_key (dest_key)
+            for _, f in ipairs (found) do
+                local r = route_by_key (f.key)
+                local s = (r and d) and add_one_send (r, d, f.pre) or nil
+                if s then set_send_coef (s, f.coef) end
+            end
+        end,
+    })
+    return { ok = true, action_id = action_id, undoable = true, bus_id = dest:name (), tracks = names }
+end
+
 local function bus_list ()
     local out = {}
     for r in Session:get_routes ():iter () do
@@ -1126,6 +1381,8 @@ local function bus_list ()
                 plugins = route_plugins (r),
                 inputs  = fed,
                 feeds   = feeds (r),
+                sends   = try (route_sends, r),
+                sent_from = try (sends_into, r),
             }
         end
     end
@@ -1247,6 +1504,7 @@ function handlers.get_session_overview (args)
                 plugins    = plugins,
                 instrument = instrument,
                 output     = try (function () return feeds (r) end),
+                sends      = try (route_sends, r),
             }
         end
     end

@@ -17,13 +17,15 @@ Cost: one ``get_session_overview`` call, plus one ``get_midi_notes``, one
 own arguments, on each side of a mutation. Against MockBridge that is free;
 against a live Ardour it is two to eight RPC round trips. Set ``STEM_VERIFY=0`` to turn it off.
 """
+import copy
 import hashlib
 import os
 import weakref
 from typing import Optional
 
 #: fields of TrackInfo that are cheap to read and worth watching
-TRACK_FIELDS = ("name", "kind", "muted", "soloed", "gain_db", "pan", "output")
+TRACK_FIELDS = ("name", "kind", "muted", "soloed", "gain_db", "pan", "output",
+                "sends")
 
 
 def verification_enabled() -> bool:
@@ -128,7 +130,10 @@ def fingerprint(bridge, track_ids=None) -> dict:
     fp["markers"] = [dict(m) if isinstance(m, dict) else {"name": str(m)}
                      for m in (getattr(overview, "markers", None) or [])]
     for t in getattr(overview, "tracks", None) or []:
-        fp["tracks"][t.track_id] = {f: getattr(t, f, None) for f in TRACK_FIELDS}
+        # copies: a bridge that hands out its live objects (the MockBridge's
+        # sends list) would otherwise change the "before" side in place
+        fp["tracks"][t.track_id] = {f: copy.deepcopy(getattr(t, f, None))
+                                    for f in TRACK_FIELDS}
         fp["tracks"][t.track_id]["plugins"] = list(getattr(t, "plugins", []) or [])
     # buses are routes too: their fader, plugins and what feeds them change
     # with create_bus, route_to_bus, add_effect / add_drive on a bus
@@ -140,7 +145,8 @@ def fingerprint(bridge, track_ids=None) -> dict:
             "soloed": None, "gain_db": b.get("gain_db"), "pan": None,
             "output": list(b.get("feeds") or []) or None,
             "plugins": list(b.get("plugins") or []),
-            "inputs": sorted(b.get("inputs") or [])}
+            "inputs": sorted(b.get("inputs") or []),
+            "sends": copy.deepcopy(list(b.get("sends") or [])) or None}
     if "Master" in (track_ids or []) and "Master" not in fp["tracks"]:
         try:
             chain = bridge.get_plugins("Master").get("plugins") or []
@@ -255,6 +261,22 @@ def _plugin_words(plugins) -> str:
     return ", ".join(words) if words else "none"
 
 
+def _send_words(sends) -> str:
+    """[{bus_id: Reverb, level_db: -14, placement: post}] -> 'Reverb -14 dB post'"""
+    if not sends:
+        return "none"
+    words = []
+    for s in sends:
+        if not isinstance(s, dict):
+            words.append(str(s))
+            continue
+        lvl = s.get("level_db")
+        lvl = "-inf" if lvl is None else f"{lvl:g}"
+        words.append(f"{s.get('bus_id') or s.get('name') or '?'} {lvl} dB"
+                     + (f" {s['placement']}" if s.get("placement") else ""))
+    return ", ".join(words)
+
+
 def diff(before: Optional[dict], after: Optional[dict]) -> dict:
     """What changed between two fingerprints, in words a producer would use."""
     out = {"changed": False, "details": []}
@@ -295,6 +317,10 @@ def diff(before: Optional[dict], after: Optional[dict]) -> dict:
                     out["details"].append(
                         f"{track_id}: plugins {_plugin_words(b_val)} -> "
                         f"{_plugin_words(a_val)}")
+                elif field == "sends":
+                    out["details"].append(
+                        f"{track_id}: sends {_send_words(b_val)} -> "
+                        f"{_send_words(a_val)}")
                 else:
                     out["details"].append(
                         f"{track_id}.{field} {b_val!r} -> {a_val!r}")

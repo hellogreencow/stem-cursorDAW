@@ -57,25 +57,42 @@ def _instrument_of(track) -> Optional[str]:
     return None
 
 
+def _track_out(t) -> dict:
+    out = {"track_id": t.track_id, "name": t.name, "kind": t.kind,
+           "instrument": _instrument_of(t),
+           "muted": t.muted, "soloed": t.soloed,
+           "gain_db": t.gain_db, "pan": t.pan}
+    # routing, where the bridge reports it: what the output feeds and the
+    # aux sends (level_db None = -inf)
+    if getattr(t, "output", None) is not None:
+        out["output"] = list(t.output)
+    if getattr(t, "sends", None):
+        out["sends"] = [dict(x) for x in t.sends]
+    return out
+
+
 @registry.register("get_session_overview",
                    "Read the current DAW session: tempo, meter, tracks (with "
-                   "the instrument each plays, pan, mute and solo), markers, "
-                   "playhead.",
+                   "the instrument each plays, pan, mute, solo, what each "
+                   "output feeds and its aux sends), buses, markers, playhead.",
                    Empty)
 def get_session_overview(args, ctx):
     s = ctx.bridge.get_session_overview()
-    return {
+    out = {
         "name": s.name, "tempo": s.tempo, "meter": s.meter,
         # quarter-note beats per bar: bar N starts at beat (N-1) * this
         "beats_per_bar": _parse_meter(s.meter)[0],
         "playhead_seconds": s.playhead_seconds,
-        "tracks": [{"track_id": t.track_id, "name": t.name, "kind": t.kind,
-                    "instrument": _instrument_of(t),
-                    "muted": t.muted, "soloed": t.soloed,
-                    "gain_db": t.gain_db, "pan": t.pan}
-                   for t in s.tracks],
+        "tracks": [_track_out(t) for t in s.tracks],
         "markers": s.markers,
     }
+    buses = [b for b in (getattr(s, "buses", None) or []) if isinstance(b, dict)]
+    if buses:
+        out["buses"] = [{k: b.get(k) for k in ("bus_id", "gain_db", "muted", "inputs",
+                                                "sent_from", "sends", "feeds")
+                         if b.get(k) not in (None, [])}
+                        for b in buses]
+    return out
 
 
 class TrackRef(BaseModel):

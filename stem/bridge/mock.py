@@ -236,8 +236,95 @@ class MockBridge(Bridge):
                         "muted": b.muted, "plugins": list(b.plugins),
                         "inputs": [t.track_id for t in self._routes().values()
                                    if (t.output or []) == [b.track_id]],
-                        "feeds": list(b.output or ["Master"])})
+                        "feeds": list(b.output or ["Master"]),
+                        "sends": [dict(s) for s in (b.sends or [])],
+                        "sent_from": self._sends_into(b.track_id)})
         return out
+
+    # ---- aux sends (bridge_impl.lua add_send / remove_send) ----
+    def _sends_into(self, bus_id: str) -> list:
+        out = []
+        for t in self._routes().values():
+            for s in t.sends or []:
+                if s["bus_id"] == bus_id:
+                    out.append({"track_id": t.track_id, "level_db": s["level_db"],
+                                "placement": s["placement"]})
+        return out
+
+    def _send_dest(self, bus_id: str):
+        if bus_id == "Master":
+            raise ValueError("the Master is not a send target; route_to_bus sends "
+                             "a track's output there")
+        dest = self._routes().get(bus_id)
+        if dest is None:
+            raise KeyError(f"no such bus: {bus_id}")
+        if dest.kind != "bus":
+            raise ValueError(f"{bus_id} is a track, not a bus; sends go to buses")
+        return dest
+
+    def _send_sources(self, tracks: list) -> list:
+        out = []
+        for t in tracks or []:
+            if t not in self._routes():
+                raise KeyError(f"no such track or bus: {t}")
+            if t == "Master":
+                raise ValueError("the Master cannot be a send source")
+            out.append(self._routes()[t])
+        return out
+
+    def add_send(self, tracks: list, bus_id: str, level_db: float,
+                 pre_fader: bool = False) -> dict:
+        import math
+        dest = self._send_dest(bus_id)
+        members = self._send_sources(tracks)
+        if not members:
+            raise ValueError("no tracks to send from")
+        db = float(level_db)
+        if not math.isfinite(db):
+            raise ValueError(f"bad level_db: {level_db}")
+        if db > 6:
+            raise ValueError(f"a send level above +6 dB is refused (got {level_db})")
+        for r in members:
+            if r.track_id == bus_id:
+                raise ValueError("a bus cannot send to itself")
+            if r.track_id in (dest.output or []):
+                raise ValueError(f"{bus_id} feeds {r.track_id}; a send back would loop")
+        action_id = self._checkpoint()
+        rows = []
+        for r in members:
+            r.sends = list(r.sends or [])
+            have = next((s for s in r.sends if s["bus_id"] == bus_id), None)
+            if have is None:
+                have = {"bus_id": bus_id, "level_db": round(db, 2), "active": True,
+                        "placement": "pre" if pre_fader else "post"}
+                r.sends.append(have)
+                rows.append({"track_id": r.track_id, "level_db": have["level_db"],
+                             "added": True, "placement": have["placement"]})
+            else:
+                row = {"track_id": r.track_id, "level_db": round(db, 2), "added": False,
+                       "placement": have["placement"],
+                       "previous_level_db": have["level_db"]}
+                if bool(pre_fader) != (have["placement"] == "pre"):
+                    row["note"] = (f"the send was already there {have['placement']}-fader; "
+                                   "its level changed, its place did not")
+                have["level_db"] = round(db, 2)
+                rows.append(row)
+        return {"action_id": action_id, "bus_id": bus_id, "sends": rows,
+                "sent_from": self._sends_into(bus_id)}
+
+    def remove_send(self, tracks: list, bus_id: str) -> dict:
+        self._send_dest(bus_id)
+        members = self._send_sources(tracks)
+        if not members:
+            raise ValueError("no tracks named")
+        for r in members:
+            if not any(s["bus_id"] == bus_id for s in r.sends or []):
+                raise ValueError(f"{r.track_id} has no send to {bus_id}")
+        action_id = self._checkpoint()
+        for r in members:
+            r.sends = [s for s in r.sends if s["bus_id"] != bus_id]
+        return {"action_id": action_id, "bus_id": bus_id,
+                "tracks": [r.track_id for r in members]}
 
     def create_bus(self, name: str, tracks: Optional[list] = None) -> dict:
         if not name:
