@@ -105,6 +105,17 @@ def test_add_send_again_sets_the_level_and_undo_puts_the_old_one_back(session, a
 
 
 @pytest.mark.parametrize("ardour", VERSIONS)
+def test_a_level_change_without_pre_fader_keeps_a_pre_fader_send_quietly(session, ardour):
+    b, ctx = session(ardour)
+    run(ctx, "create_bus", name="Reverb", tracks=[])
+    run(ctx, "add_send", tracks=["Chords"], bus_id="Reverb", level_db=-12, pre_fader=True)
+    (row,) = run(ctx, "add_send", tracks=["Chords"], bus_id="Reverb", level_db=-3)["sends"]
+    assert row["placement"] == "pre" and "note" not in row and row["level_db"] == -3
+    (snd,) = route(b.state(), "Chords")["sends"]
+    assert snd["pre"] is True and db(snd["gain"]) == -3
+
+
+@pytest.mark.parametrize("ardour", VERSIONS)
 def test_remove_send_and_its_undo_puts_the_send_back_at_its_level_and_place(session, ardour):
     b, ctx = session(ardour)
     run(ctx, "create_bus", name="Delay", tracks=[])

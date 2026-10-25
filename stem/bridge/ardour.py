@@ -537,10 +537,11 @@ class ArdourBridge(Bridge):
         return out
 
     def add_send(self, tracks: list, bus_id: str, level_db: float,
-                 pre_fader: bool = False) -> dict:
-        r = self._mutate("add_send", {"tracks": list(tracks), "bus_id": bus_id,
-                                      "level_db": float(level_db),
-                                      "pre_fader": bool(pre_fader)})
+                 pre_fader: Optional[bool] = None) -> dict:
+        args = {"tracks": list(tracks), "bus_id": bus_id, "level_db": float(level_db)}
+        if pre_fader is not None:
+            args["pre_fader"] = bool(pre_fader)
+        r = self._mutate("add_send", args)
         out = dict(r)
         out["action_id"] = self._record_action(r)
         out["sends"] = _sends(out.get("sends"))

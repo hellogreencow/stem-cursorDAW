@@ -357,10 +357,11 @@ class Bridge(ABC):
         raise NotImplementedError("this bridge cannot add a vocoder")
 
     def add_send(self, tracks: list, bus_id: str, level_db: float,
-                 pre_fader: bool = False) -> dict:
+                 pre_fader: Optional[bool] = None) -> dict:
         """Give each track (or bus) an aux send to bus_id at level_db, or
         set the level of the send it already has (Ardour keeps one send per
-        target). Post-fader unless pre_fader. ONE undoable action: undo
+        target). A new send is post-fader unless pre_fader; an existing
+        send keeps its place (None = no preference). ONE undoable action: undo
         removes the new sends and puts changed levels back. Returns
         action_id, bus_id, sends [{track_id, level_db, placement, added,
         previous_level_db?}] and sent_from (every send into the bus)."""

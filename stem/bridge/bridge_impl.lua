@@ -1239,7 +1239,9 @@ function handlers.add_send (args)
     if not finite (db) then fail ("bad level_db: " .. tostring (args.level_db)) end
     if db > 6 then fail ("a send level above +6 dB is refused (got " .. tostring (db) .. ")") end
     local want = ARDOUR.DSP.dB_to_coefficient (db)
-    local pre = args.pre_fader and true or false
+    -- pre_fader absent: a new send goes post-fader, an existing one stays put
+    local pre = args.pre_fader == true
+    local asked = (args.pre_fader ~= nil)
     local dest_feeds = {}
     for _, n in ipairs (feeds (dest)) do dest_feeds[n] = true end
     for _, r in ipairs (members) do
@@ -1270,7 +1272,7 @@ function handlers.add_send (args)
             if not rec.new then
                 row.previous_level_db = (rec.prior > SEND_FLOOR)
                     and math.floor (ARDOUR.DSP.accurate_coefficient_to_dB (rec.prior) * 100 + 0.5) / 100 or nil
-                if pre ~= (rec.placement == "pre") then
+                if asked and pre ~= (rec.placement == "pre") then
                     row.note = "the send was already there " .. tostring (rec.placement)
                                .. "-fader; its level changed, its place did not"
                 end

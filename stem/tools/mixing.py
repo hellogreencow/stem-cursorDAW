@@ -143,9 +143,11 @@ class AddSend(BaseModel):
                             description="Send level in dB (0 = unity). A reverb send is "
                                         "usually -18 to -8; the same call on a track that "
                                         "already sends to this bus just sets its level")
-    pre_fader: bool = Field(default=False,
-                            description="Pre-fader: the send ignores the track's fader "
-                                        "(a fade-out leaves the reverb). Default post-fader")
+    pre_fader: Optional[bool] = Field(
+        default=None,
+        description="True: pre-fader, the send ignores the track's fader (a fade-out "
+                    "leaves the reverb). A new send is post-fader unless this is true; "
+                    "an existing send keeps its place")
 
 
 @registry.register(

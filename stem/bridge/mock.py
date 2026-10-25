@@ -273,7 +273,7 @@ class MockBridge(Bridge):
         return out
 
     def add_send(self, tracks: list, bus_id: str, level_db: float,
-                 pre_fader: bool = False) -> dict:
+                 pre_fader: Optional[bool] = None) -> dict:
         import math
         dest = self._send_dest(bus_id)
         members = self._send_sources(tracks)
@@ -304,7 +304,7 @@ class MockBridge(Bridge):
                 row = {"track_id": r.track_id, "level_db": round(db, 2), "added": False,
                        "placement": have["placement"],
                        "previous_level_db": have["level_db"]}
-                if bool(pre_fader) != (have["placement"] == "pre"):
+                if pre_fader is not None and bool(pre_fader) != (have["placement"] == "pre"):
                     row["note"] = (f"the send was already there {have['placement']}-fader; "
                                    "its level changed, its place did not")
                 have["level_db"] = round(db, 2)
