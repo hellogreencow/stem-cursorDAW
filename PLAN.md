@@ -302,3 +302,5 @@ Phase 0/1 build lives in this repo (~/Desktop/stem), agent-first as planned:
   and has no BBT-to-beats call. The overview now finds a user's meter changes
   (`meter_changes`) and warns that Stem's bars are off from there. Still open:
   a bar map behind every bar count, and `set_meter` at a bar (LIVE_ARDOUR.md)
+- (2026-10-25) Brighter leads/chords measured on 9.8: the current picks (pluck lead,
+  Hard Saw) are already the brightest installed; no default changed (LIVE_ARDOUR.md)

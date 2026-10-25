@@ -1571,3 +1571,26 @@ miscounted those bars without a word. Live on both versions, with 3/4 written at
 **The way to build it next:** a Lua `bar_map` handler (bar starts by walking `bbt_at`, cached per call) that
 `beats_per_bar`, `bar_ceil_beats` and the Python bar math take instead of one number; `set_meter` with
 `at_bar`, undone by writing the previous meter back and saying a redundant point stays.
+
+
+## Brighter leads and chords: measured, no default changed (2026-10-25, 9.8 only)
+
+`live/bright_render.py`: each candidate solo, 8 beats at 120, real-level export; band level relative to the
+whole file (stabs: an Am9 add-B chord in five off-beat stabs; lead: an eighth-note motif around A4).
+
+| sound | 1-2 kHz | 2-5 kHz | 5-10 kHz | 10-20 kHz |
+|---|---|---|---|---|
+| zyn Hard Saw (french/moombahton stabs pick) | -4.7 | -9.6 | -14.4 | -26.0 |
+| zyn Fat Brass (second pick) | -8.7 | -10.6 | -15.3 | -20.7 |
+| zyn Super Square | -9.4 | -13.7 | -22.0 | -34.8 |
+| Calf Monosynth PLUCK_LEAD (moombahton lead pick) | -8.7 | -7.1 | -9.3 | -13.7 |
+| same, Cutoff 1500, Env->Cutoff 9000, Resonance 1.4 | -8.0 | -9.3 | -12.0 | -13.1 |
+| same, Cutoff 2500, Env->Cutoff 10000, Resonance 1.0 | -4.4 | -9.9 | -13.8 | -16.6 |
+
+The picks are already the brightest installed choices: the pluck lead has most of its energy above 2 kHz and
+Hard Saw is the brightest stab at 3-10 kHz. Fat Brass trades 5 dB more air for 4 dB less 1-2 kHz (it is
+already listed second as "brightest, snappy"). The pluck has a small 2-5 kHz bump from its resonance (1.6 dB
+over 1-2 kHz); the lower-resonance variant removes it but loses 2.7 dB at 5-10 kHz, so it is not clearly
+better. No default changed. The "dark above 3 kHz" reading of the drops (about -13 dB of the total) is the
+kick, 808 and bass carrying most of a bass-music mix's energy, not dull leads; the master air shelf (2026-10-24)
+stays the lever. Not run on 8.12; nobody listened.
