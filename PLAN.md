@@ -288,3 +288,12 @@ Phase 0/1 build lives in this repo (~/Desktop/stem), agent-first as planned:
   replay. Still open: the darkness is mostly in the sources
   (chop, stabs); someone listening to the chop and the saw stack; one meter
   from the start; sends unreported
+- ✅ (2026-10-25) Aux sends. Tracks report their sends (bus, level, pre/post) and
+  buses who sends to them (`sent_from`), in `get_session_overview` and `get_buses`.
+  `add_send` makes post- or pre-fader sends to a bus at a level (or sets the level
+  of an existing one) and `remove_send` takes them off, each one undo. The deep
+  house guide now shares one reverb bus through sends. Verified live on 8.12 and
+  9.8 by level arithmetic in real-level exports (+6.02 dB at a 0 dB send into an
+  empty bus, +3.53 at -6), a reverb tail only with the send, pre-fader ignoring
+  the fader, and save/quit/reopen (LIVE_ARDOUR.md). Still open: send pan and send
+  automation; one meter from the start; the darkness is mostly in the sources

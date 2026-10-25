@@ -236,8 +236,9 @@ STYLES = {
             "to ~400 Hz with resonance ~2, then opens over the build (curve ease_in)",
             "build: house_build clap roll for 4 bars, riser (noise + high-pass sweep up), "
             "the last beat empty, then everything back on the 1",
-            "add_effect reverb (Dragonfly Room Reverb, Decay 1.5-2.5 s, Low Cut 150) on keys, "
-            "Dragonfly Hall Reverb on pad and riser; a synced "
+            "one shared reverb: create_bus 'Reverb' (no tracks), add_effect Dragonfly Room "
+            "Reverb on it fully wet (Decay 1.5-2.5 s, Low Cut 150), then add_send keys "
+            "(-12 dB), pad and riser (-8 dB), clap (-18 dB); kick and bass get no send; a synced "
             "delay (ACE Delay, Sync BPM on, Divisor 3 for dotted 8ths) on the organ",
         ],
         "arrangement": [

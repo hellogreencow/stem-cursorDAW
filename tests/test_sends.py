@@ -110,3 +110,12 @@ def test_ardour_bridge_reads_sends_and_tells_unreported_from_none():
     assert ov.buses[0]["sends"] == []
     assert ov.buses[0]["sent_from"] == [{"track_id": "Lead", "placement": "pre",
                                          "level_db": None}]
+
+
+def test_deep_house_guide_shares_one_reverb_through_sends():
+    from stem.bridge.mock import MockBridge
+    r = registry.execute("get_style_guide", {"style": "deep house"},
+                         ToolContext(bridge=MockBridge()))
+    mix = " ".join(r["mix"]) if isinstance(r.get("mix"), list) else str(r)
+    assert "create_bus 'Reverb'" in mix and "add_send keys" in mix
+    assert "kick and bass get no send" in mix

@@ -1486,3 +1486,53 @@ needs one click on Start). Screenshots work with `ffmpeg -f x11grab` inside the 
   such a boundary can also be dropped on 9.8 (the read stops there); that was not measured.
 - The 9.8 crash was reproduced once, before the fix. After the fix, create_midi_track ran on 9.8 five
   times without a crash.
+
+
+## Aux sends: reported and made, live (2026-10-25)
+
+Until today Stem neither reported nor made sends: a track sending to a reverb bus looked like a track that
+fed only the Master, and the only way to share an effect was `route_to_bus`, which moves the whole output.
+
+**What Ardour's Lua gives (probed on stock 8.12 and 9.8, identical on both).**
+- `Session:add_internal_sends (bus, ARDOUR.Placement.PostFader | PreFader, RouteListPtr)` is the path Ardour's
+  own "Send Tracks to Bus" script (`send_to_bus.lua`) takes. PostFader puts the InternalSend right after the
+  Fader, PreFader right before it (after the plugins). A new send's gain reads 0.0 (-inf), so Stem sets the
+  level at once.
+- A second send to the same bus, a send from a bus to itself and a send to the Master are not made, without an
+  error (Route::add_aux_send / Session::add_internal_send). The bridge reads back what is there.
+- `Route:nth_send (n)` lists sends only and `nth_plugin` plugins only (a send never shows up as a plugin).
+  `to_internalsend ():target_route ()` names the bus; there is no `target_id ()` in Lua.
+  `to_send ():gain_control ()` is the level (0..2). `send_enable_controllable` is a nil pointer outside Mixbus,
+  so `active ()` is read instead. Pre/post is where the send sits against `Route:amp ()` in `nth_processor`.
+- `Route:remove_processor (send, nil, true)` takes a send off (returns 0).
+- No crash on either version. (A probe that called `new_audio_track` with a nil route group returned no
+  track; the bridge never does that.)
+
+**Fix (21b40c7, 8e39100).** The overview's tracks carry `sends` ([{bus_id, level_db (None = -inf), placement
+pre|post, active}]) and `output`; `get_buses` and the overview's buses carry `sent_from` (who sends in, at what
+level) and the bus's own `sends`. `add_send (tracks, bus_id, level_db, pre_fader?)` makes the sends, or sets the
+level of the send a track already has (it keeps its place unless `pre_fader` says otherwise and then says it did
+not move); refuses a track as target, the Master, a bus sending to itself, a send back into the bus that feeds
+the sender, and levels above +6 dB. `remove_send` takes sends off. Each is one undo; undoing a removal puts the
+send back at its level and place. Verification words a send change ("Keys: sends Reverb -6 dB post -> Reverb
+-12 dB post"), and now copies track fields before comparing (the MockBridge changed its sends list in place,
+so a level change verified as no change).
+
+**Live run (`live/live_sends.py`, `live_sends_after.py`), both versions, through the registry tools:** an ACE
+Reasonable Synth chord (2 beats) on Keys, an empty Reverb bus, real-level exports, RMS over the first second
+against the send-less export:
+
+| step | 8.12 | 9.8 |
+|---|---|---|
+| `add_send` 0 dB post (bus empty, so the send adds the dry signal again) | +6.02 dB | +6.02 dB |
+| `add_send` again at -6 dB (expected 20·log10 1.5 = +3.52) | +3.53 dB | +3.53 dB |
+| `undo` / `undo` | +6.02 / 0.00 dB, `restored: true` | same |
+| new send pre-fader at -6 dB, Keys fader -60 dB | -5.98 dB (the send ignores the fader) | same |
+| ACE Reverb on the bus | a tail after the note (-70.6 dB at 0.9 s, falling); none without the send | same |
+| `remove_send`, then `undo` | tail gone, then back bit-identical | same |
+| save, quit, reopen | send read back (Reverb, -6 dB, pre); export bit-identical to before | same |
+| after reopen: level change and undo | -6 -> -12 -> -6, `restored: true` | same |
+
+**Not covered.** External (port) sends and foldback sends are listed with `internal: false` or not at all;
+Stem makes only aux sends. Send pan follows the track's panner (Ardour's default) and is not reported. Send
+level automation is not a `write_automation` lane. The replay tracks do not use sends yet (no re-render).
