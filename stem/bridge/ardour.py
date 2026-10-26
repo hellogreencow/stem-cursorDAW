@@ -710,4 +710,10 @@ class ArdourBridge(Bridge):
         return r
 
     def fix_silent_instruments(self) -> dict:
-        return self._call("fix_silent_instruments", {})
+        # journaled like add_instrument (2026-10-26): before, the bridge was
+        # never asked to journal it, so make_tracks_audible could not be undone
+        # although bridge_impl.lua has carried the inverse all along
+        r = dict(self._mutate("fix_silent_instruments", {"journal": True}) or {})
+        if r.get("action_id"):
+            r["action_id"] = self._record_action(r)
+        return r

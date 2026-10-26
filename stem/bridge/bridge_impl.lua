@@ -2124,8 +2124,10 @@ function handlers.fix_silent_instruments (args)
             end
         end
     end
-    local out = { ok = true, fixed = fixed, count = #fixed, undoable = want_journal }
-    if want_journal then
+    -- nothing fixed: nothing to journal (an entry would be an undo that
+    -- does nothing)
+    local out = { ok = true, fixed = fixed, count = #fixed, undoable = want_journal and #fixed > 0 }
+    if want_journal and #fixed > 0 then
         out.action_id = journal_push ("fix silent instruments (" .. #fixed .. ")", {
             check = function ()
                 for _, s in ipairs (undo_steps) do

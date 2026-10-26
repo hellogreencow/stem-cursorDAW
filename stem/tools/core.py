@@ -719,6 +719,18 @@ def undo(args, ctx):
     after_undo = fingerprint(bridge, scope)
     moved = diff(before_undo, after_undo)
     result["changes"] = moved["details"]
+    if (not moved["changed"] and moved.get("checked") and entry is not None
+            and not diff(entry.before, entry.after)["changed"]
+            and not diff(entry.before, after_undo)["changed"]):
+        # the action itself changed nothing ("set the tempo to 120" at 120),
+        # so an undo that changes nothing has put everything back. Before
+        # 2026-10-26 this said restored: false and "probably never on the
+        # DAW's undo stack", which tells the agent to alarm the user.
+        result["restored"] = True
+        result["note"] = ("that action changed nothing, so there was nothing "
+                          "to put back")
+        journal.forget_from(entry)
+        return result
     if not moved["changed"] and moved.get("checked"):
         result["restored"] = False
         result["warning"] = (
@@ -762,9 +774,8 @@ def diagnose_audio(args, ctx):
     "instrument; a MIDI track with no synth (or a bare a-fluidsynth that has "
     "no soundfont loaded) is silent. This adds or replaces the synth with the "
     "built-in audible one. Use when the user generated notes but hears "
-    "nothing. NOTE: this one is NOT undoable from Stem — it replaces plugins "
-    "on the track. Say so before using it on a track the user has already "
-    "set up by hand.",
+    "nothing. One undo puts back what was there (on a bridge that journals "
+    "it; the result says if not).",
     Empty, mutates=True)
 def make_tracks_audible(args, ctx):
     """Declared mutating on purpose.
@@ -776,10 +787,15 @@ def make_tracks_audible(args, ctx):
     an explicit undo verdict instead of a comfortable silence.
     """
     result = dict(ctx.bridge.fix_silent_instruments() or {})
-    if "action_id" not in result:
+    if ("action_id" not in result and result.get("ok") is not False
+            and not result.get("count") and not result.get("fixed")):
+        # every MIDI track already plays: nothing changed, nothing to undo
+        result["noop"] = True
+        result.setdefault("note", "every MIDI track already has an audible instrument")
+    elif "action_id" not in result:
         result.setdefault(
             "undo_note",
-            "plugin swaps are not on Stem's undo journal, and Ardour's own "
+            "this bridge did not journal the plugin swaps, and Ardour's own "
             "undo (Ctrl/Cmd-Z) does not cover plugin changes either; reverse "
             "this by re-adding the old plugin by hand")
     return result
