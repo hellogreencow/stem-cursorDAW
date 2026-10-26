@@ -1594,3 +1594,65 @@ over 1-2 kHz); the lower-resonance variant removes it but loses 2.7 dB at 5-10 k
 better. No default changed. The "dark above 3 kHz" reading of the drops (about -13 dB of the total) is the
 kick, 808 and bass carrying most of a bass-music mix's energy, not dull leads; the master air shelf (2026-10-24)
 stays the lever. Not run on 8.12; nobody listened.
+
+
+## Send-level automation, and a fresh install, live (2026-10-26)
+
+Both versions headless in fresh `debootstrap` chroots (8.12 trixie, 9.8 forky),
+stock Debian packages, no `lv2-dev`, dialog-free config from
+`seed_config.sh`.
+
+**Fresh install path.** With no `~/.stem/bridge_impl.lua`, the registered loader
+logs `load: cannot open .../.stem/bridge_impl.lua` and answers nothing; before
+today only `--ui` copied the file there, so `python -m stem.cli` fell back to the
+mock session on a new machine. Now `stem.cli` (not `--mock`), the agent daemon
+and the example scripts copy it on start (and drop `~/.stem/reload` when it
+changed). Live on both versions, starting from that empty `~/.stem`:
+`printf 'set the tempo to 90\nquit\n' | python -m stem.cli --ardour` installed
+the file (byte-identical to the repo's), connected, and set the tempo 120 -> 90
+(it set 120 before today: the local fallback did not read "to 90").
+Harness note: `STEM_NO_BRIDGE_INSTALL=1` keeps the eval wrapper the live
+harness puts at `~/.stem/bridge_impl.lua`.
+
+**Send level.** A send's level is `Send:gain_control()`, a control with its own
+AutomationList (`alist()`), on both versions. `write_automation(parameter="send",
+bus_id=...)` writes it like the fader lane. Test: a chord hit on every beat for 8
+beats at 120 on "Keys", an empty bus "Reverb" (a dry bus, so the send adds the
+same signal again), a post-fader send at -40 dB, then a curve at -40 dB to beat
+3.98 and 0 dB from beat 4. RMS against the export without a send, beats 0.2-3.8
+and 4.2-7.8, identical on 8.12 and 9.8:
+
+| export | first half | second half |
+|---|---|---|
+| curve written | +0.09 dB | +6.02 dB |
+| send removed | 0.00 | 0.00 |
+| undo of the remove | +0.09 | +6.02 |
+| undo of the curve | +0.09 | +0.09 |
+
++0.09 dB is a -40 dB send (20 log10 1.01 = 0.086) and +6.02 a 0 dB one. The
+curve read back as 4 points in Play; the overview marks the send
+`level_automation: play`; `add_send` on that send is refused while the curve
+plays (the value would be written and then ignored, the same rule as
+`set_track_gain`); the remove's undo brought back the send, its level and its
+4-point curve (`restored: true`).
+
+**Tempo.** Ardour keeps send lanes in audio time on both versions, and a tempo
+change rewrites their points a few samples off (beat 3.98 at 120 = 1.990104 s,
+read back at 1.990278 s, 8 samples). `set_tempo`'s exact comparison read that as
+"edited some other way" and left the curve where it was in seconds, so at 90 bpm
+the step sat on beat 3. Lanes within 64 samples (1.3 ms) of where they were now
+count as left in time and go back on their beats: after 120 -> 90 the points read
+0, 3.98, 4, 8 on both versions, and the tempo's undo leaves them there.
+
+**Send pan: not possible from Lua on stock Ardour.** Probed live on both: an aux
+send's PannerShell is saved with `linked-to-route="1"` (the
+`link-send-and-route-panner` option, on by default), so the send pans with the
+track. `Delivery:panner_shell` is not bound (calling it on a send fails with "bad
+self (Route expected)"), `PannerShell` has only `bypassed` / `set_bypassed` in
+Lua (no `pannable`, `panner` or `set_linked_to_route`), the Send has no
+`panner_linked_to_route`, and `Route:send_pan_azimuth_controllable(n)` returns
+nil (a Mixbus control). `Session:controllable_by_id` exists and the send's own
+pan control has an id in the session file, but while linked that control is not
+used. So `write_automation(parameter="send_pan")` is refused with that reason and
+a pointer to the track's pan lane. Note: on 8.12 `ARDOUR.AutomationType` reads
+back no `PanAzimuthAutomation` entry from Lua.

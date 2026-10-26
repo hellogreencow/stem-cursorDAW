@@ -304,3 +304,14 @@ Phase 0/1 build lives in this repo (~/Desktop/stem), agent-first as planned:
   a bar map behind every bar count, and `set_meter` at a bar (LIVE_ARDOUR.md)
 - (2026-10-25) Brighter leads/chords measured on 9.8: the current picks (pluck lead,
   Hard Saw) are already the brightest installed; no default changed (LIVE_ARDOUR.md)
+- ✅ (2026-10-26) Merge readiness. Every live entry point installs
+  `~/.stem/bridge_impl.lua` (only `--ui` did, so a fresh `stem.cli` never reached
+  Ardour), `python -m stem.bridge.install` puts the loader in Ardour's scripts
+  folder, README setup is the steps a new user runs, and `TOOLS.md` lists all 68
+  tools (generated, checked by a test). "set the tempo to 90" set 120 in the
+  no-key fallback; fixed.
+- ✅ (2026-10-26) Send-level automation: `write_automation(parameter="send",
+  bus_id)`, one undo, verified live on 8.12 and 9.8 by level arithmetic; a removed
+  send's undo brings its curve back; tempo changes keep send curves on their beats.
+  Send pan is not reachable from Lua on stock Ardour (the send pans with its
+  track; no binding unlinks it), so it is refused with that reason (LIVE_ARDOUR.md)

@@ -148,6 +148,15 @@ low-pass or high-pass sweeps; `add_sidechain_pump` ducks a track on every
 kick of another one (x42 Stereo Balance on the gain). Both proof tracks use
 them and replay with 0 errors on 8.12 and 9.8.
 
+Aux sends: `add_send` sends tracks to a bus (one shared reverb or delay) at a
+level, pre- or post-fader, `remove_send` takes them away, and the overview and
+`get_buses` show every send. `write_automation` with `parameter="send"` and a
+`bus_id` draws the send's level over time (a reverb throw on the beat before
+the drop), read back by `get_automation` as `send <bus>`. Each is one undo, and
+undoing a removed send brings its curve back. A send's pan cannot be set: in
+Ardour it follows the track's own pan, and Ardour's Lua cannot unlink it.
+Checked by level arithmetic in exports on 8.12 and 9.8 (LIVE_ARDOUR.md).
+
 Deep house and its cousins have their own tools. `get_style_guide("deep
 house")` returns tempo, swing, progressions, the installed instruments and
 presets to load for each part, the movement and an arrangement.
