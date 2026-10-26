@@ -17,6 +17,7 @@ import sys
 
 from .bridge.mock import MockBridge
 from .bridge.ardour import ArdourBridge
+from .bridge.install import install_bridge_impl
 from .agent.loop import StemAgent
 from .agent.local_fallback import handle_local_intent
 from .language import execute_stemscript, StemScriptError
@@ -27,6 +28,9 @@ def pick_bridge(argv):
     if "--mock" in argv:
         print("• bridge: mock (in-memory session)")
         return MockBridge()
+    # the loader inside Ardour runs ~/.stem/bridge_impl.lua: make sure it is
+    # there and is this version (stem/bridge/install.py)
+    install_bridge_impl()
     ardour = ArdourBridge()
     if ardour.connected():
         print("• bridge: live Ardour")

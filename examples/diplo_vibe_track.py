@@ -21,8 +21,10 @@ import json
 
 from stem.agent.loop import ToolContext
 from stem.bridge.ardour import ArdourBridge
+from stem.bridge.install import install_bridge_impl
 from stem.tools import registry
 
+install_bridge_impl()  # this version of the bridge, in ~/.stem
 ctx = ToolContext(bridge=ArdourBridge(rpc_timeout=20))
 CALLS = []
 

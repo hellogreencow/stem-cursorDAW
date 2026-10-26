@@ -40,8 +40,10 @@ def _lyrics(message: str) -> Optional[str]:
 
 
 def _tempo(message: str, default: float = 90.0) -> float:
-    m = re.search(r"\b(?:at|tempo|bpm)\s*(\d{2,3})(?:\s*bpm)?\b",
-                  message, re.I)
+    # "at 90", "tempo 90", and the README's own "set the tempo to 90" (the
+    # "to" used to stop the match, so that set 120 instead)
+    m = re.search(r"\b(?:at|tempo|bpm)\s*(?:(?:to|of|at|is|=|:)\s*)?"
+                  r"(\d{2,3})(?:\s*bpm)?\b", message, re.I)
     if not m:
         m = re.search(r"\b(\d{2,3})\s*bpm\b", message, re.I)
     if not m:
