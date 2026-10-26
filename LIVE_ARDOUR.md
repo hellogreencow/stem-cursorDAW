@@ -1656,3 +1656,19 @@ pan control has an id in the session file, but while linked that control is not
 used. So `write_automation(parameter="send_pan")` is refused with that reason and
 a pointer to the track's pan lane. Note: on 8.12 `ARDOUR.AutomationType` reads
 back no `PanAzimuthAutomation` entry from Lua.
+
+**Audit of "nothing changed" and one-step undo (2026-10-26).** Every mutating
+tool except the generators and the voice renders was run through the real
+bridge over the Lua mock (fresh session each, then one `undo`): all reported a
+change and came back with `restored: true` in one undo, except two, both fixed
+and then checked live on 8.12 and 9.8:
+- `make_tracks_audible` was not undoable: `bridge_impl.lua` journals the swap
+  only when asked (`journal=true`) and the Python bridge never asked; its undo
+  reason pointed at Ardour's own undo, which keeps no plugin changes. Live: the
+  synth taken off "Keys" by hand, `make_tracks_audible` added ACE Reasonable
+  Synth, one undo removed it (`restored: true`, plugins empty again). With
+  nothing to fix it is now a no-op with no undo entry.
+- Undo of an action that changed nothing ("set the tempo to 120" at 120, a
+  fader to where it is) said `restored: false` and "probably never on the DAW's
+  undo stack". Live on both: now `restored: true`, "that action changed
+  nothing".
