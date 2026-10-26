@@ -1186,6 +1186,11 @@ local function route_sends (r)
             placement = send_placement (r, s),
             internal  = (t ~= nil),
         }
+        local c = try (function () return s:to_send ():gain_control () end)
+        local st = c and try (function () return c:automation_state () end)
+        if st and st ~= ARDOUR.AutoState.Off and (try (function () return c:alist ():size () end) or 0) > 0 then
+            out[#out].level_automation = (st == ARDOUR.AutoState.Play) and "play" or tostring (st)
+        end
         return false
     end)
     return out
@@ -1214,6 +1219,32 @@ end
 
 local function send_coef (s)
     return try (function () return s:to_send ():gain_control ():get_value () end) or 0
+end
+
+-- a send's level lane (its points and mode), so removing a send and undoing
+-- that brings the curve back too, and add_send can see a curve that plays
+local SL = {}   -- one local: the main chunk is at Lua's 200-local limit
+function SL.lane (s)
+    local c = try (function () return s:to_send ():gain_control () end)
+    if not c then return nil end
+    local ev = {}
+    for e in c:alist ():events ():iter () do ev[#ev + 1] = { s = e.when:samples (), v = e.value } end
+    table.sort (ev, function (a, b) return a.s < b.s end)
+    return { events = ev, state = c:automation_state () }
+end
+
+function SL.put (s, lane)
+    if not lane or #lane.events == 0 then return end
+    local c = s:to_send ():gain_control ()
+    local al = c:alist ()
+    al:clear_list ()
+    for _, e in ipairs (lane.events) do al:add (Temporal.timepos_t (to_int (e.s)), e.v, false, false) end
+    if c:automation_state () ~= lane.state then c:set_automation_state (lane.state) end
+end
+
+function SL.plays (s)
+    local lane = SL.lane (s)
+    return lane ~= nil and #lane.events > 0 and lane.state == ARDOUR.AutoState.Play
 end
 
 local function add_one_send (r, dest, pre)
@@ -1248,6 +1279,14 @@ function handlers.add_send (args)
         if r:sameinstance (dest) then fail ("a bus cannot send to itself") end
         if dest_feeds[r:name ()] then
             fail (dest:name () .. " feeds " .. r:name () .. "; a send back would loop")
+        end
+        local cur = send_to (r, dest)
+        if cur and SL.plays (cur) then
+            -- under Play the curve sets the level and a new value would be
+            -- written and then ignored (the same rule as set_track_gain)
+            fail (r:name () .. "'s send to " .. dest:name () .. " has a level curve playing; "
+                  .. "change it with write_automation (parameter send), or remove the curve "
+                  .. "(no points, clear all) first")
         end
     end
     assert_no_open_command ()
@@ -1321,7 +1360,7 @@ function handlers.remove_send (args)
         local s = send_to (r, dest)
         if not s then fail (r:name () .. " has no send to " .. dest:name ()) end
         found[#found + 1] = { r = r, s = s, key = object_key (r), coef = send_coef (s),
-                              pre = (send_placement (r, s) == "pre"),
+                              pre = (send_placement (r, s) == "pre"), lane = SL.lane (s),
                               active = try (function () return s:active () end) }
     end
     assert_no_open_command ()
@@ -1333,7 +1372,7 @@ function handlers.remove_send (args)
             -- put back what was taken so far
             for _, g in ipairs (removed) do
                 local s = add_one_send (g.r, dest, g.pre)
-                if s then set_send_coef (s, g.coef) end
+                if s then set_send_coef (s, g.coef); SL.put (s, g.lane) end
             end
             fail ("Ardour did not remove the send from " .. f.r:name ())
         end
@@ -1357,7 +1396,7 @@ function handlers.remove_send (args)
             for _, f in ipairs (found) do
                 local r = route_by_key (f.key)
                 local s = (r and d) and add_one_send (r, d, f.pre) or nil
-                if s then set_send_coef (s, f.coef) end
+                if s then set_send_coef (s, f.coef); SL.put (s, f.lane) end
             end
         end,
     })
@@ -5046,6 +5085,22 @@ local function automation_control (route, parameter, args)
     elseif parameter == "pan" then
         local ok, c = pcall (function () return route:pan_azimuth_control () end)
         ctrl = ok and c or nil
+    elseif parameter == "send" then
+        -- an aux send's level lane (Send:gain_control, a BusSendLevel
+        -- control with its own AutomationList; LIVE 2026-10-26 on 8.12 and
+        -- 9.8). The send's pan has no lane Stem can reach: on stock Ardour
+        -- an aux send's panner is linked to the track's own pan
+        -- (link-send-and-route-panner, on by default), and Lua binds neither
+        -- Delivery:panner_shell nor PannerShell:set_linked_to_route, and
+        -- Route:send_pan_azimuth_controllable returns nil (Mixbus only).
+        args = args or {}
+        if args.bus_id == nil then fail ("a send curve needs bus_id (the bus the send goes to)") end
+        local dest = send_dest (args.bus_id)
+        local s = send_to (route, dest)
+        if not s then
+            fail (route:name () .. " has no send to " .. dest:name () .. "; add_send first")
+        end
+        ctrl = s:to_send ():gain_control ()
     elseif parameter == "plugin" then
         args = args or {}
         if args.plugin == nil or args.plugin_parameter == nil then
@@ -5054,7 +5109,7 @@ local function automation_control (route, parameter, args)
         local tg = plugin_target (route, args.plugin, args.plugin_parameter)
         return tg.ctrl, tg
     else
-        fail ("parameter must be gain, pan or plugin, got " .. tostring (parameter))
+        fail ("parameter must be gain, pan, send or plugin, got " .. tostring (parameter))
     end
     if not ctrl or ctrl:isnil () then
         fail (string.format ("%s has no %s control", route:name (),
@@ -5066,7 +5121,7 @@ end
 -- user value <-> control value
 local function to_control (parameter, x)
     if parameter == "plugin" then return x end   -- plugin lanes hold the value itself
-    if parameter == "gain" then
+    if parameter == "gain" or parameter == "send" then
         if x <= GAIN_SILENCE_DB then return 0.0 end
         return ARDOUR.DSP.dB_to_coefficient (x)
     end
@@ -5075,7 +5130,7 @@ end
 
 local function from_control (parameter, v)
     if parameter == "plugin" then return v end
-    if parameter == "gain" then
+    if parameter == "gain" or parameter == "send" then
         if v <= 0 then return GAIN_SILENCE_DB end
         local db = ARDOUR.DSP.accurate_coefficient_to_dB (v)
         if not finite (db) or db < GAIN_SILENCE_DB then return GAIN_SILENCE_DB end
@@ -5189,6 +5244,18 @@ snapshot_timeline = function ()
                 end
             end
         end
+        -- send level lanes too (Ardour keeps them in audio time)
+        each_send (r, function (s)
+            local t = send_target (s)
+            local c = t and try (function () return s:to_send ():gain_control () end)
+            local ev = c and lane_events (c:alist ()) or {}
+            if #ev > 0 then
+                snap.lanes[#snap.lanes + 1] = { key = object_key (r), name = r:name (),
+                                                parameter = "send", args = { bus_id = t:name () },
+                                                events = with_ticks (ev) }
+            end
+            return false
+        end)
         local tr = r:to_track ()
         if not tr:isnil () and tr:to_midi_track ():isnil () then
             pcall (function ()
@@ -5204,18 +5271,32 @@ end
 
 realign_timeline = function (snap)
     local moved, followed = {}, 0
+    -- Ardour left the lane where it was in time, give or take its own
+    -- rounding. LIVE (2026-10-26, 8.12 and 9.8): a send's level lane is kept
+    -- in audio time, and a tempo change rewrote its points up to 8 samples
+    -- off (beat 3.98 at 120 -> 1.990104 s, read back at 1.990278 s), so the
+    -- exact comparison saw "changed some other way" and left the curve a
+    -- beat early at 90 bpm. 64 samples is 1.3 ms at 48 kHz.
+    local function left_in_time (a, b)
+        if #a ~= #b then return false end
+        for i = 1, #a do
+            if math.abs (a[i].s - b[i].s) > 64 or math.abs (a[i].v - b[i].v) > 1e-9 then return false end
+        end
+        return true
+    end
     for _, L in ipairs (snap.lanes) do
         local r = route_by_key (L.key)
         local ok, c = false, nil
-        if r then ok, c = pcall (automation_control, r, L.parameter) end
+        if r then ok, c = pcall (automation_control, r, L.parameter, L.args) end
         if ok then
             local al = c:alist ()
             local now = lane_events (al)
             if events_on_ticks (now, L.events) then
                 followed = followed + 1                 -- Ardour moved it (8.12)
-            elseif same_events (now, L.events) then
+            elseif same_events (now, L.events) or left_in_time (now, L.events) then
                 fill_lane (al, events_at_ticks (L.events))
-                moved[#moved + 1] = { track = L.name, parameter = L.parameter, points = #L.events }
+                moved[#moved + 1] = { track = L.name, points = #L.events,
+                                      parameter = L.args and ("send " .. tostring (L.args.bus_id)) or L.parameter }
             end
         end
     end
@@ -5295,9 +5376,21 @@ function handlers.get_automation (args)
             end
         end
     end
-    return { track_id = args.track_id,
-             gain = lane_info (route, "gain"), pan = lane_info (route, "pan"),
-             plugins = plugin_lanes (route), plugin_values = values }
+    local out = { track_id = args.track_id,
+                  gain = lane_info (route, "gain"), pan = lane_info (route, "pan"),
+                  plugins = plugin_lanes (route), plugin_values = values }
+    -- each aux send's level lane, as "send <bus>" (dB, like gain)
+    each_send (route, function (s)
+        local t = send_target (s)
+        local c = t and try (function () return s:to_send ():gain_control () end)
+        if c then
+            out["send " .. t:name ()] = {
+                mode = auto_mode_name (c:automation_state ()), unit = "dB", bus_id = t:name (),
+                points = lane_points ("send", lane_events (c:alist ())) }
+        end
+        return false
+    end)
+    return out
 end
 
 -- replace the list's contents with events, as ONE reversible command in
@@ -5334,8 +5427,9 @@ function handlers.write_automation (args)
             fail (string.format ("point %d: needs a beat >= 0 and a value, got %s / %s",
                   i, tostring (p.beat), tostring (p.value)))
         end
-        if parameter == "gain" and value > GAIN_MAX_DB + 1e-9 then
-            fail (string.format ("point %d: gain tops out at +6 dB, got %s", i, tostring (value)))
+        if (parameter == "gain" or parameter == "send") and value > GAIN_MAX_DB + 1e-9 then
+            fail (string.format ("point %d: %s tops out at +6 dB, got %s", i,
+                  parameter == "send" and "a send level" or "gain", tostring (value)))
         end
         if tg and (value < tg.param.min - 1e-6 or value > tg.param.max + 1e-6) then
             fail (string.format ("point %d: %s runs %g to %g, got %s", i, tg.param.name,
@@ -5390,6 +5484,9 @@ function handlers.write_automation (args)
     table.sort (lane, function (a, b) return a.s < b.s end)
 
     local label = string.format ("%s automation on %s", parameter, tostring (args.track_id))
+    if parameter == "send" then
+        label = string.format ("send level to %s automation on %s", tostring (args.bus_id), tostring (args.track_id))
+    end
     if tg then
         label = string.format ("%s %s automation on %s", tg.plugin_name, tg.param.name, tostring (args.track_id))
     end
@@ -5399,7 +5496,7 @@ function handlers.write_automation (args)
             if not c then error ("that plugin is no longer on the track", 0) end
             return c
         end
-        return automation_control (r, parameter)
+        return automation_control (r, parameter, args)
     end
     rewrite_lane (al, lane, "Stem: " .. label)
 
@@ -5457,6 +5554,7 @@ function handlers.write_automation (args)
         ok = true, action_id = action_id, undoable = true, parameter = parameter,
         plugin = tg and tg.plugin_name or nil, plugin_index = tg and tg.index or nil,
         plugin_parameter = tg and tg.param.name or nil,
+        bus_id = parameter == "send" and args.bus_id or nil,
         points_written = #new, points_removed = #prior - #kept,
         lane_points = #written,
         mode = auto_mode_name (ctrl:automation_state ()),

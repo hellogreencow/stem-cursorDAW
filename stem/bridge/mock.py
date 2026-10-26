@@ -289,6 +289,13 @@ class MockBridge(Bridge):
                 raise ValueError("a bus cannot send to itself")
             if r.track_id in (dest.output or []):
                 raise ValueError(f"{bus_id} feeds {r.track_id}; a send back would loop")
+            lane = self._lane(r.track_id, f"send:{bus_id}")
+            if lane["points"] and lane["mode"] == "play" and any(
+                    x["bus_id"] == bus_id for x in r.sends or []):
+                raise ValueError(
+                    f"{r.track_id}'s send to {bus_id} has a level curve playing; change it "
+                    "with write_automation (parameter send), or remove the curve (no "
+                    "points, clear all) first")
         action_id = self._checkpoint()
         rows = []
         for r in members:
@@ -323,6 +330,8 @@ class MockBridge(Bridge):
         action_id = self._checkpoint()
         for r in members:
             r.sends = [s for s in r.sends if s["bus_id"] != bus_id]
+            # the send's level curve goes with it (undo brings both back)
+            self.automation.get(r.track_id, {}).pop(f"send:{bus_id}", None)
         return {"action_id": action_id, "bus_id": bus_id,
                 "tracks": [r.track_id for r in members]}
 
@@ -934,19 +943,33 @@ class MockBridge(Bridge):
                 values.append(f"{i}:{name}={spec['value']:.5g}")
         out["plugins"] = plugins
         out["plugin_values"] = values
+        # each aux send's level lane, as the Ardour bridge reads it
+        for snd in self._routes()[track_id].sends or []:
+            lane = self._lane(track_id, f"send:{snd['bus_id']}")
+            out[f"send {snd['bus_id']}"] = {
+                "mode": lane["mode"], "unit": "dB", "bus_id": snd["bus_id"],
+                "points": [{"beat": b, "value": v} for b, v in lane["points"]]}
         return out
 
     def write_automation(self, track_id: str, parameter: str, points: list,
                          clear: str = "range", play: bool = True,
-                         plugin=None, plugin_parameter=None) -> dict:
+                         plugin=None, plugin_parameter=None, bus_id=None) -> dict:
         if track_id not in self._routes():
             raise KeyError(f"no such track: {track_id}")
         new = check_automation_points(parameter, points, clear)
         if parameter == "plugin":
             return self._write_plugin_lane(track_id, plugin, plugin_parameter,
                                            new, clear, play)
+        key = parameter
+        if parameter == "send":
+            if not bus_id:
+                raise ValueError("a send curve needs bus_id (the bus the send goes to)")
+            self._send_dest(bus_id)
+            if not any(x["bus_id"] == bus_id for x in self._routes()[track_id].sends or []):
+                raise ValueError(f"{track_id} has no send to {bus_id}; add_send first")
+            key = f"send:{bus_id}"
         action_id = self._checkpoint()
-        lane = copy.deepcopy(self._lane(track_id, parameter))
+        lane = copy.deepcopy(self._lane(track_id, key))
         previous_mode = lane["mode"]
         old = lane["points"]
         if clear == "all":
@@ -964,17 +987,23 @@ class MockBridge(Bridge):
             # like Ardour: the control stays where the old curve had it at
             # the playhead
             track = self._routes()[track_id]
+            snd = (next(x for x in track.sends if x["bus_id"] == bus_id)
+                   if parameter == "send" else None)
             if old and previous_mode != "manual":
                 at = self._lane_value(old, self.playhead * self.tempo / 60.0)
-                if parameter == "gain":
+                if snd is not None:
+                    snd["level_db"] = round(at, 2)
+                elif parameter == "gain":
                     track.gain_db = at
                 else:
                     track.pan = at
-            value_now = track.gain_db if parameter == "gain" else track.pan
+            value_now = (snd["level_db"] if snd is not None else
+                         track.gain_db if parameter == "gain" else track.pan)
         elif play:
             lane["mode"] = "play"
-        self.automation.setdefault(track_id, {})[parameter] = lane
+        self.automation.setdefault(track_id, {})[key] = lane
         out = {"action_id": action_id, "parameter": parameter,
+               **({"bus_id": bus_id} if parameter == "send" else {}),
                "points_written": len(new),
                "points_removed": len(old) - len(kept),
                "mode": lane["mode"], "previous_mode": previous_mode}

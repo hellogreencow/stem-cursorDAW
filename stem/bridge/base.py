@@ -85,15 +85,19 @@ AUTOMATION_MODES = ("manual", "play", "write", "touch", "latch")
 #: units. Its range is the plugin's, so the bridge checks it.
 PLUGIN_PARAMETER = "plugin"
 
+#: and a fourth: the level of the track's aux send to a bus (``bus_id``), in
+#: dB like gain. An aux send's pan has no lane of its own on stock Ardour: it
+#: follows the track's pan (LIVE_ARDOUR.md, 2026-10-26).
+SEND_PARAMETER = "send"
+
 
 def check_automation_points(parameter: str, points: list, clear: str) -> list:
     """Validate and normalise a write_automation request the same way on
     every bridge. Returns the points sorted by beat as (beat, value) floats;
     raises ValueError with a sentence a producer can act on."""
-    if parameter not in AUTOMATION_PARAMETERS + (PLUGIN_PARAMETER,):
-        raise ValueError(f"parameter must be one of "
-                         f"{', '.join(AUTOMATION_PARAMETERS + (PLUGIN_PARAMETER,))}, "
-                         f"got {parameter!r}")
+    known = AUTOMATION_PARAMETERS + (PLUGIN_PARAMETER, SEND_PARAMETER)
+    if parameter not in known:
+        raise ValueError(f"parameter must be one of {', '.join(known)}, got {parameter!r}")
     if clear not in ("range", "all", "none"):
         raise ValueError(f"clear must be 'range', 'all' or 'none', got {clear!r}")
     out = []
@@ -110,9 +114,10 @@ def check_automation_points(parameter: str, points: list, clear: str) -> list:
             raise ValueError(f"bad point {p!r}")
         if beat < 0:
             raise ValueError(f"point beat must be >= 0, got {beat}")
-        if parameter == "gain":
+        if parameter in ("gain", SEND_PARAMETER):
             if value > GAIN_MAX_DB + 1e-9:
-                raise ValueError(f"gain points top out at +{GAIN_MAX_DB:g} dB (Ardour's fader "
+                raise ValueError(f"{'send level' if parameter == SEND_PARAMETER else 'gain'} "
+                                 f"points top out at +{GAIN_MAX_DB:g} dB (Ardour's fader "
                                  f"maximum), got {value:g}")
             value = max(value, GAIN_SILENCE_DB)
         elif parameter == PLUGIN_PARAMETER:
@@ -291,11 +296,13 @@ class Bridge(ABC):
 
     def write_automation(self, track_id: str, parameter: str, points: list,
                          clear: str = "range", play: bool = True,
-                         plugin=None, plugin_parameter=None) -> dict:
+                         plugin=None, plugin_parameter=None, bus_id=None) -> dict:
         """Write a curve on the track's gain or pan lane, or (parameter
         "plugin") on one parameter of a plugin on the track: ``plugin`` is
         its index in the track's plugin list or its name, ``plugin_parameter``
-        the parameter's name; values are in the parameter's own units.
+        the parameter's name; values are in the parameter's own units; or
+        (parameter "send") on the level of the track's aux send to ``bus_id``,
+        in dB. get_automation reads send lanes back as "send <bus>".
 
         points: ``{"beat", "value"}`` dicts (units as in get_automation).
         clear: "range" removes the lane's existing points between the first

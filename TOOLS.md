@@ -52,8 +52,8 @@ Every tool the agent can call, by area. Tools that change the session say what c
 
 ## Automation
 
-- `get_automation`: Read a track's volume (gain, dB) and pan (-1 left .. 1 right) automation, and any plugin-parameter curves: each lane's mode (manual/play/write/touch/latch) and its points by session beat.
-- `write_automation`: Draw a volume, pan or plugin-parameter curve over time: fades, swells, drop-outs, auto-pan sweeps, a filter cutoff opening up (parameter='plugin'). e.g. fade in over 4 bars = gain points (beat 0, -90) and (beat 16, 0).
+- `get_automation`: Read a track's volume (gain, dB) and pan (-1 left .. 1 right) automation, each aux send's level ('send <bus>', dB) and any plugin-parameter curves: each lane's mode (manual/play/write/touch/latch) and its points by session beat.
+- `write_automation`: Draw a volume, pan, plugin-parameter or send-level curve over time: fades, swells, drop-outs, auto-pan sweeps, a filter cutoff opening up (parameter='plugin'), a reverb or delay throw (parameter='send', bus_id). e.g. fade in over 4 bars = gain points (beat...
 
 ## Effects, filters and pump
 

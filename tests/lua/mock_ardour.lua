@@ -396,8 +396,19 @@ end
 
 -- a change to the tempo map; with LANES_FOLLOW_TEMPO every automation point
 -- keeps its beat (8.12), otherwise its sample (9.8)
+-- send level lanes are kept in audio time on both versions, and a tempo
+-- change rewrites their points a few samples off (live 2026-10-26: up to 8)
+local function jitter_send_lanes()
+  for _, r in ipairs(ROUTES or {}) do
+    if r._sends then
+      for _, snd in ipairs(r:_sends()) do
+        for _, e in ipairs(snd._gain._al._ev) do e.s = e.s + 8 end
+      end
+    end
+  end
+end
 function retime(fn)
-  if not LANES_FOLLOW_TEMPO or not ROUTES then fn() return end
+  if not LANES_FOLLOW_TEMPO or not ROUTES then fn() jitter_send_lanes() return end
   local saved = {}
   for _, r in ipairs(ROUTES) do
     for _, c in ipairs({ r._gain, r._pan or r._gain }) do
@@ -406,6 +417,7 @@ function retime(fn)
   end
   fn()
   for _, x in ipairs(saved) do x.e.s = map_t2s(x.t) end
+  jitter_send_lanes()
 end
 
 local live_map = mk_tempomap(function() return BPM end, function(v) BPM = v end)
@@ -1850,7 +1862,8 @@ end
 function send_state(r)
   local out = {}
   for _, s in ipairs(r:_sends()) do
-    out[#out+1] = { bus = s._dest:name(), gain = s._gain._v, pre = s._pre }
+    out[#out+1] = { bus = s._dest:name(), gain = s._gain._v, pre = s._pre,
+                    auto = { state = s._gain._auto, points = s._gain._al._points() } }
   end
   return out
 end

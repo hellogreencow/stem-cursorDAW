@@ -3,8 +3,9 @@
 ``set_track_gain`` sets one fixed fader value. A beat needs movement over
 time: the pad fading in over the intro, the bass dropping out for a
 breakdown bar, hats swept from left to right. Those are automation curves,
-and this module writes them on Ardour's own fader (gain) and pan lanes, so
-they show in the editor and play like any curve drawn by hand.
+and this module writes them on Ardour's own fader (gain) and pan lanes, on
+plugin parameters and on the level of aux sends, so they show in the editor
+and play like any curve drawn by hand.
 
 Positions are session beats, the same frame as get_midi_notes and
 list_regions. Gain values are dB (-90 or lower means silence, +6 is the
@@ -20,6 +21,15 @@ from .arrange import _bridge_call
 from .core import registry
 
 
+#: why there is no send pan lane (live on stock 8.12 and 9.8, 2026-10-26)
+SEND_PAN_REFUSAL = (
+    "an aux send's pan can't be set or automated from Stem: in Ardour a send's "
+    "panner follows the track's own pan (linked by default), and Ardour's "
+    "scripting cannot unlink it or reach the send's pan control. Pan the track "
+    "itself (parameter='pan'), or for a wider send put a stereo effect (e.g. a "
+    "stereo reverb or ping-pong delay) on the bus.")
+
+
 class TrackOnly(BaseModel):
     track_id: str = Field(description="Track id from get_session_overview")
 
@@ -33,10 +43,16 @@ class AutomationPoint(BaseModel):
 
 class WriteAutomation(BaseModel):
     track_id: str = Field(description="Track id from get_session_overview")
-    parameter: Literal["gain", "pan", "plugin"] = Field(
-        description="Which lane: the fader (gain), pan, or a parameter of a plugin "
+    parameter: Literal["gain", "pan", "plugin", "send", "send_pan"] = Field(
+        description="Which lane: the fader (gain), pan, a parameter of a plugin "
                     "on the track (plugin + plugin_parameter; values in its own "
-                    "units, e.g. Hz for a filter's Frequency)")
+                    "units, e.g. Hz for a filter's Frequency), or the level of the "
+                    "track's aux send to a bus (send + bus_id; dB like gain), e.g. "
+                    "more reverb on the last beat before the drop. send_pan is "
+                    "refused: an aux send's pan follows the track's own pan in "
+                    "Ardour, so pan the track instead")
+    bus_id: Optional[str] = Field(
+        default=None, description="send lanes: the bus the send goes to (add_send first)")
     plugin: Optional[Union[int, str]] = Field(
         default=None, description="plugin lanes: the plugin's index or name (get_plugins)")
     plugin_parameter: Optional[str] = Field(
@@ -60,12 +76,15 @@ class WriteAutomation(BaseModel):
         if self.parameter == "plugin" and (self.plugin is None or not self.plugin_parameter):
             raise ValueError("a plugin lane needs plugin (index or name) and "
                              "plugin_parameter (its name, from get_plugins)")
+        if self.parameter == "send" and not self.bus_id:
+            raise ValueError("a send lane needs bus_id: the bus the track sends to")
         return self
 
 
 @registry.register(
     "get_automation",
     "Read a track's volume (gain, dB) and pan (-1 left .. 1 right) automation, "
+    "each aux send's level ('send <bus>', dB) "
     "and any plugin-parameter curves: each lane's mode (manual/play/write/touch/"
     "latch) and its points by session beat.",
     TrackOnly)
@@ -78,8 +97,9 @@ def get_automation(args, ctx):
 
 @registry.register(
     "write_automation",
-    "Draw a volume, pan or plugin-parameter curve over time: fades, swells, "
-    "drop-outs, auto-pan sweeps, a filter cutoff opening up (parameter='plugin'). e.g. fade in over 4 bars = gain points (beat 0, -90) and "
+    "Draw a volume, pan, plugin-parameter or send-level curve over time: fades, swells, "
+    "drop-outs, auto-pan sweeps, a filter cutoff opening up (parameter='plugin'), "
+    "a reverb or delay throw (parameter='send', bus_id). e.g. fade in over 4 bars = gain points (beat 0, -90) and "
     "(beat 16, 0). By default the new points replace the lane between the first "
     "and last beat, and the lane is set to Play so it is heard. One undo "
     "restores the lane exactly. While the fader lane plays, set_track_gain is "
@@ -87,10 +107,14 @@ def get_automation(args, ctx):
     "clear='all'). set_tempo keeps curves on their beats.",
     WriteAutomation, mutates=True)
 def write_automation(args, ctx):
+    if args.parameter == "send_pan":
+        return {"error": SEND_PAN_REFUSAL}
     points = [{"beat": p.beat, "value": p.value} for p in args.points]
     kwargs = {}
     if args.parameter == "plugin":
         kwargs = {"plugin": args.plugin, "plugin_parameter": args.plugin_parameter}
+    elif args.parameter == "send":
+        kwargs = {"bus_id": args.bus_id}
     result, err = _bridge_call(ctx.bridge.write_automation, args.track_id,
                                args.parameter, points, clear=args.clear,
                                play=args.play, **kwargs)
@@ -99,11 +123,11 @@ def write_automation(args, ctx):
     out = {k: v for k, v in result.items() if v is not None and k != "ok"}
     if out.get("value_now") is not None and out.get("points_written") == 0:
         v = out["value_now"]
-        where = (f"{v:.1f} dB" if args.parameter == "gain" else
+        where = (f"{v:.1f} dB" if args.parameter in ("gain", "send") else
                  "centre" if abs(v) < 0.005 else
                  f"{abs(v) * 100:.0f}% {'left' if v < 0 else 'right'}")
         out["value_note"] = (
             f"the curve is gone and the {args.parameter} stays where it had it "
             f"at the playhead: {where}. To put it somewhere else, write a flat "
-            "curve there (or set_track_gain for volume).")
+            "curve there (or set_track_gain for volume, add_send for a send).")
     return out

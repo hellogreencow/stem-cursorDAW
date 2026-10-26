@@ -491,7 +491,7 @@ class ArdourBridge(Bridge):
 
     def write_automation(self, track_id: str, parameter: str, points: list,
                          clear: str = "range", play: bool = True,
-                         plugin=None, plugin_parameter=None) -> dict:
+                         plugin=None, plugin_parameter=None, bus_id=None) -> dict:
         # validated here too, so a bad request never reaches Ardour and never
         # takes an action id
         pts = check_automation_points(parameter, points, clear)
@@ -501,6 +501,10 @@ class ArdourBridge(Bridge):
         if parameter == "plugin":
             args["plugin"] = plugin
             args["plugin_parameter"] = plugin_parameter
+        if parameter == "send":
+            if not bus_id:
+                raise ValueError("a send curve needs bus_id (the bus the send goes to)")
+            args["bus_id"] = bus_id
         r = self._mutate("write_automation", args)
         out = dict(r)
         out["action_id"] = self._record_action(r)
