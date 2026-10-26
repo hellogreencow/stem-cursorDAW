@@ -7,16 +7,23 @@ drums, controls the mixer — with every action undoable.
 ## Status
 
 Working today: the complete agent stack against an in-memory session emulator,
-plus the native Ardour bridge used by the bundled Stem panel. Core generation
-flows, deterministic local fallbacks, StemScript, validation, undo, and the CLI
-are covered by tests.
+and the live bridge on **stock Ardour 8.12 and 9.8** (checked from exported
+audio, headless; `LIVE_ARDOUR.md` has every run). Stem can make, arrange and
+mix a whole track through its tools: drums, chords from symbols, basslines,
+regions, automation, buses, sends, drive, compression, a master chain, a
+vocoder and vocal chops. Every tool is listed in [`TOOLS.md`](TOOLS.md).
+`examples/deep_house_track.py` and `examples/diplo_vibe_track.py` are two whole
+tracks as tool calls.
 
 ## Setup
 
 ```bash
-cd ~/Desktop/stem
+git clone https://github.com/hellogreencow/stem-cursorDAW.git
+cd stem-cursorDAW
 python3 -m venv venv && ./venv/bin/pip install -r requirements.txt
 ```
+
+Checked with Python 3.11 (Debian 12).
 
 ## Providers
 
@@ -60,6 +67,14 @@ you> set the tempo to 90 and lay down a dreamy progression in F, then play it
   ⚙ transport_play({})
 stem> Done — F, C, Dm, Bb at 90bpm, playing now. Say "undo" to revert.
 ```
+
+Without an API key the chat still handles plain requests ("set the tempo to
+90", a StemScript) through local fallbacks; anything else needs a provider.
+
+## Tools
+
+[`TOOLS.md`](TOOLS.md) lists all of them by area, generated from the registry
+(`python scripts/gen_tools_md.py`); a test fails if a tool is missing from it.
 
 ## StemScript
 
@@ -130,7 +145,8 @@ Plugin parameters can be automated too (`write_automation` with
 `add_effect`, `get_plugins`, `set_plugin_parameter`, all undoable).
 `add_filter_sweep` puts a Calf Filter on a track and draws log-spaced
 low-pass or high-pass sweeps; `add_sidechain_pump` ducks a track on every
-kick of another one (x42 Stereo Balance on the gain). Checked live on 9.8.
+kick of another one (x42 Stereo Balance on the gain). Both proof tracks use
+them and replay with 0 errors on 8.12 and 9.8.
 
 Deep house and its cousins have their own tools. `get_style_guide("deep
 house")` returns tempo, swing, progressions, the installed instruments and
@@ -204,7 +220,9 @@ chord progression or bassline gives a chord a bar, and `insert_drum_pattern`
 counts bars of the meter (`waltz` and `six_eight` are written for three-beat
 bars). The overview's `beats_per_bar` says where bar N starts. A 3/4 waltz was
 checked end to end on 8.12 and 9.8 (LIVE_ARDOUR.md). One meter from the session
-start is followed; a meter change later in the song is not.
+start is followed. A meter change made later in the song (by hand in Ardour)
+is read back by the overview with a warning that bar numbers after it are off;
+Ardour's Lua cannot list or remove meter points, so Stem does not write them.
 
 A part can come in later in the song: notes written from bar 5 on an empty
 track get a region that starts at bar 5, so its loop copies follow it with no
@@ -235,16 +253,33 @@ tell you what it cannot do before it promises it.
 ### Setup
 
 1. Install Ardour — **9.x for the full stock experience**, 8.x with the MIDI
-   caveat above, or build the `ardour-ai` fork. On a Linux distribution's
-   Ardour, also install AVL Drumkits (`apt install avldrums.lv2`) so drums
-   sound like drums.
-2. Enable OSC: Preferences → Control Surfaces → Open Sound Control (port 3819).
-3. Copy the bridge script and start it:
+   caveat above, or build the `ardour-ai` fork. Start it once so it makes its
+   settings folder.
+2. On Debian or Ubuntu, add the instruments and effects Stem's style guides
+   load (all free, all in the distribution), then the two house drum kits:
    ```bash
-   cp stem/bridge/stem_bridge.lua ~/Library/Preferences/Ardour9/scripts/
+   sudo apt install avldrums.lv2 zynaddsubfx-lv2 setbfree mda-lv2 drumkv1-lv2 \
+       hydrogen-drumkits calf-plugins x42-plugins
+   ./venv/bin/python -m stem.kits install
    ```
-   (`Ardour8/scripts` on 8.x.) In Ardour: Edit → Lua Scripts → Stem Agent Bridge.
-4. `./venv/bin/python -m stem.cli` — it will detect the live bridge.
+   `get_style_guide` and `list_instruments` say what is missing, so this is
+   optional; without `avldrums.lv2` drum notes play as pitched tones.
+3. Install the bridge:
+   ```bash
+   ./venv/bin/python -m stem.bridge.install      # add --ardour 9 (or 8) if Ardour never ran
+   ```
+   It copies the loader `stem_bridge.lua` into Ardour's scripts folder
+   (`~/.config/ardour9/scripts` on Linux, `~/Library/Preferences/Ardour9/scripts`
+   on macOS, same for 8) and the implementation `bridge_impl.lua` into
+   `~/.stem`. `stem.cli`, the agent daemon and the example scripts refresh
+   `~/.stem/bridge_impl.lua` on every start, so the bridge always matches the
+   Python side.
+4. In Ardour, register the loader once: Edit → Lua Scripts → Script Manager →
+   Action Hooks → Add → "Stem Agent Bridge". Ardour remembers it.
+5. Optional, for play/stop: Preferences → Control Surfaces → Open Sound
+   Control (port 3819).
+6. `./venv/bin/python -m stem.cli --ardour` — it fails loudly if the bridge does
+   not answer, instead of falling back to the mock session.
 
 The bridge speaks file-based JSON-RPC at `~/.stem/{request,response}.json`
 (simple, dependency-free inside Ardour's Lua sandbox) plus OSC for transport.
@@ -267,7 +302,8 @@ export ACE_STEP_DIR=~/Desktop/ai-music-daw   # has models/ + acestep-env/
 ./venv/bin/python -m pytest tests/ -q
 ```
 
-104 tests. The bridge tests do not need Ardour: `tests/lua/mock_ardour.lua`
+884 tests pass and 7 skip (2026-10-26), from a fresh venv with only
+`requirements.txt`. The bridge tests do not need Ardour: `tests/lua/mock_ardour.lua`
 provides the Ardour binding shapes and the suite executes the real
 `bridge_impl.lua` against it, one dispatch tick per call, under stock-Ardour-8,
 stock-Ardour-9 and fork capability profiles. Install `lua5.3` to run them
@@ -283,13 +319,19 @@ unless a checkout is present — point `ARDOUR_AI_ROOT` at one to run them.
 stem/
   bridge/    base.py (protocol) · mock.py · ardour.py
              stem_bridge.lua (loader) · bridge_impl.lua (the API surface)
+             install.py (puts both where Ardour runs them)
   theory/    deterministic music theory (ported from ai-music-daw)
-  tools/     typed tool registry — the agent's hands
+  tools/     typed tool registry — the agent's hands (TOOLS.md lists them)
+  styles.py  genre playbooks for get_style_guide
+  kits.py    `python -m stem.kits install`: house kits for drumkv1
+  voice.py   Stem's own formant voice (robot voice, vocal chops)
   agent/     Claude tool-use loop
   services/  ACE-Step / Suno generation
   cli.py     minimal chat shell
+examples/    two whole tracks as tool calls, and a StemScript
 tests/       vertical-slice + validation tests
   lua/       mock Ardour environment for the bridge tests
 ```
 
-See PLAN.md for the roadmap and GAPS.md for known unknowns.
+See PLAN.md for the roadmap, GAPS.md for known unknowns and LIVE_ARDOUR.md
+for what was checked against real Ardour.
