@@ -109,6 +109,15 @@ def _bus(b: dict) -> dict:
             b[k] = _sends(b.get(k))
     return b
 
+def _epoch_of(action_id: str) -> Optional[str]:
+    """The Ardour-run token in a bridge id "stem-<epoch>-<n>" (None for the
+    old "stem-<n>" ids and for Stem's own uuids)."""
+    parts = str(action_id).split("-")
+    if len(parts) == 3 and parts[0] == "stem":
+        return parts[1]
+    return None
+
+
 class ArdourBridge(Bridge):
     def __init__(self, osc_host: str = "127.0.0.1", osc_port: int = 3819,
                  rpc_timeout: float = 5.0):
@@ -172,12 +181,57 @@ class ArdourBridge(Bridge):
         the bridge can refuse if its journal and ours have drifted."""
         bridge_id = result.get("action_id") if isinstance(result, dict) else None
         action_id = str(bridge_id) if bridge_id else uuid.uuid4().hex[:8]
+        if bridge_id:
+            self._note_epoch(_epoch_of(action_id))
         self._action_seq.append(action_id)
         if bridge_id:
             if not hasattr(self, "_bridge_ids"):
                 self._bridge_ids = set()
             self._bridge_ids.add(action_id)
         return action_id
+
+    # ---- Ardour restarts ----
+    # The bridge's undo journal lives inside Ardour and is gone when Ardour
+    # is quit and reopened; Stem (the daemon, the web UI) may stay up across
+    # that. Bridge ids carry the Ardour run's token ("stem-<epoch>-<n>"), so
+    # a new token means every id from the old run is dead: drop them, or
+    # undo walks into them and is refused (2026-10-27).
+    def _note_epoch(self, epoch: Optional[str]) -> None:
+        if not epoch:
+            return
+        known = getattr(self, "_epoch", None)
+        self._epoch = epoch
+        if known and known != epoch:
+            self._drop_dead_ids(lambda i: _epoch_of(i) != epoch)
+
+    def _drop_dead_ids(self, dead) -> None:
+        bridge_ids = getattr(self, "_bridge_ids", set())
+        gone = [i for i in self._action_seq if i in bridge_ids and dead(i)]
+        if not gone:
+            return
+        self._action_seq = [i for i in self._action_seq if i not in gone]
+        bridge_ids.difference_update(gone)
+        if not hasattr(self, "_dead_ids"):
+            self._dead_ids = set()
+        self._dead_ids.update(gone)
+
+    def _forget_ids_not_on_bridge(self) -> None:
+        """The bridge says an id of ours is not in its journal: keep only
+        the ids it still holds (a restart emptied it, or it moved on)."""
+        try:
+            r = self._call("get_undo_journal") or {}
+        except (TimeoutError, RuntimeError):
+            return
+        live = {e.get("action_id") for e in (r.get("entries") or [])
+                if isinstance(e, dict)}
+        if r.get("epoch"):
+            self._epoch = r["epoch"]
+        self._drop_dead_ids(lambda i: i not in live)
+
+    RESTART_NOTE = ("that action was made before Ardour was restarted or the "
+                    "session reopened; Ardour keeps no record Stem can undo it "
+                    "from (Ardour's own undo history was not touched). Actions "
+                    "made since the reopen undo normally")
 
     def connected(self) -> bool:
         try:
@@ -661,6 +715,12 @@ class ArdourBridge(Bridge):
         except RuntimeError as e:
             self.last_undo_error = str(e).replace("ardour bridge: ", "")
             return False
+        if isinstance(r, dict) and r.get("unknown") and top in getattr(self, "_bridge_ids", set()):
+            # an id from an earlier Ardour run (or one the bridge no longer
+            # holds): drop what the bridge does not have, say why
+            self._forget_ids_not_on_bridge()
+            self.last_undo_error = self.RESTART_NOTE
+            return False
         if isinstance(r, dict) and (r.get("error") or r.get("ok") is False):
             self.last_undo_error = r.get("error") or "the bridge refused the undo"
             if r.get("dropped"):
@@ -676,11 +736,14 @@ class ArdourBridge(Bridge):
         return True
 
     def undo(self, action_id: Optional[str] = None) -> bool:
+        self.last_undo_error = None
         if action_id is None:
             if not self._action_seq:
                 return False
             return self._undo_top()
         if action_id not in self._action_seq:
+            if action_id in getattr(self, "_dead_ids", set()):
+                self.last_undo_error = self.RESTART_NOTE
             return False
         # undo everything back to and including action_id, newest first;
         # stop at the first refusal so our record matches what really undid

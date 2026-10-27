@@ -352,6 +352,11 @@ def lua_ardour_bridge(tmp_path, **profile):
         def ardour_calls(self):
             return [c for c in _ask(self, "calls").split("|") if c]
 
+        def restart_ardour(self):
+            """Ardour quit and reopened on the saved session; this Python
+            process (the agent daemon, the web UI) stayed up."""
+            assert _ask(self, "restart") == "done"
+
         def close(self):
             _close(self)
 

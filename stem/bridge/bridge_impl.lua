@@ -393,10 +393,21 @@ end
 -- Plain _G indexing, NOT rawget/rawset: Ardour's Lua sandbox sets rawget and
 -- rawset to nil (libs/lua/luastate.cc:99 in 9.8), and a nil call here would
 -- stop the whole chunk from loading.
+--
+-- Each journal carries a run token (epoch) that is part of every action id.
+-- Before 2026-10-27 ids were "stem-1", "stem-2"... and started again at
+-- stem-1 after Ardour was quit and reopened, while Stem (the agent daemon,
+-- the web UI) still held the old ones: "undo stem-1" then undid the new
+-- action and went on into the dead one, and reported a refusal for an undo
+-- that had happened.
 local J = _G.STEM_UNDO_JOURNAL
 if type (J) ~= "table" or J.version ~= 1 then
     J = { version = 1, seq = 0, entries = {} }
     _G.STEM_UNDO_JOURNAL = J
+end
+if type (J.epoch) ~= "string" then
+    local clock = (os and os.time and os.time ()) or 0
+    J.epoch = string.format ("%x%04x", clock, math.random (0, 0xffff))
 end
 
 -- Handlers raise on failure (see 4. above). error(msg, 0) keeps the message
@@ -427,7 +438,7 @@ end
 
 local function journal_push (label, entry)
     J.seq = J.seq + 1
-    local id = string.format ("stem-%d", J.seq)
+    local id = string.format ("stem-%s-%d", J.epoch, J.seq)
     entry.id      = id
     entry.label   = label
     entry.session = Session:name ()
@@ -5731,8 +5742,22 @@ function handlers.undo (args)
     -- misalign the two sequences. A refused entry is dropped for the same
     -- reason, and the reply says so.
     local n = #J.entries
+    local function known (id)
+        for _, x in ipairs (J.entries) do if x.id == id then return true end end
+        return false
+    end
+    if args.action_id ~= nil and not known (args.action_id) then
+        -- not in this journal at all: made before Ardour was quit and
+        -- reopened (the journal does not survive a restart), or already
+        -- undone. `unknown` tells Stem to drop its dead ids.
+        return { ok = false, undone = false, unknown = true, epoch = J.epoch,
+                 error = "action " .. tostring (args.action_id) .. " is not in this "
+                      .. "Ardour run's undo history: it was made before Ardour was "
+                      .. "restarted or the session reopened, so Stem can no longer "
+                      .. "undo it (Ardour's own undo history was not touched)" }
+    end
     if n == 0 then
-        return { ok = false, undone = false,
+        return { ok = false, undone = false, epoch = J.epoch,
                  error = "nothing Stem did is left to undo in this Ardour session "
                       .. "(Ardour's own undo history was not touched)" }
     end
@@ -5771,7 +5796,7 @@ function handlers.get_undo_journal (args)
     for _, e in ipairs (J.entries) do
         out[#out + 1] = { action_id = e.id, label = e.label, noop = e.noop or false }
     end
-    return { entries = out, count = #out }
+    return { entries = out, count = #out, epoch = J.epoch }
 end
 
 function handlers.save_session (args)

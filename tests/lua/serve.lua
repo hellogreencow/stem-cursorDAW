@@ -11,6 +11,7 @@
 --   tick    run one bridge tick (it reads ~/.stem/request.json); answers "done"
 --   state   answers mock_state_json () on one line
 --   calls   answers the Ardour-side calls so far, joined by "|"
+--   restart drops Lua globals and reloads the bridge (an Ardour quit + reopen)
 local mock_path   = assert(arg[1], "arg1: mock_ardour.lua")
 local bridge_path = assert(arg[2], "arg2: bridge_impl.lua")
 dofile(mock_path)
@@ -24,6 +25,12 @@ for line in io.lines() do
     io.write(mock_state_json(), "\n")
   elseif line == "calls" then
     io.write(table.concat(CALLS, "|"), "\n")
+  elseif line == "restart" then
+    -- Ardour quit and reopened on the same saved session: the session's
+    -- routes and plugins come back, Lua globals (Stem's undo journal) do not
+    _G.STEM_UNDO_JOURNAL = nil
+    impl = assert(loadfile(bridge_path))()
+    io.write("done\n")
   elseif line == "quit" then
     break
   end

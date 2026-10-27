@@ -712,6 +712,11 @@ def undo(args, ctx):
         result["note"] = (f"the bridge refused the undo: {why}" if why else
                           "the bridge refused the undo — unknown action_id, "
                           "or nothing left on the undo stack")
+        if (entry is not None and entry.action_id
+                and entry.action_id in getattr(bridge, "_dead_ids", ())):
+            # made before Ardour was restarted: it can never be undone, so
+            # it must not stay on top of the tool journal either
+            journal.forget_from(entry)
         return result
     if not watching:
         return result
