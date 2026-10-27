@@ -628,7 +628,9 @@ def _build_beat(raw: str, ctx, emit: EventFn) -> str:
             "track_id": bass["track_id"], "chords": plan["chords"], "style": plan["bass"],
             "octave": 1, "repeat_to_bars": bars, "start_beat": 0.0}, ctx, emit)
         if _ok(result):
-            parts.append(f"a {plan['bass'].replace('_', ' ')} bassline over {plan['chords']}")
+            name = plan["bass"].replace("_", " ")
+            article = "an" if name[0] in "aeio8" else "a"
+            parts.append(f"{article} {name} bassline over {plan['chords']}")
     return (f"No audio generator is set up, so I built the beat from Stem's own "
             f"instruments: a {plan['style']} groove at {plan['tempo']:g} BPM, "
             f"{bars} bars, with {' and '.join(parts)}. Each step can be undone. "

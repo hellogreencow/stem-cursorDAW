@@ -65,7 +65,7 @@ def test_a_style_with_a_playbook_follows_get_style_guide():
     assert "get_style_guide" in tools
     assert ctx.bridge.get_session_overview().tempo == 104
     assert "moombahton groove at 104 BPM" in reply
-    assert "808 glide bassline over Gm | Eb | Bb | F" in reply
+    assert "an 808 glide bassline over Gm | Eb | Bb | F" in reply
     ctx, reply, tools, results = ask("make a deep house loop")
     assert ctx.bridge.get_session_overview().tempo == 122 and "deep house groove" in reply
 

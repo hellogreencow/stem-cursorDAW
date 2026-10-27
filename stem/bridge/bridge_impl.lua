@@ -5380,13 +5380,19 @@ end
 function handlers.get_automation (args)
     local route = find_route (args.track_id)
     if not route or route:isnil () then fail ("no such track: " .. tostring (args.track_id)) end
-    -- every effect parameter's current value, compact: lets a fingerprint
-    -- see set_plugin_parameter (which moves no lane, note or fader)
+    -- every plugin parameter's current value, compact: lets a fingerprint
+    -- see set_plugin_parameter (which moves no lane, note or fader).
+    -- Instruments too (2026-10-27): they were skipped, so create_saw_stack's
+    -- 13 JX10 settings, the 808's Monosynth setup and any synth tweak read
+    -- "nothing measurable changed" and their undo could not be checked. A
+    -- synth with a very long parameter list counts its first 128.
     local values = {}
     for i, p in ipairs (route_plugin_list (route)) do
         local pi, pl = plugin_of (p)
-        if pl and not plugin_is_instrument (pl) then
-            for _, e in ipairs (plugin_params (pl)) do
+        if pl then
+            local limit = plugin_is_instrument (pl) and 128 or math.huge
+            for n, e in ipairs (plugin_params (pl)) do
+                if n > limit then break end
                 local v = try (function () return param_control (pi, e.cid):get_value () end)
                 if v then values[#values + 1] = string.format ("%d:%s=%.5g", i - 1, e.name, v) end
             end

@@ -108,6 +108,7 @@ local PLUGIN_NAMES = {
   ["http://gareus.org/oss/lv2/avldrums#BlackPearlMulti"] = "Black Pearl Drumkit Multi",
   ["http://gareus.org/oss/lv2/avldrums#RedZeppelin"] = "Red Zeppelin Drumkit",
   ["http://drumkv1.sourceforge.net/lv2"] = "drumkv1",
+  ["http://drobilla.net/plugins/mda/JX10"] = "MDA JX10",
 }
 -- Instruments Ardour does not flag as instruments when the LV2 spec bundles
 -- (lv2-dev) are missing: category "Plugin", is_instrument () false, and an
@@ -865,7 +866,44 @@ end
 -- instrument=false: an effect (a delay after the synth). Processor names and
 -- the instrument flag as real 8.12 / 9.8 report them (read live 2026-10-11:
 -- Processor:display_name, PluginInsert:plugin(0):get_info():is_instrument()).
+-- Instruments with parameters (2026-10-27): the synth create_saw_stack sets
+-- up. Port names, ranges and defaults from mda-lv2's JX10.ttl as Debian
+-- trixie / forky ship it (/usr/lib/lv2/mda.lv2/JX10.ttl, 24 control ports,
+-- every one 0..1). Built as an effect-style insert (parameters, automation
+-- controls, a Stateful) that is an instrument.
+local mkfxproc   -- defined with the effects below
+INSTRUMENT_SPECS = {
+  ["http://drobilla.net/plugins/mda/JX10"] = { uri = "http://drobilla.net/plugins/mda/JX10",
+    name = "MDA JX10", instrument = true, audio_in = 0, params = {
+      { "OSC Mix", 0.0, 1.0, 1.0 },
+      { "OSC Tune", 0.0, 1.0, 0.37 },
+      { "OSC Fine", 0.0, 1.0, 0.25 },
+      { "Glide", 0.0, 1.0, 0.3 },
+      { "Gld Rate", 0.0, 1.0, 0.32 },
+      { "Gld Bend", 0.0, 1.0, 0.5 },
+      { "VCF Freq", 0.0, 1.0, 0.9 },
+      { "VCF Reso", 0.0, 1.0, 0.6 },
+      { "VCF Env", 0.0, 1.0, 0.12 },
+      { "VCF LFO", 0.0, 1.0, 0.0 },
+      { "VCF Vel", 0.0, 1.0, 0.5 },
+      { "VCF Att", 0.0, 1.0, 0.9 },
+      { "VCF Dec", 0.0, 1.0, 0.89 },
+      { "VCF Sus", 0.0, 1.0, 0.9 },
+      { "VCF Rel", 0.0, 1.0, 0.73 },
+      { "ENV Att", 0.0, 1.0, 0.0 },
+      { "ENV Dec", 0.0, 1.0, 0.5 },
+      { "ENV Sus", 0.0, 1.0, 1.0 },
+      { "ENV Rel", 0.0, 1.0, 0.71 },
+      { "LFO Rate", 0.0, 1.0, 0.81 },
+      { "Vibrato", 0.0, 1.0, 0.65 },
+      { "Noise", 0.0, 1.0, 0.0 },
+      { "Octave", 0.0, 1.0, 0.5 },
+      { "Tuning", 0.0, 1.0, 0.5 },
+  } },
+}
+
 local function mkproc(uri, instrument, pname)
+  if INSTRUMENT_SPECS[uri] and mkfxproc then return mkfxproc(INSTRUMENT_SPECS[uri]) end
   local p
   local is_inst = instrument ~= false
   local nm = pname or PLUGIN_NAMES[uri] or uri
@@ -1079,8 +1117,8 @@ if env("STEM_MOCK_EFFECTS") == "1" then
   end
 end
 
-local function mkfxproc(spec)
-  local p = { _uri = spec.uri, _active = true, _effect = true, _params = {} }
+mkfxproc = function(spec)
+  local p = { _uri = spec.uri, _active = true, _effect = not spec.instrument, _params = {} }
   for i, d in ipairs(spec.params) do
     local cid = i * 2 + 1   -- port ids skip the audio ports, as real LV2s do
     p._params[i] = { label = d[1], cid = cid, lower = d[2], upper = d[3], normal = d[4],
@@ -1091,9 +1129,10 @@ local function mkfxproc(spec)
   local pl = { isnil = function() return false end,
     name = function() return spec.name end,
     unique_id = function() return spec.uri end,
-    get_info = function() return { is_instrument = function() return false end } end,
+    get_info = function() return { is_instrument = function() return spec.instrument == true end } end,
     last_preset = function() return { valid = false } end,
     preset_by_label = function() return { valid = false } end,
+    load_preset = function() return false end,
     nth_parameter = function(self, n, ok)
       local q = p._params[n + 1]
       if not q then return 0, { n, false } end
@@ -1111,6 +1150,8 @@ local function mkfxproc(spec)
   local pin_map = {}   -- plugin input pin -> buffer index
   local pi = { isnil = function() return false end,
     plugin = function() return pl end,
+    write_immediate_event = function(self, t, size, buf)
+        rec("program " .. tostring(buf and buf[2])) return true end,
     -- what live 8.12/9.8 have for a 4-input plugin (2026-10-22): the
     -- channels the route delivers at the plugin, its side-chain IO
     -- (Route:add_sidechain), and a ChanMapping per instance; set_input_map
@@ -1610,7 +1651,7 @@ ARDOUR = {
         for _, i in ipairs(INSTALLED) do if i.unique_id == uri then return i end end
         return nilptr() end,
     new_plugin=function(sess, uri, t, preset)
-        if AUDIBLE[uri] then return mkproc(uri, UNFLAGGED[uri] == nil) end
+        if AUDIBLE[uri] or INSTRUMENT_SPECS[uri] then return mkproc(uri, UNFLAGGED[uri] == nil) end
         if EFFECT_BY_URI[uri] then return mkfxproc(EFFECT_BY_URI[uri]) end
         return nilptr() end,
     new_noteptr=function(ch, st, len, pitch, vel) return mknote(ch, st, len, pitch, vel) end,
