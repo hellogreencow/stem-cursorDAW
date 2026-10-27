@@ -1915,3 +1915,11 @@ function mock_state_json()
                             warnings = HISTORY.warnings },
                 journal_depth = (type(STEM_UNDO_JOURNAL) == "table") and #STEM_UNDO_JOURNAL.entries or -1 })
 end
+
+
+-- Stem's undo journal as a fresh Ardour start would leave it, with a fixed
+-- run token so action ids are the same from one mock run to the next
+-- ("stem-mock-1"); tests take ids from one run and use them in another.
+-- serve.lua's "restart" drops it, and the bridge then makes a real token.
+_G.STEM_UNDO_JOURNAL = { version = 1, seq = 0, entries = {},
+                         epoch = os.getenv("STEM_MOCK_EPOCH") or "mock" }

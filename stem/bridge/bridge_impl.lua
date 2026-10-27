@@ -406,8 +406,11 @@ if type (J) ~= "table" or J.version ~= 1 then
     _G.STEM_UNDO_JOURNAL = J
 end
 if type (J.epoch) ~= "string" then
+    -- the clock plus this table's address: math.random is unseeded in
+    -- Ardour's Lua (it gave the same value on every start, live 8.12/9.8)
     local clock = (os and os.time and os.time ()) or 0
-    J.epoch = string.format ("%x%04x", clock, math.random (0, 0xffff))
+    local addr = tostring (J):match ("0x(%x+)") or tostring (J):match ("(%x+)$") or "0"
+    J.epoch = string.format ("%x%s", clock, addr:sub (-4))
 end
 
 -- Handlers raise on failure (see 4. above). error(msg, 0) keeps the message

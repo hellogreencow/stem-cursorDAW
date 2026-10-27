@@ -1672,3 +1672,41 @@ and then checked live on 8.12 and 9.8:
   fader to where it is) said `restored: false` and "probably never on the DAW's
   undo stack". Live on both: now `restored: true`, "that action changed
   nothing".
+
+
+## Send curves and undo through save, quit and reopen, live (2026-10-27)
+
+`live/live_reopen.py`, one Python process (Stem) kept up while Ardour was saved, quit
+(`Editor:access_action ("Common", "Quit")`) and opened again on the same session
+(no dialogs, `seed_config.sh`). "Keys" plays a 4-note chord on every beat for 8 beats
+at 120; an empty bus "Reverb" (dry, so a send adds the same signal again); a post-fader
+send at -40 dB with a curve -40 dB to beat 3.98 and 0 dB from beat 4. RMS against the
+export without a send, beats 0.2-3.8 / 4.2-7.8, identical on 8.12 and 9.8:
+
+| export | first half | second half |
+|---|---|---|
+| before saving | +0.09 dB | +6.02 dB |
+| after quit + reopen | +0.09 | +6.02 (bit-identical to before) |
+| new curve after reopen, 0 dB throughout | +6.02 | +6.02 |
+| its undo | +0.09 | +6.02 (bit-identical to before) |
+| `remove_send` | 0.00 | 0.00 (bit-identical to the send-less export) |
+| its undo | +0.09 | +6.02 (bit-identical to before) |
+
+The readback (`get_automation` send lane, the track's `sends` and `output`, the bus's
+`sent_from`) was the same dict before saving and after the reopen. Ardour came back in
+about 10 s and the bridge answered with no click.
+
+**Bug found: undo after a reopen.** The bridge's undo journal is a Lua global inside
+Ardour, so a restart empties it, and its ids started again at `stem-1`. Stem kept its old
+ids. On the mock with a restart (`serve.lua` `restart`): a new action after the reopen got
+`stem-1`, an id Stem already held; `undo stem-1` took the new action back and then walked
+on into the dead `stem-1` and reported `undone: false` for an undo that had happened.
+**Fix (65a4a79 and the next commit):** ids carry the Ardour run's token
+(`stem-<token>-<n>`, the clock plus the journal table's address: `math.random` is
+unseeded in Ardour's Lua and gave the same number on both versions on every start). A new
+token drops the old run's ids from Stem's record; the bridge answers an id it never had
+with `unknown`, and Stem then keeps only the ids the bridge still holds. Live on both
+versions after the reopen: undo with nothing new said the action "was made before Ardour
+was restarted or the session reopened" and touched nothing (readback unchanged), Stem's
+record was empty, and the actions made after the reopen undid with `restored: true`.
+Not tried live: the old bridge against a reopen (the collision was shown on the mock).
