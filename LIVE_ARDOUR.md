@@ -1710,3 +1710,31 @@ versions after the reopen: undo with nothing new said the action "was made befor
 was restarted or the session reopened" and touched nothing (readback unchanged), Stem's
 record was empty, and the actions made after the reopen undid with `restored: true`.
 Not tried live: the old bridge against a reopen (the collision was shown on the mock).
+
+
+## Keyless "make a beat" and synth settings, live (2026-10-27)
+
+**Keyless beat** (`live/live_beat.py`, no API key, no audio generator). Before today "make a
+beat" went to audio generation and answered "No generation backend configured". Now the
+local path builds it with Stem's own tools. On both versions, 0 tool errors:
+- "make a beat": 124 BPM, Black Pearl Drumkit (`gm:drums`) four-on-the-floor, ACE
+  Reasonable Synth bass (offbeat over Am | F | C | G), 4 bars. Export peak -7.4 dBFS,
+  RMS -24.2 dB (identical on 8.12 and 9.8).
+- "make a moombahton beat": tempo, groove, bass style and chords from `get_style_guide`
+  (104 BPM, moombahton drums, Calf Monosynth set up as the 808, 808 glide over
+  Gm | Eb | Bb | F). Peak -3.4 dBFS, RMS -19.9 dB.
+- Five plain undos took each back to an empty session.
+
+**Synth settings were invisible to verification.** `get_automation`'s `plugin_values`
+(what the fingerprint compares for `set_plugin_parameter`) skipped instruments. So a synth
+tweak verified as "nothing measurable changed", and so did the 13 JX10 settings of
+`create_saw_stack`, and their undo could not be checked. It now includes an instrument's
+first 128 parameters. Live, on a fresh start of both versions with the new bridge (run
+tokens `6ae0bc7a65f0` / `6ae0bc7a8850`, from the journal table's address):
+`create_saw_stack` made two MDA JX10 tracks (24 parameters each; OSC Fine 0.56, Tuning 0.48
+on L) on a bus. `set_plugin_parameter` VCF Freq 0.4 verified "plugin setting changed:
+0:VCF Freq", one undo put it back to 1 (`restored: true`), and one undo removed the whole
+stack (`restored: true`, 3.5 s). Calf Monosynth reports 48 parameters; `get_automation` on
+it returned 52 values in 0.1 s. The Lua mock now has MDA JX10 with the 24 ports, ranges
+and defaults of Debian's `mda.lv2/JX10.ttl`, and `create_saw_stack` runs end to end over
+it (`tests/test_saw_stack_lua.py`).
