@@ -162,6 +162,10 @@ def _mock_env(home, profile):
         env["STEM_MOCK_MARKER_FAILS"] = "1"
     if profile.get("meter_changes"):
         env["STEM_MOCK_METER_CHANGES"] = str(profile["meter_changes"])
+    if profile.get("save_fails"):
+        env["STEM_MOCK_SAVE_FAILS"] = "1"
+    if profile.get("save_no_file"):
+        env["STEM_MOCK_SAVE_NO_FILE"] = "1"
     if profile.get("send_add_fails"):
         env["STEM_MOCK_SEND_ADD_FAILS"] = "1"
     if "bpm" in profile:

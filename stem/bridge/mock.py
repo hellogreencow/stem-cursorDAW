@@ -1228,5 +1228,25 @@ class MockBridge(Bridge):
     def locate(self, seconds: float) -> None:
         self.playhead = seconds
 
-    def save_session(self) -> None:
-        pass
+    def save_session(self, snapshot: Optional[str] = None,
+                     overwrite: bool = False) -> dict:
+        # Mirrors handlers.save_session in bridge_impl.lua: undo-neutral, a
+        # snapshot is written beside the current one without switching.
+        saved = self.__dict__.setdefault("saved_snapshots", {})
+        snap = snapshot or None
+        if snap is not None:
+            bad = next((c for c in snap if c in "/\\:;"), None)
+            if bad:
+                raise ValueError(f"a snapshot name cannot contain '{bad}'")
+            if snap == self.name:
+                snap = None
+        name = snap or self.name
+        existed = snap is not None and name in saved
+        if existed and not overwrite:
+            raise ValueError(f"a snapshot named '{snap}' already exists; "
+                             "pass overwrite=true to replace it")
+        saved[name] = saved.get(name, 0) + 1
+        return {"saved": True, "session": self.name, "snapshot": name,
+                "current_snapshot": self.name, "is_snapshot": snap is not None,
+                "replaced": existed, "file": f"{self.name}/{name}.ardour",
+                "undo_entries": len(self._undo_stack)}

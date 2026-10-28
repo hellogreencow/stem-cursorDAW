@@ -752,8 +752,18 @@ class ArdourBridge(Bridge):
                 return False
         return True
 
-    def save_session(self) -> None:
-        self._call("save_session")
+    def save_session(self, snapshot: Optional[str] = None,
+                     overwrite: bool = False) -> dict:
+        """Save the session (or a named snapshot of it, without switching to
+        it). Undo-neutral: nothing is journalled and _action_seq is untouched.
+        A refusal comes back as a ValueError carrying the bridge's words."""
+        args = {"overwrite": bool(overwrite)}
+        if snapshot:
+            args["snapshot"] = snapshot
+        r = dict(self._call("save_session", args) or {})
+        if r.get("ok") is False or r.get("saved") is False:
+            raise ValueError(r.get("error") or "Ardour did not save the session")
+        return r
 
     # ---- audio health ----
     def diagnose_audio(self, track_id: Optional[str] = None) -> dict:

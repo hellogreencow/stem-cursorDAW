@@ -1455,6 +1455,8 @@ local function add_location_mark(pos_samples)
 end
 
 -- ---------- Session ----------
+MOCK_SESSION_DIR = (os.getenv("HOME") or "/tmp") .. "/session/"
+MOCK_DIRTY = true
 Session = {
   name=function() return "MockSession" end,
   nominal_sample_rate=function() return SR end,
@@ -1478,7 +1480,27 @@ Session = {
   request_roll=function() rec("request_roll") end,
   request_stop=function() rec("request_stop") end,
   goto_start=function() rec("goto_start") end,
-  save_state=function() rec("save_state") end,
+  -- Session::save_state (snapshot, pending, switch_to_snapshot, ...) -> int,
+  -- 0 on success. Writes <snapshot or current>.ardour into Session:path ()
+  -- (with a trailing slash, as live). The undo history is NOT touched: a save
+  -- leaves Ardour's undo stack as it was (live 2026-10-28, 8.12 + 9.8).
+  -- STEM_MOCK_SAVE_FAILS: returns -1; STEM_MOCK_SAVE_NO_FILE: returns 0 but
+  -- writes nothing.
+  save_state=function(self, snap, pending, switch)
+     snap = (snap ~= nil and snap ~= "") and snap or "MockSession"
+     rec("save_state " .. snap .. (switch and " switch" or ""))
+     if os.getenv("STEM_MOCK_SAVE_FAILS") then return -1 end
+     if os.getenv("STEM_MOCK_SAVE_NO_FILE") then return 0 end
+     os.execute("mkdir -p '" .. MOCK_SESSION_DIR .. "'")
+     local f = assert(io.open(MOCK_SESSION_DIR .. snap .. ".ardour", "w"))
+     f:write("<Session name=\"MockSession\" snapshot=\"" .. snap .. "\"/>\n")
+     f:close()
+     if snap == "MockSession" then MOCK_DIRTY = false end
+     return 0
+  end,
+  path=function() return MOCK_SESSION_DIR end,
+  snap_name=function() return "MockSession" end,
+  dirty=function() return MOCK_DIRTY end,
   begin_reversible_command=function(self,n) hist_begin(n, "BEGIN:") end,
   commit_reversible_command=function(self, cmd) hist_commit(cmd, "COMMIT") end,
   abort_reversible_command=function() hist_abort("ABORT") end,

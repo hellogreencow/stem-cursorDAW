@@ -5813,8 +5813,58 @@ function handlers.save_session (args)
     -- for_archive, only_used_assets) — session.h:607 / :621. Bound in
     -- LuaBindings::session (8.12) / LuaBindings::non_rt (9.8); both are
     -- registered for the editor Lua state (luainstance.cc:786 / :788).
-    Session:save_state ("", false, false, false, false, false)
-    return { ok = true }
+    --
+    -- Undo-neutral: no reversible command, no journal entry. Saving writes
+    -- the .history file beside the snapshot but leaves Ardour's undo stack
+    -- and Stem's journal exactly as they were (live 2026-10-28, 8.12 + 9.8).
+    -- A snapshot is saved WITHOUT switching to it (Ardour's "Snapshot (& keep
+    -- working on current version)"): later saves still go to the current one.
+    args = args or {}
+    local snap = args.snapshot
+    if snap == "" then snap = nil end
+    local current = try (function () return Session:snap_name () end) or ""
+    local dir = try (function () return Session:path () end) or ""
+    if dir ~= "" and dir:sub (-1) ~= "/" then dir = dir .. "/" end
+    if snap ~= nil then
+        -- Session::session_name_is_legal (session_state.cc): / \\ : ; are illegal
+        local bad = snap:match ("[/\\:;]")
+        if bad then
+            return { ok = false, saved = false,
+                     error = "a snapshot name cannot contain '" .. bad .. "'" }
+        end
+        if snap == current then snap = nil end
+    end
+    local name = snap or current
+    local file = dir .. name .. ".ardour"
+    local existed = false
+    if snap ~= nil then
+        local f = io.open (file, "r")
+        if f then f:close (); existed = true end
+        if existed and not args.overwrite then
+            return { ok = false, saved = false, exists = true, file = file,
+                     error = "a snapshot named '" .. snap .. "' already exists; "
+                          .. "pass overwrite=true to replace it" }
+        end
+    end
+    local was_dirty = try (function () return Session:dirty () end)
+    local rv = Session:save_state (snap or "", false, false, false, false, false)
+    if type (rv) == "number" and rv ~= 0 then
+        return { ok = false, saved = false, file = file,
+                 error = "Ardour could not save the session (save_state returned "
+                      .. tostring (rv) .. ")" }
+    end
+    local f = io.open (file, "r")
+    local size = nil
+    if f then size = f:seek ("end"); f:close () end
+    if not size or size == 0 then
+        return { ok = false, saved = false, file = file,
+                 error = "Ardour reported a save but " .. file .. " is missing or empty" }
+    end
+    return { ok = true, saved = true, session = try (function () return Session:name () end),
+             snapshot = name, current_snapshot = current, is_snapshot = snap ~= nil,
+             replaced = existed, file = file, bytes = size,
+             was_dirty = was_dirty, dirty = try (function () return Session:dirty () end),
+             undo_entries = #J.entries }
 end
 
 -- ======================================================================

@@ -660,6 +660,56 @@ def transport_stop(args, ctx):
     return {"playing": False}
 
 
+# ============ SAVE ============
+
+SNAPSHOT_ILLEGAL = "/\\:;"   # Session::session_name_is_legal
+
+
+class SaveSession(BaseModel):
+    snapshot: Optional[str] = Field(
+        None, max_length=120,
+        description="Optional snapshot name, e.g. 'before drop rework'. Saved "
+                    "beside the session as <name>.ardour WITHOUT switching to "
+                    "it: you keep working on (and later saves go to) the "
+                    "current version. Leave empty for a plain save.")
+    overwrite: bool = Field(
+        False, description="Replace an existing snapshot of that name.")
+
+
+@registry.register(
+    "save_session",
+    "Save the Ardour session to disk (Ctrl+S), or keep a named snapshot of "
+    "it to come back to. Does not change the music and does not touch undo: "
+    "everything undoable before the save is still undoable after it. Use it "
+    "when the user asks to save, and before a risky rework (snapshot='before "
+    "...'). A snapshot that already exists is refused unless overwrite=true.",
+    SaveSession)
+def save_session(args, ctx):
+    snap = (args.snapshot or "").strip()
+    if snap.lower().endswith(".ardour"):
+        snap = snap[:-len(".ardour")].rstrip()
+    if args.snapshot is not None and not snap:
+        raise ValueError("snapshot name is empty; leave it out for a plain save")
+    bad = next((c for c in snap if c in SNAPSHOT_ILLEGAL), None)
+    if bad:
+        raise ValueError(f"a snapshot name cannot contain '{bad}'")
+    if snap.startswith("."):
+        raise ValueError("a snapshot name cannot start with '.' (it would be hidden)")
+    r = ctx.bridge.save_session(snapshot=snap or None, overwrite=args.overwrite)
+    r = dict(r or {})
+    out = {"saved": True, "snapshot": r.get("snapshot") or snap or None}
+    for k in ("session", "file", "is_snapshot", "replaced", "current_snapshot"):
+        if r.get(k) not in (None, ""):
+            out[k] = r[k]
+    if out.get("is_snapshot"):
+        out["note"] = (f"saved as snapshot '{out['snapshot']}'; still working on "
+                       f"'{out.get('current_snapshot', 'the current version')}'. "
+                       "Open the snapshot from Ardour's Snapshots list to go back to it.")
+    out["undo_history"] = ("unchanged: saving does not change the session, and "
+                           "everything undoable before the save still is")
+    return out
+
+
 # ============ UNDO ============
 
 class UndoArgs(BaseModel):

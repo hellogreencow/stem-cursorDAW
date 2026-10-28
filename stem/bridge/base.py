@@ -229,7 +229,12 @@ class Bridge(ABC):
         """Revert a specific action (or the last one if None)."""
 
     @abstractmethod
-    def save_session(self) -> None: ...
+    def save_session(self, snapshot: Optional[str] = None,
+                     overwrite: bool = False) -> dict:
+        """Save the session, or a named snapshot of it (kept on the current
+        snapshot). Undo-neutral. Returns at least {saved, snapshot}; raises
+        ValueError on a refused name or an existing snapshot without
+        overwrite."""
 
     # ---- arrangement (concrete defaults; bridges that can, override) ----
     def get_regions(self, track_id: str) -> list:

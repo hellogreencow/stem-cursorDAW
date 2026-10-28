@@ -23,6 +23,7 @@ Every tool the agent can call, by area. Tools that change the session say what c
 - `insert_midi_notes`: Insert explicit MIDI notes on a track (undoable).
 - `list_instruments`: List every instrument plugin currently installed and scanned by Ardour, including available presets.
 - `make_tracks_audible`: Fix silent MIDI tracks so they produce sound on play.
+- `save_session`: Save the Ardour session to disk (Ctrl+S), or keep a named snapshot of it to come back to.
 - `set_meter`: Set the session's time signature (undoable).
 - `set_tempo`: Set session tempo in BPM (undoable).
 - `set_track_gain`: Set track gain in dB (undoable).
