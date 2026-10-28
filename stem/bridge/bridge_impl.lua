@@ -5819,6 +5819,8 @@ function handlers.save_session (args)
     -- and Stem's journal exactly as they were (live 2026-10-28, 8.12 + 9.8).
     -- A snapshot is saved WITHOUT switching to it (Ardour's "Snapshot (& keep
     -- working on current version)"): later saves still go to the current one.
+    -- Session:dirty () is not bound in Lua on 8.12 or 9.8 (live 2026-10-28),
+    -- so a snapshot-only save cannot tell whether the current one is unsaved.
     args = args or {}
     local snap = args.snapshot
     if snap == "" then snap = nil end
@@ -5846,7 +5848,6 @@ function handlers.save_session (args)
                           .. "pass overwrite=true to replace it" }
         end
     end
-    local was_dirty = try (function () return Session:dirty () end)
     local rv = Session:save_state (snap or "", false, false, false, false, false)
     if type (rv) == "number" and rv ~= 0 then
         return { ok = false, saved = false, file = file,
@@ -5863,7 +5864,6 @@ function handlers.save_session (args)
     return { ok = true, saved = true, session = try (function () return Session:name () end),
              snapshot = name, current_snapshot = current, is_snapshot = snap ~= nil,
              replaced = existed, file = file, bytes = size,
-             was_dirty = was_dirty, dirty = try (function () return Session:dirty () end),
              undo_entries = #J.entries }
 end
 

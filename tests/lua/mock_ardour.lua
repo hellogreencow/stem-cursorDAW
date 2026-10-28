@@ -1456,7 +1456,6 @@ end
 
 -- ---------- Session ----------
 MOCK_SESSION_DIR = (os.getenv("HOME") or "/tmp") .. "/session/"
-MOCK_DIRTY = true
 Session = {
   name=function() return "MockSession" end,
   nominal_sample_rate=function() return SR end,
@@ -1495,12 +1494,10 @@ Session = {
      local f = assert(io.open(MOCK_SESSION_DIR .. snap .. ".ardour", "w"))
      f:write("<Session name=\"MockSession\" snapshot=\"" .. snap .. "\"/>\n")
      f:close()
-     if snap == "MockSession" then MOCK_DIRTY = false end
      return 0
   end,
   path=function() return MOCK_SESSION_DIR end,
   snap_name=function() return "MockSession" end,
-  dirty=function() return MOCK_DIRTY end,
   begin_reversible_command=function(self,n) hist_begin(n, "BEGIN:") end,
   commit_reversible_command=function(self, cmd) hist_commit(cmd, "COMMIT") end,
   abort_reversible_command=function() hist_abort("ABORT") end,

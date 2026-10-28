@@ -315,3 +315,8 @@ Phase 0/1 build lives in this repo (~/Desktop/stem), agent-first as planned:
   send's undo brings its curve back; tempo changes keep send curves on their beats.
   Send pan is not reachable from Lua on stock Ardour (the send pans with its
   track; no binding unlinks it), so it is refused with that reason (LIVE_ARDOUR.md)
+- ✅ (2026-10-28) `save_session`: save the session, or keep a named snapshot without
+  switching to it; refuses Ardour's illegal names and an existing snapshot unless
+  `overwrite`; no undo step and Stem's journal untouched, so undo works across saves.
+  Verified live on 8.12 and 9.8, including reopening a snapshot. Ardour's Lua has no
+  `dirty ()` or `undo_depth ()`, so unsaved changes cannot be reported (LIVE_ARDOUR.md)

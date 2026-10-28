@@ -704,7 +704,9 @@ def save_session(args, ctx):
     if out.get("is_snapshot"):
         out["note"] = (f"saved as snapshot '{out['snapshot']}'; still working on "
                        f"'{out.get('current_snapshot', 'the current version')}'. "
-                       "Open the snapshot from Ardour's Snapshots list to go back to it.")
+                       "Open the snapshot from Ardour's Snapshots list to go back to it. "
+                       "This does not save the current version; a save_session "
+                       "with no snapshot does.")
     out["undo_history"] = ("unchanged: saving does not change the session, and "
                            "everything undoable before the save still is")
     return out

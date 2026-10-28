@@ -1738,3 +1738,31 @@ stack (`restored: true`, 3.5 s). Calf Monosynth reports 48 parameters; `get_auto
 it returned 52 values in 0.1 s. The Lua mock now has MDA JX10 with the 24 ports, ranges
 and defaults of Debian's `mda.lv2/JX10.ttl`, and `create_saw_stack` runs end to end over
 it (`tests/test_saw_stack_lua.py`).
+
+
+## Saving the session and snapshots, live (2026-10-28)
+
+`save_session` (new tool) wraps `Session:save_state (name, false, false, false, false, false)`:
+no name saves the current snapshot; a name writes `<name>.ardour` (and `.history`) beside it
+**without switching** (Ardour's "Snapshot (& keep working on current version)").
+`live/live_save.py`, the same on stock 8.12 and 9.8:
+
+| step | result |
+|---|---|
+| plain save after create track, notes, tempo 124 | `save2.ardour` + `.history` written; tempo 124 in the file |
+| snapshot "before drop" | `before drop.ardour` written; `Session:snap_name ()` still `save2` |
+| same name again | refused ("already exists; pass overwrite=true"), nothing written |
+| name `a:b` | refused by the tool; the bridge refuses `/ \ : ;` too |
+| tempo 128, plain save | `save2.ardour` 128, `before drop.ardour` still 124 |
+| overwrite "before drop" | now 128, `replaced: true` |
+| undo, undo after those saves | 128 -> 124 -> 120, both `restored: true` |
+| Stem's undo journal across saves | same 3 entries before and after |
+| tempo 130, plain save, quit, open `before drop.ardour` | reopened as snapshot "before drop" at 128 (not 130), track and 12 notes there |
+
+Facts found on the way:
+- `Session:dirty ()` and `Session:undo_depth ()` are not bound in Lua on either version, so
+  Stem cannot read whether the current version has unsaved changes or how deep Ardour's own
+  undo stack is. A save adds no reversible command and does not touch Stem's journal.
+- A snapshot does not save the current version. In a first run the last save before quitting
+  was a snapshot; `Common/Quit` then did not finish within 60 s (Ardour waiting on its
+  unsaved-changes question, headless). With a plain save last, Ardour quit at once.
