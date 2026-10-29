@@ -272,7 +272,9 @@ tell you what it cannot do before it promises it.
    ./venv/bin/python -m stem.kits install
    ```
    `get_style_guide` and `list_instruments` say what is missing, so this is
-   optional; without `avldrums.lv2` drum notes play as pitched tones.
+   optional; without `avldrums.lv2` drum notes play as pitched tones. Hydrogen
+   kits somewhere else: `--hydrogen-dir /path/to/drumkits` (or
+   `STEM_HYDROGEN_DIRS`).
 3. Install the bridge:
    ```bash
    ./venv/bin/python -m stem.bridge.install      # add --ardour 9 (or 8) if Ardour never ran

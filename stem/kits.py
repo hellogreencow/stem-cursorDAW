@@ -141,9 +141,17 @@ KITS["Stem Moombahton Kit"] = {
 _BY_NAME = {49: ("crash",), 51: ("ride",)}
 
 
-def hydrogen_dirs():
-    return [d for d in (os.path.expanduser(p) for p in HYDROGEN_DIRS)
-            if os.path.isdir(d)]
+def hydrogen_dirs(extra=None):
+    """Hydrogen drumkit folders that exist: ``extra`` (e.g. ``--hydrogen-dir``)
+    first, then ``STEM_HYDROGEN_DIRS`` (``os.pathsep``-separated), then the
+    standard places. A kit set that lives somewhere else (a chroot, a custom
+    prefix, a copied folder) is reachable without symlinks."""
+    env = [p for p in os.environ.get("STEM_HYDROGEN_DIRS", "").split(os.pathsep) if p]
+    out = []
+    for d in (os.path.expanduser(p) for p in list(extra or []) + env + list(HYDROGEN_DIRS)):
+        if os.path.isdir(d) and d not in out:
+            out.append(d)
+    return out
 
 
 def _find(kit, filename, note, roots, synth_dir=None):
@@ -412,16 +420,24 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="python -m stem.kits")
     ap.add_argument("command", choices=["install", "list"])
     ap.add_argument("--dest", default=None, help="LV2 folder (default ~/.lv2)")
+    ap.add_argument("--hydrogen-dir", action="append", default=[],
+                    help="a folder of Hydrogen drumkits to read samples from "
+                         "(repeatable; also STEM_HYDROGEN_DIRS)")
     a = ap.parse_args(argv)
     if a.command == "list":
         for name, k in KITS.items():
             print(f"{name}: {k['about']}")
         return 0
-    if not hydrogen_dirs():
+    missing = [d for d in a.hydrogen_dir if not os.path.isdir(os.path.expanduser(d))]
+    for d in missing:
+        print("not a folder:", d)
+    roots = hydrogen_dirs(a.hydrogen_dir)
+    if not roots:
         print("hydrogen-drumkits not found; install it (apt install "
-              "hydrogen-drumkits) and drumkv1-lv2, then run this again")
+              "hydrogen-drumkits) and drumkv1-lv2, then run this again, or "
+              "point --hydrogen-dir at a folder of Hydrogen drumkits")
         return 1
-    r = install(a.dest)
+    r = install(a.dest, roots=roots)
     for name in r["kits"]:
         print("installed", name)
     for name, why in r["skipped"].items():
