@@ -22,6 +22,7 @@ import json
 from stem.agent.loop import ToolContext
 from stem.bridge.ardour import ArdourBridge
 from stem.bridge.install import install_bridge_impl
+from stem.styles import missing_parts_message
 from stem.tools import registry
 
 install_bridge_impl()  # this version of the bridge, in ~/.stem
@@ -44,6 +45,9 @@ INTRO, VERSE, BUILD1, DROP1, BREAK, BUILD2, DROP2, OUTRO, END = 0, 32, 64, 80, 1
 # ---- the playbook
 g = S("get_style_guide", style="diplo")
 I = g["instruments"]
+why = missing_parts_message(g, ("drums", "bass", "lead", "stabs", "pad", "noise", "pitch_riser"))
+if why:
+    raise SystemExit(why)
 print("guide:", g["style"], g["tempo"], json.dumps(I)[:900], "missing:", g.get("missing"), flush=True)
 S("set_tempo", bpm=BPM)
 

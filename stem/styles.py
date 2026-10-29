@@ -328,3 +328,19 @@ def guide(style: str, instruments: list, effects: list) -> dict:
         out.setdefault("install_hint", "apt install calf-plugins x42-plugins for filter "
                                        "sweeps and sidechain pump, then restart Ardour")
     return out
+
+
+def missing_parts_message(guide, parts):
+    """A replay script needs certain parts of a style guide (``drums``, ``bass``...).
+    When the guide could not pick an instrument for some of them (``missing``),
+    return one plain sentence naming them and the guide's install hint, so the
+    script stops there instead of dying on a KeyError a page later (2026-10-29:
+    the deep house replay in a fresh Ardour without Stem's kits). None when all
+    are there."""
+    have = guide.get("instruments") or {}
+    gone = [p for p in parts if p not in have]
+    if not gone:
+        return None
+    hint = guide.get("install_hint") or "install the LV2s in LIVE_ARDOUR.md and restart Ardour"
+    return (f"the {guide.get('style', 'style')} guide found no instrument for "
+            f"{', '.join(gone)}. {hint}")

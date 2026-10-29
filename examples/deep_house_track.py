@@ -1,4 +1,4 @@
-"""The deep house proof track, v3 (2026-10-22; v2 2026-10-20): the same intro and groove,
+"""The deep house proof track, v4 (2026-10-29; v3 2026-10-22, v2 2026-10-20): the same intro and groove,
 then a heavy, French house build and drop, as the Stem tool calls that made it.
 
 Run against a live Ardour 8.12 or 9.8 session with the Stem bridge loaded and the
@@ -12,14 +12,17 @@ Drop 16 (a robot lead joins for the second 8; v3: a real vocoder saying
 words Stem rendered itself, when Calf Vocoder is installed), Outro 16. Every musical and
 mixing decision goes through a tool, including the music bus, the pump, the
 drive, the riser and the master chain; the only things outside Stem are
-Ardour's export and the MP3 encode. Measured on v3 (LIVE_ARDOUR.md): groove
--14.3 LUFS, breakdown -19.6, drop -11.6, true peak -1.1 dBTP after MP3.
+Ardour's export and the MP3 encode. Measured on v4 after MP3 (LIVE_ARDOUR.md):
+groove -14.4 LUFS, breakdown -18.8, drop -12.0, true peak -1.5 dBTP; 1.0-1.6 dB
+more at 3-10 kHz than v3 with 2-5 kHz no higher. v4 shares one reverb bus
+through sends and uses add_master_chain's defaults (air shelf, -2.5 ceiling).
 """
 import json
 
 from stem.agent.loop import ToolContext
 from stem.bridge.ardour import ArdourBridge
 from stem.bridge.install import install_bridge_impl
+from stem.styles import missing_parts_message
 from stem.tools import registry
 
 install_bridge_impl()  # this version of the bridge, in ~/.stem
@@ -46,6 +49,11 @@ print("fh instruments:", json.dumps(fh.get("instruments"))[:1500], "missing:", f
 S("list_effects", query="saturat")
 S("set_tempo", bpm=BPM)
 I, F = g["instruments"], fh["instruments"]
+for guide, parts in ((g, ("drums", "bass", "keys", "pad")),
+                     (fh, ("drums", "bass", "stabs", "noise", "pitch_riser"))):
+    why = missing_parts_message(guide, parts)
+    if why:
+        raise SystemExit(why)
 
 # ---- tracks: the deep house parts Oli liked, plus the drop's
 S("create_midi_track", name="Drums", instrument_id=I["drums"]["instrument_id"], preset=I["drums"]["preset"])
@@ -162,16 +170,24 @@ S("set_plugin_parameter", track_id="Lead", plugin="ACE Delay", parameter="Sync B
 S("set_plugin_parameter", track_id="Lead", plugin="ACE Delay", parameter="Divisor", value=3)
 S("set_plugin_parameter", track_id="Lead", plugin="ACE Delay", parameter="Dotted", value=1)
 S("set_plugin_parameter", track_id="Lead", plugin="ACE Delay", parameter="Dry/Wet", value=20)
-S("add_effect", track_id="Keys", effect_id="urn:dragonfly:room")
-S("set_plugin_parameter", track_id="Keys", plugin="Dragonfly Room Reverb", parameter="Decay", value=1.8)
-S("set_plugin_parameter", track_id="Keys", plugin="Dragonfly Room Reverb", parameter="Low Cut", value=150)
-S("add_effect", track_id="Pad", effect_id="Dragonfly Hall Reverb")
 S("add_effect", track_id="Riser", effect_id="Dragonfly Hall Reverb")
 S("add_compressor", track_id="Heavy", character="punch")
 S("add_drive", track_id="Heavy", amount="warm")
 
 # ---- the music bus: everything melodic, filtered, driven, glued, pumped
 S("create_bus", name="Music", tracks=["Bass", "Riff", "Keys", "Stabs", "Lead", "Pad"])
+# v4: one shared room (the deep house playbook's "one shared reverb") instead of a
+# reverb on the keys and another on the pad. Its return feeds the music bus, so the
+# build's closing filter, the vacuum and the pump act on the tails too, as they did
+# when the reverbs sat on the tracks. The riser keeps its own hall: it lives outside
+# the music bus and its sweep is the build.
+S("create_bus", name="Reverb")
+S("add_effect", track_id="Reverb", effect_id="urn:dragonfly:room")
+for p_, v_ in {"Dry Level": 0, "Decay": 1.8, "Low Cut": 150}.items():
+    S("set_plugin_parameter", track_id="Reverb", plugin="Dragonfly Room Reverb", parameter=p_, value=v_)
+S("route_to_bus", tracks=["Reverb"], bus_id="Music")
+S("add_send", tracks=["Keys"], bus_id="Reverb", level_db=-12)
+S("add_send", tracks=["Pad"], bus_id="Reverb", level_db=-10)
 S("add_filter_sweep", track_id="Music", kind="lowpass", resonance=3.5, sweeps=[
     {"start_beat": 128, "end_beat": 160, "from_hz": 18000, "to_hz": 1400},
     {"start_beat": 160, "end_beat": 191.9, "from_hz": 1400, "to_hz": 240},
@@ -194,10 +210,13 @@ for t, db in {"Bass": 1.5, "Keys": -10, "Pad": -12, "Stabs": -12, "Lead": -7, "H
 # the riff: held back under the build's closing filter, full in the drop
 S("write_automation", track_id="Riff", parameter="gain", points=[
     {"beat": 160, "value": -6}, {"beat": 191.9, "value": -1}, {"beat": 192, "value": 5}, {"beat": 256, "value": 5}])
-S("add_master_chain", drive_db=4.0)
-# the drop slams: the limiter is driven 4.5 dB harder for its 16 bars
+# v4: with the master's air shelf the sections around the drop measured 1-1.6 LU
+# louder than v3 and the drop 0.4 LU quieter (drop over groove 1.0 LU, v3 2.5),
+# so the limiter is driven less outside the drop and a little more in it
+S("add_master_chain", drive_db=2.5)
+# the drop slams: the limiter is driven 5.8 dB harder for its 16 bars
 S("write_automation", track_id="Master", parameter="plugin", plugin="x42-dpl - Digital Peak Limiter Stereo", plugin_parameter="Input Gain", points=[
-    {"beat": 0, "value": 4}, {"beat": 191.95, "value": 4}, {"beat": 192, "value": 7.8}, {"beat": 255.95, "value": 7.8}, {"beat": 256, "value": 4}])
+    {"beat": 0, "value": 2.5}, {"beat": 191.95, "value": 2.5}, {"beat": 192, "value": 8.3}, {"beat": 255.95, "value": 8.3}, {"beat": 256, "value": 2.5}])
 
 # a short fade at the very end
 S("write_automation", track_id="Master", parameter="gain", points=[

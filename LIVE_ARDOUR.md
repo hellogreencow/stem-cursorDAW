@@ -1766,3 +1766,36 @@ Facts found on the way:
 - A snapshot does not save the current version. In a first run the last save before quitting
   was a snapshot; `Common/Quit` then did not finish within 60 s (Ardour waiting on its
   unsaved-changes question, headless). With a plain save last, Ardour quit at once.
+
+## Deep house v4 (2026-10-29, stock 9.8)
+
+The same replay with today's defaults: `add_master_chain`'s air shelf and -2.5 dBTP ceiling, and
+one shared Reverb bus (Dragonfly Room, Dry Level 0, Decay 1.8, Low Cut 150) fed by post-fader
+sends from Keys (-12 dB) and Pad (-10 dB) instead of a room on Keys and a hall on Pad. The Reverb
+bus feeds the Music bus, so the build filter, the vacuum and the pump still act on the tails;
+the riser keeps its own hall. 151 calls, 0 errors; `get_buses` read back Reverb fed by Keys -12
+and Pad -10, post, feeding Music.
+
+First pass with v3's limiter drive (4 dB, 7.8 in the drop): everything around the drop came out
+1-1.6 LU louder (breakdown +2.3) and the drop 0.4 LU quieter, leaving the drop only 1.0 LU over
+the groove (v3 2.5). The replay now drives the limiter 2.5 dB outside the drop and 8.3 in it, and
+the pad send is -10. Second pass, measured on the 256k MP3 (bands are dB of the section's total,
+mid channel):
+
+| | Intro | Groove | Break | Build | Drop | Drop 2nd half | Outro |
+|---|---|---|---|---|---|---|---|
+| LUFS v3 | -16.8 | -14.3 | -19.6 | -15.0 | -11.8 | -11.3 | -15.8 |
+| LUFS v4 | -16.7 | -14.4 | -18.8 | -15.8 | -12.0 | -11.6 | -16.0 |
+| 2-5 kHz v3 / v4 | -13.8 / -14.0 | -14.0 / -14.1 | -8.6 / -10.1 | -11.8 / -12.0 | -10.7 / -10.8 | -12.2 / -12.1 | -15.3 / -15.4 |
+| 3-10 kHz v3 / v4 | -9.9 / -8.3 | -10.4 / -8.8 | -5.6 / -5.5 | -12.6 / -11.4 | -9.3 / -8.3 | -10.3 / -9.1 | -11.4 / -9.7 |
+| 10-20 kHz v3 / v4 | -11.6 / -8.7 | -12.8 / -9.7 | -9.2 / -7.5 | -20.5 / -17.3 | -11.6 / -10.1 | -12.3 / -10.6 | -13.1 / -10.0 |
+
+(v3 re-measured from its MP3 with the same script, `live/ana_dh.py` in the task folder; its drop
+reads -11.8 here against -11.6 in the table above.) True peak -1.5 dBTP after MP3 (v3 -1.1),
+whole track -14.7 LUFS (v3 -14.5). Saved as `stem_deep_house_v4.mp3`. Nothing was listened to.
+
+Found on the way: in a fresh chroot the Hydrogen kits were at `/srv/c9/usr/share/hydrogen/...`,
+`python -m stem.kits install` said "not found", and the replay then died on `KeyError: 'drums'`.
+`stem.kits install --hydrogen-dir` (or `STEM_HYDROGEN_DIRS`) reads kits from any folder, and both
+replays now stop with the guide's missing parts and install hint before touching the session.
+
