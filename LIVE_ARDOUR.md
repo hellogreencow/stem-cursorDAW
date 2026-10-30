@@ -1799,3 +1799,40 @@ Found on the way: in a fresh chroot the Hydrogen kits were at `/srv/c9/usr/share
 `stem.kits install --hydrogen-dir` (or `STEM_HYDROGEN_DIRS`) reads kits from any folder, and both
 replays now stop with the guide's missing parts and install hint before touching the session.
 
+
+## Both proof replays on stock 8.12 with today's defaults (2026-10-30)
+
+Fresh trixie chroot, stock Ardour 8.12, headless, Dummy backend, seeded config, `stem.kits install
+--hydrogen-dir`. `examples/deep_house_track.py` (v4: air shelf, -2.5 ceiling, shared Reverb bus fed
+by sends) ran with 151 calls and 0 errors, `examples/diplo_vibe_track.py` (v2) with 169 calls and 0
+errors. Each mix was exported at real level, encoded to 256k MP3 the same way as the 9.8 files, and
+measured with the same scripts as the 9.8 MP3s (`live/ana_dh.py`, `live/ana.py`). Nothing was
+listened to.
+
+Deep house, 8.12 / 9.8 (bands are dB of the section's total, mid channel):
+
+| | Intro | Groove | Break | Build | Drop | Drop 2nd half | Outro |
+|---|---|---|---|---|---|---|---|
+| LUFS | -16.7 / -16.7 | -14.5 / -14.4 | -18.8 / -18.8 | -15.9 / -15.8 | -12.1 / -12.0 | -11.7 / -11.6 | -16.0 / -16.0 |
+| 2-5 kHz | -14.0 / -14.0 | -14.0 / -14.1 | -10.1 / -10.1 | -11.9 / -12.0 | -10.7 / -10.8 | -12.3 / -12.1 | -15.3 / -15.4 |
+| 3-10 kHz | -8.3 / -8.3 | -8.7 / -8.8 | -5.5 / -5.5 | -11.4 / -11.4 | -8.5 / -8.3 | -9.4 / -9.1 | -9.7 / -9.7 |
+| 10-20 kHz | -8.7 / -8.7 | -9.6 / -9.7 | -7.5 / -7.5 | -17.3 / -17.3 | -10.1 / -10.1 | -10.6 / -10.6 | -10.0 / -10.0 |
+
+Whole track -14.7 LUFS on both, true peak after MP3 -1.6 dBTP (9.8 -1.5).
+
+Diplo vibe, 8.12 / 9.8:
+
+| | Intro | Verse | Build | Drop | Break | Build 2 | Drop 2 | Outro |
+|---|---|---|---|---|---|---|---|---|
+| LUFS | -15.1 / -15.1 | -12.8 / -12.8 | -16.2 / -15.9 | -11.0 / -11.0 | -14.7 / -14.7 | -15.8 / -15.8 | -10.9 / -10.9 | -15.2 / -15.3 |
+| 3-10 kHz | -9.0 / -9.1 | -12.7 / -12.6 | -9.0 / -9.2 | -13.3 / -13.4 | -11.5 / -11.5 | -9.1 / -9.1 | -13.3 / -13.3 | -10.3 / -10.3 |
+| side/mid <150 Hz | -37 / -38 | -47 / -47 | -44 / -42 | -45 / -45 | -60 / -58 | -41 / -40 | -44 / -44 | -37 / -37 |
+
+Whole track -12.5 LUFS on both, true peak after MP3 -1.5 dBTP (9.8 -1.4). Every section is within
+0.3 LU of 9.8 (the largest gap is the first build, 0.3 LU; not investigated); bands within 0.3 dB.
+
+Found on the way: the replays printed a "!!"/"ERROR" line per failed call and then only the call
+count, so "0 errors" meant reading 150 lines, and run directly they exited 0 either way. A failed
+robot voice also stopped the deep house replay on a `KeyError` before the mix was finished. Both
+replays now end with "N tool calls, M errors" and the failed tools, exit 1 when run directly with
+errors (a harness that imports them reads `ERRORS`), and a failed voice skips only the vocoder.

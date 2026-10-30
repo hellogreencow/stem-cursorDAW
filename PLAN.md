@@ -320,3 +320,8 @@ Phase 0/1 build lives in this repo (~/Desktop/stem), agent-first as planned:
   `overwrite`; no undo step and Stem's journal untouched, so undo works across saves.
   Verified live on 8.12 and 9.8, including reopening a snapshot. Ardour's Lua has no
   `dirty ()` or `undo_depth ()`, so unsaved changes cannot be reported (LIVE_ARDOUR.md)
+- ✅ (2026-10-30) Both proof replays on stock 8.12 with today's defaults: deep house v4
+  (151 calls) and Diplo v2 (169 calls), 0 errors, every section within 0.3 LU of the
+  9.8 renders and bands within 0.3 dB (LIVE_ARDOUR.md). The replays now end with
+  "N tool calls, M errors", exit 1 when run directly with errors, and a failed robot
+  voice skips only the vocoder instead of stopping the deep house replay
