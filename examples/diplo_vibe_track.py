@@ -28,12 +28,14 @@ from stem.tools import registry
 install_bridge_impl()  # this version of the bridge, in ~/.stem
 ctx = ToolContext(bridge=ArdourBridge(rpc_timeout=20))
 CALLS = []
+ERRORS = []  # (tool, error) for every call that failed
 
 
 def S(tool, **kw):
     r = registry.execute(tool, kw, ctx)
     CALLS.append(tool)
     if isinstance(r, dict) and r.get("error"):
+        ERRORS.append((tool, r["error"]))
         print("ERROR", tool, kw, r["error"], flush=True)
     return r
 
@@ -231,4 +233,8 @@ S("write_automation", track_id="Master", parameter="gain", points=[
 for name, beat in (("Intro", INTRO), ("Verse", VERSE), ("Build", BUILD1), ("Drop", DROP1),
                    ("Breakdown", BREAK), ("Build 2", BUILD2), ("Drop 2", DROP2), ("Outro", OUTRO)):
     S("add_marker", name=name, beat=beat)
-print(len(CALLS), "tool calls", flush=True)
+print(len(CALLS), "tool calls,", len(ERRORS), "errors", flush=True)
+if ERRORS:
+    print("failed:", ", ".join(sorted({t for t, _ in ERRORS})), flush=True)
+    if __name__ == "__main__":
+        raise SystemExit(1)  # a replay with errors is not a clean render

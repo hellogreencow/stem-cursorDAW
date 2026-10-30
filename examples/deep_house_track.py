@@ -28,12 +28,14 @@ from stem.tools import registry
 install_bridge_impl()  # this version of the bridge, in ~/.stem
 ctx = ToolContext(bridge=ArdourBridge(rpc_timeout=20))
 CALLS = []
+ERRORS = []  # (tool, error) for every call that failed
 
 
 def S(tool, **kw):
     r = registry.execute(tool, kw, ctx)
     CALLS.append(tool)
     if isinstance(r, dict) and r.get("error"):
+        ERRORS.append((tool, r["error"]))
         print("!!", tool, json.dumps(kw)[:200], "->", r["error"][:300])
     return r
 
@@ -143,7 +145,8 @@ if VOCODER:
     # one syllable per note: 11 notes a phrase, four phrases
     words = "we can feel the mu-sic tak-ing o-ver now " * 4
     voice = S("render_robot_voice", text=words, follow_track="Lead", start_beat=224, name="Robot Voice")
-    S("add_vocoder", track_id="Lead", modulator_id=voice["track_id"], character="robot")
+    if voice.get("track_id"):  # a failed render is already counted; keep going
+        S("add_vocoder", track_id="Lead", modulator_id=voice["track_id"], character="robot")
 
 # ---- the riser: designed sweep, cut on the one
 S("add_riser", track_id="Riser", start_beat=160, end_beat=192, pitch_track_id="Glide", from_pitch=45, rise_semitones=24, from_db=-26, noise_db=3, pitch_db=-15)
@@ -223,4 +226,8 @@ S("write_automation", track_id="Master", parameter="gain", points=[
     {"beat": 312, "value": 0}, {"beat": 320, "value": -12}, {"beat": 323.5, "value": -90}])
 for name, beat in (("Intro", 0), ("Groove", 64), ("Breakdown", 128), ("Build", 160), ("Drop", 192), ("Outro", 256)):
     S("add_marker", name=name, beat=beat)
-print(len(CALLS), "tool calls")
+print(len(CALLS), "tool calls,", len(ERRORS), "errors", flush=True)
+if ERRORS:
+    print("failed:", ", ".join(sorted({t for t, _ in ERRORS})), flush=True)
+    if __name__ == "__main__":
+        raise SystemExit(1)  # a replay with errors is not a clean render
