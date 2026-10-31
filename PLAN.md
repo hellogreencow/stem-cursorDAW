@@ -325,3 +325,10 @@ Phase 0/1 build lives in this repo (~/Desktop/stem), agent-first as planned:
   9.8 renders and bands within 0.3 dB (LIVE_ARDOUR.md). The replays now end with
   "N tool calls, M errors", exit 1 when run directly with errors, and a failed robot
   voice skips only the vocoder instead of stopping the deep house replay
+- ✅ (2026-10-31) The darker sources, measured (9.8). Shelves and Calf Exciter on the
+  Diplo chop and stabs, drop exports: a chop shelf at 7 kHz (+8 dB) lifts the chop's
+  own 3-10 kHz 4.6 dB without its 2-5 kHz, but the whole drop only 0.5 dB; a stab
+  shelf adds 2-5 kHz to the drop; the exciter only adds fizz above 10 kHz. No default
+  changed; the moombahton guide offers the chop shelf as an opt-in (`mix.chop_top`).
+  Still open: someone listening; a brighter stab patch would need a new instrument,
+  not an EQ

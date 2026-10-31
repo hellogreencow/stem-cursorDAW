@@ -1836,3 +1836,52 @@ count, so "0 errors" meant reading 150 lines, and run directly they exited 0 eit
 robot voice also stopped the deep house replay on a `KeyError` before the mix was finished. Both
 replays now end with "N tool calls, M errors" and the failed tools, exit 1 when run directly with
 errors (a harness that imports them reads `ERRORS`), and a failed voice skips only the vocoder.
+
+
+## Chop and stab top end: measured, opt-in only (2026-10-31, 9.8)
+
+The two darker sources left open on 2026-10-24/25, tried through Stem's own tools on stock Ardour 9.8
+(forky chroot, headless, Dummy backend, seeded config). `examples/diplo_vibe_track.py` was replayed
+(135 calls in the first run; the voices failed to import because the host voice folder was not visible
+inside the chroot, fixed with a `/srv/c9 -> /` link, then 0 errors), and each candidate was added with
+`add_effect` + `set_plugin_parameter`, exported over the first drop (beats 80-144) as the whole mix, the
+chop tracks alone and the stabs alone, then removed with one `undo` (each `restored: true`). Bands are dB
+of the file's total on the mid channel (`live/exp.py`, `live/exp2.py`, measured with the same band
+code as `live/ana.py`). Nobody listened.
+
+Baseline drop: -11.0 LUFS, 3-10 kHz -13.3, 2-5 kHz -15.5, 10-20 kHz -13.5 (the 2026-10-30 table says
+-11.0 and -13.4).
+
+| candidate | chop alone 3-10 / 2-5 / 10-20 kHz | stabs alone 3-10 / 2-5 | drop 3-10 / 2-5 / 10-20 kHz | drop LUFS |
+|---|---|---|---|---|
+| none | -14.4 / -16.7 / -15.1 | -11.3 / -9.3 | -13.3 / -15.5 / -13.5 | -11.0 |
+| chop: ACE EQ shelf +6 dB at 5 kHz | -10.0 / **-15.5** / -10.0 | | -12.9 / -15.6 / -12.9 | -10.9 |
+| chop: shelf +6 dB at 8 kHz | -11.6 / -16.5 / -10.1 | | -13.1 / -15.6 / -12.9 | -10.9 |
+| **chop: shelf +8 dB at 7 kHz** | -9.8 / -16.3 / -8.5 | | -12.8 / -15.5 / -12.6 | -10.9 |
+| stabs: shelf +6 dB at 5 kHz | | -8.1 / -10.0 | -13.1 / **-15.2** / -13.4 | -10.9 |
+| chop +6 at 5k and stabs +6 at 5k | -10.0 / -15.5 | -8.1 / -10.0 | -12.7 / -15.4 / -12.8 | -10.9 |
+| chop 8k +6 and stabs 5k +6 | | | -12.9 / -15.3 / -12.9 | -10.9 |
+| Calf Exciter, Amount 4, Scope 5 kHz (both) | | -5.9 / -11.0 (10-20 kHz -4.2) | -10.5 / -16.5 / **-8.7** | **-10.4** |
+| Calf Exciter, Amount 1, Scope 6 kHz (both) | -13.8 / -16.9 / -7.4 | -11.7 / -10.1 | -13.3 / -15.8 / -12.2 | -10.9 |
+| Calf Exciter, Amount 0.5, Scope 7 kHz (both) | -15.0 / -16.7 / -11.5 | -10.5 / -9.4 | -13.4 / -15.4 / -13.1 | -11.0 |
+
+- **Chop.** A shelf is the right lever: the chop's top above 5 kHz is its breath, so a shelf lifts air
+  without touching the voice's 2-5 kHz, as long as the corner stays at 7 kHz or higher (at 5 kHz the
+  chop's own 2-5 kHz share rose 1.2 dB). +8 dB at 7 kHz gives the chop +4.6 dB at 3-10 kHz and +6.6 dB
+  at 10-20 kHz with its 2-5 kHz share +0.4. In the whole drop that is only +0.5 dB at 3-10 kHz,
+  2-5 kHz unmoved, +0.1 LU: the chop sits under the kick and 808, so its top barely moves the mix.
+  Offline (the same 12-note hook, no Ardour), `breath` 0.06 -> 0.10 on `render_vocal_chop` gave the
+  chop +3.3 dB at 3-10 kHz with 2-5 kHz +0.4, about what the shelf does, at the price of more noise.
+- **Stabs.** The shelf brightens Hard Saw itself (+3.2 dB at 3-10 kHz, its 2-5 kHz share down 0.7)
+  but Hard Saw carries a lot of 2-5 kHz, so in the drop the 2-5 kHz share went up 0.3 dB for 0.2 dB
+  more 3-10 kHz. Not better.
+- **Exciter.** Calf Exciter adds harmonics above 10 kHz, not 3-10 kHz: at Amount 4 it put the stabs'
+  10-20 kHz at -4.2 dB of their total (fizz) and made the drop 0.6 LU louder; at 1 and 0.5 it only
+  moved 10-20 kHz.
+- **Decision.** Nothing is clearly better in the drop (the best is +0.5 dB at 3-10 kHz), so no default
+  changed and no new mp3. The moombahton style guide now carries the chop shelf as an opt-in
+  (`mix.chop_top`), with these numbers. The drop's darkness is the kick and 808 carrying a bass-music
+  mix's energy, as concluded on 2026-10-25.
+- **Seen on the way.** `render_vocal_chop` names the track after its file, and the file gets " 2" when
+  a WAV of that name is already in the voice folder (left there by an earlier failed run), so the
+  replay's "Chop" came in as "Chop 2". The replay uses the returned track ids, so nothing broke.

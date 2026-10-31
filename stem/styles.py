@@ -20,6 +20,17 @@ TOP_END = ("add_master_chain's air shelf is on by default (air_db 4 at 6 kHz): a
            "vocal chop's breath up a little. Measure 3-10 kHz against the total on the "
            "drop export; keep 2-5 kHz from climbing (that is harshness)")
 
+#: Measured 2026-10-31 on stock Ardour 9.8 (LIVE_ARDOUR.md "Chop and stab top
+#: end"): shelves and an exciter on the Diplo replay's chop and stab tracks,
+#: drop exports. Too small in the whole drop to be a default; an opt-in.
+CHOP_TOP = ("optional, if the chop reads dull: add_effect ACE EQ on each chop track as a "
+            "high shelf (Filter H 1, Frequency H 7000, Gain H 8, the other bands off). "
+            "Measured on the Diplo drop: the chop's own 3-10 kHz +4.6 dB with its 2-5 kHz "
+            "share +0.4; the whole drop only +0.5 dB at 3-10 kHz, 2-5 kHz unmoved, "
+            "+0.1 LU. A lower corner lifts 2-5 kHz (5 kHz: +1.2 dB on the chop); an "
+            "exciter only adds fizz above 10 kHz. Not on the stabs: a shelf brightens "
+            "Hard Saw itself but adds 2-5 kHz to the drop")
+
 STYLES = {
     "moombahton": {
         "aliases": ["moombahton", "moombah", "diplo", "major lazer", "jack u", "jack ü",
@@ -102,6 +113,7 @@ STYLES = {
             "loudness": "drop around -10 to -11 LUFS after add_master_chain, true peak under "
                         "-1 dBTP; the breakdown 4-6 LU under the drop",
             "top_end": TOP_END,
+            "chop_top": CHOP_TOP,
         },
     },
     "french_house": {
