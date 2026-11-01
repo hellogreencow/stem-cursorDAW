@@ -1902,3 +1902,25 @@ Checked live on stock Ardour 9.8 (chroot, Dummy backend, `live/probe.py`):
 - A name already in the session: Ardour names the new track **Chop.1**. Stem can't choose that, so
   the result now carries `name_note` saying so. One undo removed Chop.1 and left Chop as it was.
 - The mock bridge now names imported tracks the same way (file name without `.wav`, then `.1`, `.2`).
+
+## Brighter stab instrument (2026-11-01, stock 9.8): not a default
+
+Tried a different stab patch instead of EQ: the Diplo replay was run whole (169 calls, 0 errors each
+time) with the `saw_stabs` pick swapped, and the first drop (beats 80-144) exported as the whole mix and
+with only the Stabs track playing (`live/stab_exp.py`, `live/stab_gain.py`). Bands are dB of each
+file's total.
+
+| Stabs patch | Stabs alone: LUFS / 2-5 kHz / 3-10 kHz / 10-20 kHz | Drop mix: LUFS / 2-5 kHz / 3-10 kHz / 10-20 kHz |
+|---|---|---|
+| Hard Saw (default) | -18.6 / -9.4 / -12.0 / -20.4 | -11.0 / -15.5 / -13.3 / -13.5 |
+| Fat Brass | -19.1 / -10.5 / -9.9 / -12.8 | -11.0 / -15.7 / -13.3 / -13.2 |
+| Synth Brazz 1 | -19.8 / -11.2 / -11.9 / -25.3 | -11.1 / -15.9 / -13.4 / -13.3 |
+| Fat Brass, Stabs +3 dB | | -11.0 / -15.5 / -13.2 / -13.2 |
+| Fat Brass, Stabs +6 dB | | -11.1 / -15.6 / -13.2 / -13.1 |
+
+- Fat Brass is the brighter stab on its own (+2.1 dB at 3-10 kHz, +7.6 at 10-20 kHz, 2-5 kHz down 1.1),
+  but the drop's 3-10 kHz share does not move, even with the stabs 6 dB louder (+0.1 dB). Synth Brazz 1
+  is no brighter.
+- Decision: no default changed, no new mp3. The stabs sit about 8 LU under the drop, so their patch
+  can't change its top; the drop's top end is the lead, chops and drums. Fat Brass stays the second
+  `saw_stabs` pick for anyone who wants a brassier stab.

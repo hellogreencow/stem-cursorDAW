@@ -332,3 +332,10 @@ Phase 0/1 build lives in this repo (~/Desktop/stem), agent-first as planned:
   changed; the moombahton guide offers the chop shelf as an opt-in (`mix.chop_top`).
   Still open: someone listening; a brighter stab patch would need a new instrument,
   not an EQ
+- ✅ (2026-11-01) Voice renders keep their name: `render_vocal_chop` and
+  `render_robot_voice` replace a stale `<name>.wav` in the voice folder instead of
+  writing `<name> 2.wav`, so the track comes in as "Chop", not "Chop 2"; a name already
+  in the session (Ardour makes it "Chop.1") is reported as `name_note`. Live on 9.8
+- ✅ (2026-11-01) A brighter stab patch, tried (9.8): Fat Brass is 2.1 dB brighter at
+  3-10 kHz on its own, but the drop's 3-10 kHz share doesn't move, even 6 dB louder; the
+  stabs sit about 8 LU under the drop. No default changed (LIVE_ARDOUR.md)
