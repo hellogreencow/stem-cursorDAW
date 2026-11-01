@@ -4,6 +4,7 @@ Lets the whole agent stack (tools, validation, undo, CLI) run end-to-end
 with no Ardour installed. Mirrors the semantics the real bridge must honor,
 including per-action undo.
 """
+import os
 import uuid
 import copy
 import dataclasses
@@ -598,9 +599,18 @@ class MockBridge(Bridge):
         action_id = self._checkpoint()
         if not track_id:
             track_id = f"aud_{uuid.uuid4().hex[:6]}"
+            # Like Ardour's import as a new track (seen live on 9.8,
+            # 2026-11-01): the track is named after the file without its
+            # extension, and a name already in the session gets ".1", ".2"...
+            name = os.path.splitext(file_path.rsplit("/", 1)[-1])[0]
+            taken = {t.name for t in self.tracks.values()}
+            if name in taken:
+                n = 1
+                while f"{name}.{n}" in taken:
+                    n += 1
+                name = f"{name}.{n}"
             self.tracks[track_id] = TrackInfo(
-                track_id=track_id, name=file_path.rsplit("/", 1)[-1],
-                kind="audio")
+                track_id=track_id, name=name, kind="audio")
             self.audio[track_id] = []
         self.audio.setdefault(track_id, []).append((file_path, position_seconds))
         return action_id

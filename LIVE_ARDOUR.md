@@ -1885,3 +1885,20 @@ Baseline drop: -11.0 LUFS, 3-10 kHz -13.3, 2-5 kHz -15.5, 10-20 kHz -13.5 (the 2
 - **Seen on the way.** `render_vocal_chop` names the track after its file, and the file gets " 2" when
   a WAV of that name is already in the voice folder (left there by an earlier failed run), so the
   replay's "Chop" came in as "Chop 2". The replay uses the returned track ids, so nothing broke.
+  Fixed 2026-11-01 (next section).
+
+## Voice render names (2026-11-01, stock 9.8)
+
+`render_vocal_chop` and `render_robot_voice` now always write `<voice dir>/<name>.wav`, replacing a
+file of that name whole (written beside it, then renamed over it), instead of picking `<name> 2.wav`.
+Checked live on stock Ardour 9.8 (chroot, Dummy backend, `live/probe.py`):
+- A stale 0.5 s `Chop.wav` and `Robot Voice.wav` were put in the voice folder first. The chop render
+  replaced `Chop.wav` (now 4.56 s, stereo) and the track came in as **Chop**; the robot voice replaced
+  its file (2.35 s) and came in as **Robot Voice**. No numbered files were left in the folder.
+- Why replacing is safe: Ardour's import copies the audio into the session. The Chop track's region
+  reads `interchange/<session>/audiofiles/Chop%L.wav`, not the voice folder. A second render named
+  "Chop" rewrote `Chop.wav`, and Ardour copied it as `Chop-2%L.wav`; the first track's source stayed
+  `Chop%L.wav`.
+- A name already in the session: Ardour names the new track **Chop.1**. Stem can't choose that, so
+  the result now carries `name_note` saying so. One undo removed Chop.1 and left Chop as it was.
+- The mock bridge now names imported tracks the same way (file name without `.wav`, then `.1`, `.2`).

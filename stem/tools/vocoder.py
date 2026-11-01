@@ -61,6 +61,49 @@ def _track_ids(ctx) -> list:
     return [t.track_id for t in ctx.bridge.get_session_overview().tracks]
 
 
+def _render_path(name: str, fallback: str):
+    """(slug, path) of the WAV a voice render is written to: always
+    <voice dir>/<slug>.wav. Ardour names the imported track after the file,
+    so the file must carry the requested name. Ardour's import copies the
+    audio into the session (verified live 2026-11-01, 9.8), so this file is
+    only the hand-off: rewriting it never touches a track already imported.
+    It used to pick "<slug> 2.wav" when a file was already there (say,
+    left by an earlier failed run), and the track came in as "Chop 2"."""
+    slug = re.sub(r"[^A-Za-z0-9 _-]+", "", name).strip() or fallback
+    return slug, os.path.join(voice_dir(), f"{slug}.wav")
+
+
+def _write_replacing(writer, path: str, audio) -> None:
+    """Write next to path, then rename over it: an existing file of that
+    name is replaced whole, and a failed write leaves no half file there."""
+    d = os.path.dirname(path)
+    os.makedirs(d, exist_ok=True)
+    tmp = os.path.join(d, f".{os.path.basename(path)}.{os.getpid()}.tmp")
+    try:
+        writer(tmp, audio)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
+def _name_note(ctx, track_id, slug):
+    """A plain note when the new track did not get the requested name
+    (Ardour renames an import whose name a track in the session already
+    has)."""
+    if not track_id:
+        return None
+    try:
+        names = {t.track_id: t.name for t in ctx.bridge.get_session_overview().tracks}
+    except Exception:
+        return None
+    got = names.get(track_id) or track_id
+    if got == slug:
+        return None
+    return (f"a track named '{slug}' is already in the session, so Ardour named this "
+            f"one '{got}'; give a different name to choose it")
+
+
 class RenderRobotVoice(BaseModel):
     text: str = Field(min_length=1, max_length=400,
                       description="Words to say, spelled as they sound; a hyphen splits "
@@ -124,13 +167,8 @@ def render_robot_voice(args, ctx):
                                [(p[1] - first) * spb for p in plan],
                                [p[2] * spb for p in plan])
     # Ardour names the imported track after the file, so keep the name readable
-    slug = re.sub(r"[^A-Za-z0-9 _-]+", "", args.name).strip() or "voice"
-    path = os.path.join(voice_dir(), f"{slug}.wav")
-    n = 1
-    while os.path.exists(path):
-        n += 1
-        path = os.path.join(voice_dir(), f"{slug} {n}.wav")
-    voice.write_wav(path, audio)
+    slug, path = _render_path(args.name, "voice")
+    _write_replacing(voice.write_wav, path, audio)
     before = set(_track_ids(ctx))
     result, err = _bridge_call(ctx.bridge.import_audio, "", path, first * spb)
     if err:
@@ -140,6 +178,9 @@ def render_robot_voice(args, ctx):
            "starts_at_beat": first, "seconds": round(len(audio) / voice.SR, 2),
            "syllables": [{"text": s, "beat": round(b, 3), "beats": round(l, 3)}
                          for s, b, l in plan]}
+    name_note = _name_note(ctx, out["track_id"], slug)
+    if name_note:
+        out["name_note"] = name_note
     if args.follow_track:
         used = min(len(syls), len(plan))
         if len(syls) > len(plan):
@@ -330,13 +371,8 @@ def render_vocal_chop(args, ctx):
               for e in plan]
     audio = voice.render_vocal_chop(events, voice=args.voice, layers=args.layers,
                                     scoop=args.scoop, breath=args.breath, tone=args.tone)
-    slug = re.sub(r"[^A-Za-z0-9 _-]+", "", args.name).strip() or "chop"
-    path = os.path.join(voice_dir(), f"{slug}.wav")
-    n = 1
-    while os.path.exists(path):
-        n += 1
-        path = os.path.join(voice_dir(), f"{slug} {n}.wav")
-    voice.write_wav_stereo(path, audio)
+    slug, path = _render_path(args.name, "chop")
+    _write_replacing(voice.write_wav_stereo, path, audio)
     before = set(_track_ids(ctx))
     result, err = _bridge_call(ctx.bridge.import_audio, "", path, first * spb)
     if err:
@@ -350,6 +386,9 @@ def render_vocal_chop(args, ctx):
            "falls": sum(1 for e in plan if e["bend"] < 0),
            "syllables": [{"text": e["syllable"], "beat": round(e["beat"], 3),
                           "pitch": round(e["pitch"], 2)} for e in plan[:32]]}
+    name_note = _name_note(ctx, out["track_id"], slug)
+    if name_note:
+        out["name_note"] = name_note
     if len(plan) > 32:
         out["syllables_shown"] = 32
     if low:
