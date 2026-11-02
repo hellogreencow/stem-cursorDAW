@@ -1924,3 +1924,43 @@ file's total.
 - Decision: no default changed, no new mp3. The stabs sit about 8 LU under the drop, so their patch
   can't change its top; the drop's top end is the lead, chops and drums. Fat Brass stays the second
   `saw_stabs` pick for anyone who wants a brassier stab.
+
+## Drop top end through the lead and the hats (2026-11-02, stock 9.8): not a default
+
+The last two sessions showed the stabs can't move the first drop's top end, so this one tried the
+two sources left: the pluck lead and the drums' hats. The Diplo replay ran whole (169 calls, 0 errors,
+both runs) and the first drop (beats 80-144) was exported as WAV after each change, with the change
+taken off again by `undo` (every undo `restored: true`; the export after the undos matched the
+baseline within 0.1 dB). Scripts: `live/top_exp.py`, `live/layer_exp.py` in the session's task folder.
+Bands are dB of each file's total; "abs" is the band's own level, so a rise there is real energy.
+
+| Change | Drop mix: LUFS / 2-5 kHz / 3-10 kHz / 10-20 kHz / abs 3-10 kHz |
+|---|---|
+| none (baseline) | -10.9 / -15.5 / -13.4 / -13.5 / 95.2 |
+| Lead: Cutoff 700 -> 1400, Env->Cutoff 6500 -> 9000, EG1 Decay 210 -> 320 | -10.8 / -16.8 / -14.1 / -11.9 / 94.5 |
+| Hats: closed hat (42) velocity +30 in the drop (`edit_midi_notes`) | -11.0 / -15.4 / -13.3 / -13.2 / 95.2 |
+| Lead change + hats change | -10.9 / -16.9 / -14.0 / -11.8 / 94.5 |
+| Hat layer: second kit track, hat lane only, -11 dB (hats about +3.5 dB) | -11.1 / -15.4 / -13.2 / -13.2 / 95.2 |
+| Hat layer at -5 dB (hats about +6 dB) | -11.2 / -15.5 / -13.3 / -13.1 / 95.0 |
+| Hat layer at +1 dB (hats about +9.5 dB) | -11.4 / -15.3 / -13.1 / -12.8 / 95.0 |
+
+On their own (same exports with only that track playing):
+- Lead alone, baseline vs the brighter setting: -14.0 vs -12.5 LUFS, 3-10 kHz -7.3 vs -10.5, 10-20 kHz
+  -9.4 vs -6.5. Opening the filter further mostly adds body below 2 kHz and air above 10 kHz; the 3-10 kHz
+  share of the lead falls, so the drop gets darker in that band, not brighter.
+- Drums alone, hats +30 velocity: 3-10 kHz -11.8 -> -11.7. The closed hat (CHH_1) is an airy sample
+  (alone: 2-5 kHz -12.6, 3-10 kHz -4.7, 10-20 kHz -1.9 of its total) and is quiet next to the snare and
+  clap, so velocity barely moves the kit.
+- The hat-only layer sits 6.7 dB under the mix at 3-10 kHz, yet adding it at up to +1 dB never raised the
+  mix's own 3-10 kHz level (95.2 -> 95.0) while the drop got 0.5 LU quieter. My reading, not measured
+  directly: the drop is held by the master limiter (-2.5 ceiling), so what is added on top is paid for
+  by turning everything down. Brighter swaps measured offline (FX_Chh_01, Hard_CHH_01/02, PowR_HH_1) all
+  carry 4-10 dB more 2-5 kHz than CHH_1, so a hat swap would raise the harsh band.
+
+- Decision: no default changed, no new mp3. None of these moved the drop's 3-10 kHz share by the 1 dB
+  asked for (best +0.3 dB, hat layer at +1 dB, at the cost of 0.5 LU of loudness).
+- Baseline check: verse -12.8 LUFS, so the drop sits 1.9 LU above it in these WAV exports (2.2 in the
+  Oct 30 mp3 table).
+- What's left for the top end: the low end. The kick and 808 drive the limiter; trimming them
+  (or the limiter's drive) in the drop would let the existing top come up without adding harsh 2-5 kHz.
+  Not tried.

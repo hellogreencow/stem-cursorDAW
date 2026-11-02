@@ -339,3 +339,9 @@ Phase 0/1 build lives in this repo (~/Desktop/stem), agent-first as planned:
 - ✅ (2026-11-01) A brighter stab patch, tried (9.8): Fat Brass is 2.1 dB brighter at
   3-10 kHz on its own, but the drop's 3-10 kHz share doesn't move, even 6 dB louder; the
   stabs sit about 8 LU under the drop. No default changed (LIVE_ARDOUR.md)
+- ✅ (2026-11-02) The drop's top end through the lead and the hats, tried (9.8): a
+  brighter pluck-lead filter makes the drop darker at 3-10 kHz (-0.7 dB; it adds body
+  and air instead); hat velocity +30 moves it +0.1 dB and a hat layer up to about
+  +9.5 dB only +0.3 dB while the drop loses 0.5 LU to the limiter. No default changed
+  (LIVE_ARDOUR.md). Still open: trimming the kick/808 (or the limiter's drive) in the
+  drop, so the existing top can come up
