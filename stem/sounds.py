@@ -126,6 +126,20 @@ ROLE_PICKS = {
                           "overlapping notes slide (BASS_808); add_drive warm for grit"),
         (ZYN, "Companion: 0054-Sub Phase Bass.xiz", "deep sub, no slides"),
     ],
+    # afro house roles (2026-11-03)
+    "afro_kit": [
+        (DRUMKV1, "Stem Afro House Kit", "tight electronic kick under real djembes (congas, "
+                                        "bongos), dunun drums as toms and dunun bells on "
+                                        "67/68 (python -m stem.kits install)"),
+        (DRUMKV1, "Stem Deep House Kit", "electronic house kit: congas and bongos, no toms"),
+    ],
+    "mallet": [
+        (DX10, "Log Drum", "FM log drum / marimba: a short, woody, pitched knock, the "
+                           "afro house hook sound"),
+        (DX10, "Tinkle", "brighter FM bell-mallet, kalimba-like"),
+        (DX10, "Koto", "plucked FM koto"),
+        (EPIANO, "Default", "electric piano if DX10 is missing"),
+    ],
     "pluck_lead": [
         (CALF_MONO, None, "bright saw + square pluck with a snappy filter envelope "
                           "(PLUCK_LEAD) for the short catchy drop motif; widen it with a "

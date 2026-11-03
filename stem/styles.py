@@ -216,6 +216,99 @@ STYLES = {
             "top_end": TOP_END,
         },
     },
+    # Afro house (2026-11-03): the Keinemusic / Rampa / &ME / Adam Port
+    # territory. Inspired by, never copied: Stem's own patterns, Hydrogen's
+    # GPL hand drums and Stem's own formant voice for the chant.
+    "afro_house": {
+        "aliases": ["afro house", "afro-house", "afrohouse", "afro deep house",
+                    "keinemusic", "organic house", "afro tech", "tribal house"],
+        "tempo": 121, "tempo_range": [118, 124], "meter": "4/4", "swing_percent": 57,
+        "keys": ["F minor", "A minor", "D minor", "G minor", "C minor"],
+        "progressions": [
+            {"chords": "Fm9 | Fm9 | Dbmaj7 | Eb6", "feel": "hypnotic: one minor chord that "
+                                                         "lifts for two bars"},
+            {"chords": "Am9 | Am9", "feel": "a single-chord trance: all the movement is in "
+                                          "the drums and the filter"},
+            {"chords": "Dm9 | Bbmaj7 | Gm9 | A7sus4", "feel": "warm, cinematic, a turn at the end"},
+            {"chords": "Gm9 | Ebmaj7", "feel": "late-night two-chord sway"},
+        ],
+        "roles": {
+            "drums": "afro_kit", "bass": "bass", "mallet": "mallet", "pad": "pad",
+            "riser": "fx",
+        },
+        "parts": {
+            "drums": {"tool": "insert_drum_pattern",
+                      "styles": {"intro": "afro_house_minimal", "groove": "afro_house",
+                                 "peak": "afro_house_tribal", "breakdown": "afro_house_break",
+                                 "outro": "afro_house_minimal"},
+                      "tip": "split the kit over tracks so each part can move on its own: "
+                             "parts=['kick'] on a Kick track (tight, no humanize), the hand "
+                             "drums (congas, bongos, toms, bells) on a Perc track, shaker / "
+                             "hat / rim / clap on a Tops track; swing 57-58 on the 16ths, "
+                             "never on the kick; the congas call on odd bars and the bongos "
+                             "answer on even bars (phrasing does it)"},
+            "bass": {"tool": "insert_bassline", "style": "afro_roll", "octave": 1,
+                     "tip": "a round sub that rolls around the kick, never on it; pump it "
+                            "4-6 dB from the Kick track; fold it to mono"},
+            "mallet": {"tool": "insert_midi_notes",
+                       "tip": "the hook is a short marimba / log drum motif (2 bars, 5-7 notes "
+                              "of the minor pentatonic, syncopated, repeating): write it with "
+                              "insert_midi_notes, answer it an octave up every 4th bar, and "
+                              "give it a dotted-8th delay"},
+            "pad": {"tool": "insert_chords", "rhythm": "sustain",
+                    "tip": "warm, low and filtered: it is the bed, not the lead; open the "
+                           "filter slowly over 16 bars, close it in the breakdown"},
+            "chant": {"tool": "render_vocal_chop",
+                      "tip": "a low, chanted hook: voice male, layers 3-4 (a group), gate "
+                             "0.9, scoop 1, sung on the minor pentatonic around the tonic, "
+                             "call phrases with space after them; a reverb and delay send "
+                             "make it a room of voices. render_robot_voice whispers an "
+                             "answer if you want words"},
+        },
+        "movement": [
+            "add_sidechain_pump on bass and pad from the Kick track, depth 4-6 dB, "
+            "release ~0.5 beats: the sub ducks under every kick",
+            "long filter sweeps instead of drops: the pad and the mallet open over 16 bars "
+            "(add_filter_sweep, curve ease_in), the music bus closes to ~500 Hz in the "
+            "breakdown and opens over the 8-bar build",
+            "breakdown: only the chant, the pad and the shaker (afro_house_break with "
+            "parts=['shaker']); the kick and bass come back together on the one",
+            "tension and release, not an EDM drop: the build is the percussion returning "
+            "layer by layer (shaker, congas, toms, then the kick), a soft noise swell, "
+            "no snare roll and no silent beat",
+            "one shared reverb (Dragonfly Room, Decay ~2.5 s) and a dotted-8th delay bus: "
+            "add_send chant (-8 dB reverb, -12 dB delay), mallet (-10 / -14), congas (-18); "
+            "kick and bass get no send",
+            "write_automation throws: the delay send on the chant up to 0 dB on the last "
+            "word of a phrase",
+        ],
+        "arrangement": [
+            {"section": "Intro", "bars": 16, "what": "kick + shaker + rim, congas join at "
+                                                    "bar 9, the mallet teases filtered"},
+            {"section": "Groove", "bars": 16, "what": "full afro_house drums, rolling sub, "
+                                                     "mallet hook, pad low"},
+            {"section": "Groove 2", "bars": 16, "what": "the chant enters, call and response "
+                                                       "with the congas"},
+            {"section": "Breakdown", "bars": 16, "what": "chant + pad + shaker only, the pad "
+                                                        "swells"},
+            {"section": "Build", "bars": 8, "what": "percussion returns layer by layer, filter "
+                                                   "opening, noise swell"},
+            {"section": "Peak", "bars": 24, "what": "afro_house_tribal, everything back, the "
+                                                   "mallet answers an octave up"},
+            {"section": "Outro", "bars": 8, "what": "strip back to kick, shaker and rim"},
+        ],
+        "mix": {
+            "balance": "kick and sub lead; the hand drums 3-6 LU under the kick, panned "
+                       "apart (congas left, bongos right, toms spread); the chant sits in "
+                       "the reverb, never on top; hats and shaker never the loudest "
+                       "thing above 5 kHz",
+            "low_end": "the sub alone under 120 Hz and mono; the djembe bass and the "
+                       "dununba share 80-150 Hz with the kick, so high-pass the perc track "
+                       "at ~90 Hz if the kick blurs",
+            "loudness": "groove around -12 to -13 LUFS, the breakdown 4-6 LU under, true "
+                        "peak under -1 dBTP; measure, don't guess",
+        },
+    },
     "deep_house": {
         "aliases": ["deep house", "deep-house", "deephouse", "house", "lofi house",
                     "lo-fi house", "soulful house"],

@@ -36,6 +36,16 @@ BASS_PATTERNS = {
     # off-beat octaves, a garage/disco bounce
     "octave": [[(b + 0.5, 0.3, "O" if b % 2 else "R", 100) for b in range(4)]
                + [(b + 0.75, 0.2, "R" if b % 2 else "O", 74) for b in range(4)]],
+    # afro house (2026-11-03): a round sub that rolls AROUND the four on the
+    # floor, never on it (the kick owns the beat; the sidechain pump then has
+    # nothing to fight), syncopated 16ths with an octave lift and a fifth;
+    # call and answer bars. Deep and hypnotic: few notes, same register.
+    "afro_roll": [
+        [(0.5, 0.3, "R", 106), (1.25, 0.2, "R", 82), (1.75, 0.25, "O", 92),
+         (2.5, 0.3, "R", 104), (3.25, 0.2, "5", 80), (3.75, 0.2, "R", 88)],
+        [(0.75, 0.25, "R", 100), (1.5, 0.3, "R", 104), (2.25, 0.2, "5", 80),
+         (2.75, 0.25, "R", 94), (3.5, 0.4, "O", 90)],
+    ],
     # held sub roots, for breakdowns and intros
     "sub": [[(0.0, 3.9, "R", 96)]],
     # a French house riff: a mid-register line that plays ON the kick as well

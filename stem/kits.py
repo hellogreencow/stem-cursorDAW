@@ -138,6 +138,43 @@ KITS["Stem Moombahton Kit"] = {
     },
 }
 
+#: Afro house (2026-11-03): the hand drums are Hydrogen's "circAfrique v4"
+#: kit (GPL, real West African djembes and the three dunun drums, recorded
+#: dry): djembe tone / slap / bass on the conga notes, a second djembe on the
+#: bongos, the dunun heads as the toms (kenkeni high, sangban mid, dununba
+#: floor) and the dunun bells on the agogo notes and the cowbell. Kick, clap
+#: and hats stay electronic and tight (the Deep House Kit's), shaker and rim
+#: click from Gimme A Hand.
+CA = "circAfrique v4"
+KITS["Stem Afro House Kit"] = {
+    "about": "afro house kit: tight round electronic kick, soft clap and hats, real djembes "
+             "on the congas and bongos, dunun drums as toms, dunun bells on the agogo "
+             "notes (67/68), shaker and rim click",
+    "notes": {
+        **_PERC,
+        36: (EE, "EE_Kick_Hard_1.flac", {}),
+        35: (EE, "EE_Kick_Low_2.flac", {}),
+        38: (HE, "PowR_SN_1.flac", {}),
+        39: (EE, "EE_Clap.flac", {}),
+        40: (HE, "Amp_Clap_1.flac", {}),
+        42: (HE, "FX_Chh_01.flac", HAT),
+        44: (HE, "Hard_CHH_02.flac", HAT),
+        46: (HE, "Hard_Hse_OHH_1.flac", HAT),
+        60: (CA, "Djembe1 Slap.wav", {}),       # bongo hi: a second djembe's slap
+        61: (CA, "Djembe1 Tone.wav", {}),       # bongo lo: its open tone
+        62: (CA, "Djembe2 Slap.wav", {}),       # mute / slap conga
+        63: (CA, "Djembe2 Tone.wav", {}),       # open conga: djembe tone
+        64: (CA, "Djembe2 Bass.wav", {}),       # low conga: djembe bass
+        41: (CA, "Dununba1 Head Hit.wav", {}),  # floor tom: dununba (lowest dunun)
+        45: (CA, "Sangban1 Head Hit.wav", {}),  # low tom: sangban
+        47: (CA, "Kenkeni1 Head Hit.wav", {}),  # mid tom: kenkeni
+        50: (CA, "Kenkeni1 Head Mute.wav", {}), # high tom: kenkeni muted
+        56: (CA, "Kenkeni1 Bell Hit.wav", {}),  # cowbell: kenkeni bell
+        67: (CA, "Sangban1 Bell Hit.wav", {}),  # high agogo: sangban bell
+        68: (CA, "Dununba1 Bell.wav", {}),      # low agogo: dununba bell
+    },
+}
+
 _BY_NAME = {49: ("crash",), 51: ("ride",)}
 
 

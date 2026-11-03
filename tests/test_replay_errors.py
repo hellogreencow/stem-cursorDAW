@@ -47,7 +47,8 @@ def _fake_tools(monkeypatch, failing=()):
     return calls
 
 
-@pytest.mark.parametrize("script", ["deep_house_track.py", "diplo_vibe_track.py"])
+@pytest.mark.parametrize("script", ["deep_house_track.py", "diplo_vibe_track.py",
+                                    "afro_house_track.py"])
 def test_clean_replay_reports_zero_errors_and_exits_normally(monkeypatch, capsys, script):
     calls = _fake_tools(monkeypatch)
     g = runpy.run_path(str(EXAMPLES / script), run_name="__main__")
@@ -56,7 +57,8 @@ def test_clean_replay_reports_zero_errors_and_exits_normally(monkeypatch, capsys
     assert "add_marker" in calls  # it ran to the end
 
 
-@pytest.mark.parametrize("script", ["deep_house_track.py", "diplo_vibe_track.py"])
+@pytest.mark.parametrize("script", ["deep_house_track.py", "diplo_vibe_track.py",
+                                    "afro_house_track.py"])
 def test_failed_calls_are_counted_and_a_direct_run_exits_1(monkeypatch, capsys, script):
     calls = _fake_tools(monkeypatch, failing=("set_plugin_parameter",))
     with pytest.raises(SystemExit) as e:
@@ -69,7 +71,8 @@ def test_failed_calls_are_counted_and_a_direct_run_exits_1(monkeypatch, capsys, 
     assert calls[-1] == "add_marker"  # every call still ran
 
 
-@pytest.mark.parametrize("script", ["deep_house_track.py", "diplo_vibe_track.py"])
+@pytest.mark.parametrize("script", ["deep_house_track.py", "diplo_vibe_track.py",
+                                    "afro_house_track.py"])
 def test_imported_replay_leaves_the_verdict_to_the_caller(monkeypatch, script):
     _fake_tools(monkeypatch, failing=("add_marker",))
     g = runpy.run_path(str(EXAMPLES / script))  # a harness, not __main__: no exit

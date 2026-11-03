@@ -74,7 +74,8 @@ def test_loader_reads_the_path_install_writes():
 
 @pytest.mark.parametrize("path", [
     "stem/cli.py", "stem/agent_daemon.py", "stem/webserver.py",
-    "examples/deep_house_track.py", "examples/diplo_vibe_track.py"])
+    "examples/deep_house_track.py", "examples/diplo_vibe_track.py",
+    "examples/afro_house_track.py"])
 def test_every_live_entry_point_installs_the_impl(path):
     src = (ROOT / path).read_text()
     assert "install_bridge_impl()" in src, path

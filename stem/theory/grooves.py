@@ -37,6 +37,9 @@ DRUMS = {
     # Stem's moombahton kit: a synthesized air horn (no sample) on the
     # vibraslap note; a GM kit plays a vibraslap
     "air_horn": 58, "air_horn_short": 59,
+    # agogo bells (GM). Stem's afro house kit plays the bells of the dunun
+    # drums (sangban high, dununba low) here: West African bell, not a cowbell
+    "agogo_hi": 67, "agogo_lo": 68,
 }
 
 
@@ -212,6 +215,104 @@ GROOVES: Dict[str, dict] = {
     # sixteenths for the next quarter, thirty-seconds for the last quarter,
     # snare and clap stacked, crescendo from ghost to full; no kick, and the
     # last beat empty (the breath before the drop). Built in _roll_notes.
+    # Afro house (Keinemusic / Rampa / &ME territory, 2026-11-03): a tight
+    # four on the floor under hand percussion that talks. Swung 16ths on the
+    # shaker and the in-between hand hits; a rim on a 3-3-2 clave; the congas
+    # CALL on odd bars and the bongos ANSWER on even bars (the conga rests),
+    # a tom turnaround on bar 4 and a tom run down on bar 8. Kept sparse:
+    # the space between hits is the groove. Meant for the Stem Afro House
+    # Kit (djembes on the conga notes, dunun heads on the toms, dunun bells
+    # on the agogo notes), but any GM kit plays it.
+    "afro_house": {
+        "about": "tight four on the floor, soft clap on 2 and 4, off-beat hat, swung "
+                 "shaker 16ths, 3-3-2 rim clave, congas call / bongos answer, tom fills",
+        "swing": 57,
+        "lanes": {
+            "kick":      _s("X... X... X... X..."),
+            "clap":      _s(".... o... .... o..."),
+            "hat":       _s("..o. ..o. ..o. ..o."),
+            "shaker":    _s("5o4o 5o4o 5o4o 5o4o"),
+            "rim":       _s("o..o ..o. ..o. o..."),
+            "conga_hi":  _s(".... ..x. .o.x ...."),
+            "conga_lo":  _s(".... .... .... ..o."),
+            "conga_mute": _s("...g .... ...g ...."),
+        },
+        "answer": {   # even bars: the congas rest, the bongos answer
+            "conga_hi":  _s(".... .... .... ...."),
+            "conga_lo":  _s(".... .... .... ...."),
+            "bongo_hi":  _s(".... ..o. o..o ...."),
+            "bongo_lo":  _s(".... .... ..o. o.o."),
+        },
+        "turn": {     # bar 4: a short tom turnaround
+            "tom_mid":   _s(".... .... ..o. o..."),
+            "tom_lo":    _s(".... .... .... ..o."),
+        },
+        "fill": {     # bar 8: the toms run down into the next phrase
+            "tom_hi":    _s(".... .... o.o. ...."),
+            "tom_mid":   _s(".... .... ...o o..."),
+            "tom_lo":    _s(".... .... .... .xo."),
+            "tom_floor": _s(".... .... .... ...x"),
+            "conga_hi":  _s(".... ..x. .... ...."),
+        },
+    },
+    "afro_house_minimal": {
+        "about": "intro / outro: kick, swung shaker, the rim clave, a ghost hat; "
+                 "nothing that talks yet",
+        "swing": 57,
+        "lanes": {
+            "kick":   _s("X... X... X... X..."),
+            "shaker": _s("5o4o 5o4o 5o4o 5o4o"),
+            "rim":    _s("g..g ..g. ..g. g..."),
+            "hat":    _s("..g. ..g. ..g. ..g."),
+        },
+        "answer": {"rim": _s("g..g ..g. ...g ..g.")},
+    },
+    "afro_house_tribal": {
+        "about": "peak: afro_house plus the dunun bells (a 3-3-2 bell over the "
+                 "four), a busier conga call and a low conga every bar",
+        "swing": 58,
+        "lanes": {
+            "kick":      _s("X... X... X... X..."),
+            "clap":      _s(".... o... .... o..."),
+            "hat":       _s("..o. ..o. ..o. ..o."),
+            "shaker":    _s("6o5o 6o5o 6o5o 6o5o"),
+            "rim":       _s("o..o ..o. ..o. o..."),
+            "agogo_hi":  _s("o..o ..o. ..o. o..."),
+            "agogo_lo":  _s(".... o... .... ..o."),
+            "conga_hi":  _s("...g ..x. .o.x ..o."),
+            "conga_lo":  _s(".... .... ..o. ..o."),
+            "conga_mute": _s(".g.g .... ...g ...."),
+        },
+        "answer": {
+            "conga_hi":  _s("...g .... .... ...."),
+            "bongo_hi":  _s(".... ..o. o..o .o.."),
+            "bongo_lo":  _s(".... .... ..o. o.o."),
+            "agogo_lo":  _s(".... o... ..o. ...."),
+        },
+        "turn": {
+            "tom_mid":   _s(".... .... ..o. o..."),
+            "tom_lo":    _s(".... .... .... ..o."),
+        },
+        "fill": {
+            "tom_hi":    _s(".... .... o.o. ...."),
+            "tom_mid":   _s(".... .... ...o o..."),
+            "tom_lo":    _s(".... .... .... .xo."),
+            "tom_floor": _s(".... .... .... ...x"),
+        },
+    },
+    "afro_house_break": {
+        "about": "breakdown: no kick, no clap: the swung shaker and a soft conga "
+                 "call and answer under the pad and the chant",
+        "swing": 57,
+        "lanes": {
+            "shaker":    _s("5o4o 5o4o 5o4o 5o4o"),
+            "conga_hi":  _s(".... ..o. ...o ...."),
+        },
+        "answer": {
+            "conga_hi":  _s(".... .... .... ...."),
+            "bongo_hi":  _s(".... ..g. g..g ...."),
+        },
+    },
     "snare_roll": {"about": "build: snare + clap roll accelerating 8ths -> 16ths -> "
                             "32nds with a crescendo, no kick, last beat empty",
                    "swing": 50, "roll": True, "lanes": {}},
