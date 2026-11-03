@@ -313,7 +313,7 @@ export ACE_STEP_DIR=~/Desktop/ai-music-daw   # has models/ + acestep-env/
 ./venv/bin/python -m pytest tests/ -q
 ```
 
-979 tests pass and 7 skip (2026-11-01), from a fresh venv with only
+982 tests pass and 7 skip (2026-11-03), from a fresh venv with only
 `requirements.txt`. The bridge tests do not need Ardour: `tests/lua/mock_ardour.lua`
 provides the Ardour binding shapes and the suite executes the real
 `bridge_impl.lua` against it, one dispatch tick per call, under stock-Ardour-8,

@@ -1964,3 +1964,47 @@ On their own (same exports with only that track playing):
 - What's left for the top end: the low end. The kick and 808 drive the limiter; trimming them
   (or the limiter's drive) in the drop would let the existing top come up without adding harsh 2-5 kHz.
   Not tried.
+
+
+## Drop vs verse contrast: Diplo v3 (2026-11-03, stock 9.8)
+
+The Nov 2 baseline had the drop only 1.8-1.9 LU over the verse: the limiter was driven 5 dB in the
+intro, verse and builds and 10.2 dB in the drops, and once the limiter works more drive buys little.
+So the contrast now comes from the verse. Each candidate below rewrote the master limiter's Input Gain
+lane and the Music bus gain lane (`write_automation`, `clear="all"`) after one full replay (169 calls,
+0 errors), then exported the verse (beats 32-64) and the first drop (80-144) as WAV. Bands are dB of
+each file's total.
+
+| Verse limiter drive / verse Music bus | Verse LUFS | Drop LUFS | Drop - verse | Drop TP | Drop 2-5 / 3-10 / 10-20 kHz |
+|---|---|---|---|---|---|
+| 5 / 0 dB (v2) | -12.7 | -10.9 | 1.8 | -2.4 | -15.6 / -13.4 / -13.4 |
+| 3 / 0 dB | -13.9 | -10.9 | 3.0 | -2.4 | -15.5 / -13.4 / -13.4 |
+| 1 / 0 dB | -15.1 | -10.9 | 4.2 | -2.4 | -15.5 / -13.4 / -13.4 |
+| 3 / -2 dB | -14.1 | -11.0 | 3.1 | -2.4 | -15.5 / -13.4 / -13.4 |
+| 5 / -3 dB | -13.3 | -10.9 | 2.4 | -2.4 | -15.4 / -13.3 / -13.4 |
+| 2 / -2 dB | -14.7 | -10.9 | 3.8 | -2.4 | -15.5 / -13.3 / -13.4 |
+| 2 / -2 dB, drop drive 9.5 | -14.7 | -11.1 | 3.6 | -2.4 | -15.5 / -13.3 / -13.3 |
+
+- Limiter drive is the strong lever (about 0.6 LU per dB in the verse); the Music bus alone is weak
+  (-3 dB moved the verse 0.6 LU) because the verse is mostly drums and 808. Easing the drop's drive
+  only made the drop quieter, with no top-end gain. None of them touched the drop.
+- Chosen: 2 dB of drive in the intro and verse, ramped linearly to 5 through the build (no step at
+  its first beat), the verse's Music bus 2 dB down, drops at 10.2 as before. Baked into
+  `examples/diplo_vibe_track.py` (`PRE_DROP_DRIVE`, `DROP_DRIVE`, `VERSE_MUSIC_DB`) with mock tests
+  (`tests/test_diplo_contrast.py`); the moombahton guide carries it as `mix["contrast"]`.
+
+Full replay with those settings, whole track exported, 256k MP3 (`stem_diplo_vibe_v3.mp3`, 2:38),
+measured with the same script on v2 and v3's MP3s:
+
+| | Intro | Verse | Build | Drop | Break | Build 2 | Drop 2 | Outro |
+|---|---|---|---|---|---|---|---|---|
+| LUFS v2 / v3 | -15.1 / -16.8 | -12.8 / -14.8 | -15.9 / -16.5 | -11.0 / -11.0 | -14.7 / -14.7 | -15.8 / -15.8 | -10.9 / -10.9 | -15.3 / -15.3 |
+| 2-5 kHz | -16.3 / -16.3 | -15.6 / -16.4 | -10.1 / -10.0 | -15.5 / -15.3 | -15.4 / -15.3 | -10.0 / -9.9 | -15.4 / -15.2 | -12.2 / -12.2 |
+| 3-10 kHz | -9.1 / -8.7 | -12.6 / -12.5 | -9.2 / -9.1 | -13.4 / -13.3 | -11.5 / -11.5 | -9.1 / -9.1 | -13.3 / -13.3 | -10.3 / -10.3 |
+| True peak | -1.6 / -1.9 | -1.7 / -1.6 | -2.4 / -2.5 | -1.4 / -1.4 | -1.8 / -1.4 | -2.5 / -2.5 | -1.4 / -1.7 | -2.2 / -2.2 |
+
+- Drop 3.8 LU over the verse (v2 1.8), drop 2 3.9 LU. Drop loudness unchanged; the drops' 2-5 kHz
+  share moved +0.2 dB, about the run-to-run spread (the WAV exports above moved it 0.1 dB or less).
+- Whole track -12.7 LUFS (v2 -12.5), true peak -1.4 dBTP. The drops still hit at 0:46 and 1:51:
+  RMS -13 dB before, -29 dB in the half beat of silence, -9.8 dB on the one.
+- Nothing was listened to by ear.
