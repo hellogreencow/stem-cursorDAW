@@ -23,6 +23,16 @@ TOP_END = ("add_master_chain's air shelf is on by default (air_db 4 at 6 kHz): a
 #: Measured 2026-10-31 on stock Ardour 9.8 (LIVE_ARDOUR.md "Chop and stab top
 #: end"): shelves and an exciter on the Diplo replay's chop and stab tracks,
 #: drop exports. Too small in the whole drop to be a default; an opt-in.
+#: Measured 2026-11-03 on 9.8 (LIVE_ARDOUR.md): with the limiter driven 5 dB everywhere before
+#: the drop, the Diplo verse sat 1.8 LU under the drop; extra drive in the drop buys little once
+#: the limiter works, so the contrast comes from the verse.
+CONTRAST = ("make the drop land at least 3 LU over the verse by holding the verse back, not by "
+            "pushing the drop: automate the master limiter's Input Gain (add_master_chain's "
+            "x42-dpl) to about 2 dB of drive in the intro and verse, ramp it up through the build, "
+            "and drive the drop harder (about 10 dB); pull the verse's Music bus down 2 dB with "
+            "gain automation so the hook and chords grow into the drop. Measured: verse drive "
+            "5 -> 3 put the drop 3.0 LU over the verse, 2 plus Music -2 dB 3.8 LU, with the drop's "
+            "loudness, peak and 2-5 kHz unchanged")
 CHOP_TOP = ("optional, if the chop reads dull: add_effect ACE EQ on each chop track as a "
             "high shelf (Filter H 1, Frequency H 7000, Gain H 8, the other bands off). "
             "Measured on the Diplo drop: the chop's own 3-10 kHz +4.6 dB with its 2-5 kHz "
@@ -114,6 +124,7 @@ STYLES = {
                         "-1 dBTP; the breakdown 4-6 LU under the drop",
             "top_end": TOP_END,
             "chop_top": CHOP_TOP,
+            "contrast": CONTRAST,
         },
     },
     "french_house": {

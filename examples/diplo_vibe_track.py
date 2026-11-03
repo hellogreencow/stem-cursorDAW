@@ -43,6 +43,8 @@ def S(tool, **kw):
 BPM = 104
 PROG = "Gm | Eb | Bb | F"
 INTRO, VERSE, BUILD1, DROP1, BREAK, BUILD2, DROP2, OUTRO, END = 0, 32, 64, 80, 144, 176, 192, 256, 272
+# section contrast (2026-11-03): limiter drive (dB) before and in the drops, the verse's music bus
+PRE_DROP_DRIVE, DROP_DRIVE, VERSE_MUSIC_DB = 2.0, 10.2, -2.0
 
 # ---- the playbook
 g = S("get_style_guide", style="diplo")
@@ -206,7 +208,10 @@ for a, b in ((VERSE, BUILD1), (DROP1, BREAK), (DROP2, OUTRO)):
     S("add_sidechain_pump", track_id="808", kick_track_id="Drums", start_beat=a, end_beat=b, depth_db=3,
       release_beats=0.25)
 # a half beat of air before each drop
+# and the verse's music 2 dB down (VERSE_MUSIC_DB), so the hook and chords grow into the drop
 S("write_automation", track_id="Music", parameter="gain", points=[
+    {"beat": VERSE - 0.02, "value": 0}, {"beat": VERSE, "value": VERSE_MUSIC_DB},
+    {"beat": BUILD1 - 0.02, "value": VERSE_MUSIC_DB}, {"beat": BUILD1, "value": 0},
     {"beat": DROP1 - 0.52, "value": 0}, {"beat": DROP1 - 0.5, "value": -40}, {"beat": DROP1 - 0.02, "value": -40},
     {"beat": DROP1, "value": 0}, {"beat": DROP2 - 0.52, "value": 0}, {"beat": DROP2 - 0.5, "value": -40},
     {"beat": DROP2 - 0.02, "value": -40}, {"beat": DROP2, "value": 0}])
@@ -219,15 +224,19 @@ for t, db in zip(CHOPS, (-9, -7.5, -7.5, -12, -10)):
 for t in HEYS:
     S("set_track_gain", track_id=t, gain_db=-6)
 
-# the air shelf (on by default since 2026-10-24) and a -2.5 ceiling; the drops get
-# 1.2 dB more drive (10.2 in the drops) to keep them around -10.5 LUFS
+# the air shelf (on by default since 2026-10-24) and a -2.5 ceiling. Contrast (2026-11-03):
+# the drops get DROP_DRIVE dB of limiter drive, the intro and verse only PRE_DROP_DRIVE, and
+# the build ramps from there back up to 5. At 5 dB everywhere before the drop the verse sat
+# only 1.8 LU under the drop; measured on 9.8, drive 2 plus the verse's music 2 dB down puts
+# the verse 3.8 LU under while the drop keeps its loudness, top end and peak.
 S("add_master_chain", drive_db=4.0)
 S("write_automation", track_id="Master", parameter="plugin", plugin="x42-dpl - Digital Peak Limiter Stereo",
   plugin_parameter="Input Gain", points=[
-      {"beat": 0, "value": 5}, {"beat": DROP1 - 0.05, "value": 5}, {"beat": DROP1, "value": 10.2},
-      {"beat": BREAK - 0.05, "value": 10.2}, {"beat": BREAK, "value": 3.5}, {"beat": BUILD2, "value": 5},
-      {"beat": DROP2 - 0.05, "value": 5}, {"beat": DROP2, "value": 10.2}, {"beat": OUTRO - 0.05, "value": 10.2},
-      {"beat": OUTRO, "value": 5}])
+      {"beat": 0, "value": PRE_DROP_DRIVE}, {"beat": BUILD1, "value": PRE_DROP_DRIVE},
+      {"beat": DROP1 - 0.05, "value": 5}, {"beat": DROP1, "value": DROP_DRIVE},
+      {"beat": BREAK - 0.05, "value": DROP_DRIVE}, {"beat": BREAK, "value": 3.5}, {"beat": BUILD2, "value": 5},
+      {"beat": DROP2 - 0.05, "value": 5}, {"beat": DROP2, "value": DROP_DRIVE},
+      {"beat": OUTRO - 0.05, "value": DROP_DRIVE}, {"beat": OUTRO, "value": 5}])
 S("write_automation", track_id="Master", parameter="gain", points=[
     {"beat": END - 6, "value": 0}, {"beat": END, "value": -14}, {"beat": END + 2, "value": -90}])
 for name, beat in (("Intro", INTRO), ("Verse", VERSE), ("Build", BUILD1), ("Drop", DROP1),
