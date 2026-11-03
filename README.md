@@ -12,8 +12,8 @@ audio, headless; `LIVE_ARDOUR.md` has every run). Stem can make, arrange and
 mix a whole track through its tools: drums, chords from symbols, basslines,
 regions, automation, buses, sends, drive, compression, a master chain, a
 vocoder and vocal chops. Every tool is listed in [`TOOLS.md`](TOOLS.md).
-`examples/deep_house_track.py` and `examples/diplo_vibe_track.py` are two whole
-tracks as tool calls.
+`examples/deep_house_track.py`, `examples/diplo_vibe_track.py` and
+`examples/afro_house_track.py` are three whole tracks as tool calls.
 
 ## Setup
 
@@ -168,7 +168,8 @@ or pushed changes. `insert_bassline` takes the same symbols with `deep_house`,
 `offbeat`, `rolling`, `octave` and `sub` lines that stay off the kick. Sounds
 known to play an octave away from the written note (MDA JX10/DX10 basses,
 setBfree) are written shifted. `python -m stem.kits install` writes two
-electronic house kits for drumkv1 from `hydrogen-drumkits`.
+electronic house kits for drumkv1 from `hydrogen-drumkits`, plus an afro house kit
+with real djembes and dunun drums (Hydrogen's `circAfrique v4`).
 `examples/deep_house_track.py` is the whole proof track as tool calls.
 
 Tempo changes keep the music on its beats. `set_tempo` puts every volume and
@@ -313,7 +314,7 @@ export ACE_STEP_DIR=~/Desktop/ai-music-daw   # has models/ + acestep-env/
 ./venv/bin/python -m pytest tests/ -q
 ```
 
-982 tests pass and 7 skip (2026-11-03), from a fresh venv with only
+997 tests pass and 7 skip (2026-11-03), from a fresh venv with only
 `requirements.txt`. The bridge tests do not need Ardour: `tests/lua/mock_ardour.lua`
 provides the Ardour binding shapes and the suite executes the real
 `bridge_impl.lua` against it, one dispatch tick per call, under stock-Ardour-8,
@@ -339,7 +340,7 @@ stem/
   agent/     Claude tool-use loop
   services/  ACE-Step / Suno generation
   cli.py     minimal chat shell
-examples/    two whole tracks as tool calls, and a StemScript
+examples/    three whole tracks as tool calls, and a StemScript
 tests/       vertical-slice + validation tests
   lua/       mock Ardour environment for the bridge tests
 ```

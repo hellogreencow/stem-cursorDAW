@@ -2008,3 +2008,72 @@ measured with the same script on v2 and v3's MP3s:
 - Whole track -12.7 LUFS (v2 -12.5), true peak -1.4 dBTP. The drops still hit at 0:46 and 1:51:
   RMS -13 dB before, -29 dB in the half beat of silence, -9.8 dB on the one.
 - Nothing was listened to by ear.
+
+## Afro house, built live and screen-recorded (2026-11-03, stock 9.8)
+
+`examples/afro_house_track.py` is a Keinemusic-style afro / deep house track
+(121 bpm, F minor, 104 bars, 3:29). It is 91 tool calls with 0 errors on a fresh
+stock 9.8 session, the whole replay taking 157 s. It's inspired by that sound,
+not copied: Stem's own patterns, Hydrogen's GPL hand drums, and Stem's formant
+voice for the chant.
+
+**New parts:**
+- `afro_house`, `afro_house_minimal`, `afro_house_tribal` and `afro_house_break`
+  grooves (swing 57-58 on the 16ths, never the kick). The congas call on odd
+  bars, the bongos answer on even bars, toms turn bar 4 and run down in bar 8,
+  and the dunun bells sit on the GM agogo notes (67/68).
+- `afro_roll` bass: a sub that never starts on a beat.
+- **Stem Afro House Kit** (`stem.kits`): the electronic deep house kick, clap and
+  hats over Hydrogen's `circAfrique v4` kit. Its real djembes (tone, slap,
+  bass) are on the conga and bongo notes, the three dunun heads are the toms,
+  and their bells are on 56/67/68. Hydrogen has no afro house kit, but this
+  one has the hand drums the genre is made of.
+- Mallet role: MDA DX10 "Log Drum". In the solo export's spectrum the written
+  notes are the strongest pitches, with a body an octave under them, so no
+  sounding offset is needed.
+- Afro house playbook (`get_style_guide("afro house")`, also "keinemusic",
+  "organic house"): roles, groove names, the breakdown rule (chant + pad +
+  shaker), shared reverb and delay sends, and builds without a drop.
+- `transport_play from_beat`: until now playback always restarted at 0, so an
+  agent could not play the section it had just made. It now locates and then
+  rolls from there.
+
+**Balance:** each part was exported solo over bars 81-88 of a first run. The
+first mix had the pad 3 LU over the kick and the log drum 14 LU under it. The
+gains in the replay come from those numbers. A second thing the first run
+caught: `set_track_gain` on the Pad and the Riser was refused (their faders
+follow automation), so the Pad's level now lives in its gain curve.
+
+**Measured from the mp3** (`ebur128`; band levels are dB of each section's
+total):
+
+| Section | Beats | LUFS | true peak | sub <120 Hz | side/mid <150 Hz |
+|---|---|---|---|---|---|
+| Intro | 0-64 | -15.4 | -2.4 | -1.4 | -34.8 |
+| Groove | 64-128 | -13.6 | -2.3 | -2.5 | -31.6 |
+| Groove 2 (chant) | 128-192 | -13.1 | -2.1 | -3.1 | -30.4 |
+| Breakdown | 192-256 | -16.8 | -3.3 | -25.8 | -17.7 |
+| Build | 256-288 | -17.4 | -2.3 | -20.6 | -17.8 |
+| Peak | 288-384 | -12.9 | -2.1 | -3.3 | -32.8 |
+| Outro | 384-416 | -17.3 | -2.5 | -0.5 | -44.5 |
+
+- The whole track is -14.3 LUFS, with a true peak of -2.1 dBTP.
+- The breakdown sits 3.7 LU under the second groove, and the peak is the
+  loudest section.
+- Where the sub plays, the lows are mono. In the breakdown and the build there
+  is no sub, so the side/mid ratio there measures the pad and the reverb.
+
+**Screen recording:** Ardour's GUI ran on Xvfb at 1920x1080 and was recorded by
+ffmpeg x11grab at 6 fps inside the chroot, while the replay drove it.
+- **Camera work, outside Stem:**
+  - `Editor/fit_all_tracks` and `zoom-to-session` after each call that adds
+    regions;
+  - `Common/show-mixer` from the first `add_send` to the send automation, and
+    again for the master chain.
+- **Gotchas:**
+  - `xwd` isn't installed in the chroot, so use x11grab for stills too.
+  - Without a window manager, `xdotool windowsize` is how to fill the screen.
+  - Instrument plugin windows still open when a track is created, even with
+    `open_gui_after_adding_plugin` off; `xdotool windowunmap` hides them.
+  - Stopping ffmpeg with SIGINT through sudo left the mkv unfinalized, with its
+    last ~15 s lost. Record the playback clip separately with `-t`.
