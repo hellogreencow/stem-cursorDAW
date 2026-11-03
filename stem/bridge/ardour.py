@@ -693,8 +693,9 @@ class ArdourBridge(Bridge):
         return self._resample_audio(file_path, target)
 
     # ---- transport ----
-    def transport_play(self) -> None:
-        self._call("transport_play")
+    def transport_play(self, from_start: bool = True) -> None:
+        # from_start=False rolls from where the playhead is (after locate)
+        self._call("transport_play", {} if from_start else {"from_start": False})
 
     def transport_stop(self) -> None:
         self._call("transport_stop")

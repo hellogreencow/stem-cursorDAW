@@ -28,7 +28,7 @@ Every tool the agent can call, by area. Tools that change the session say what c
 - `set_tempo`: Set session tempo in BPM (undoable).
 - `set_track_gain`: Set track gain in dB (undoable).
 - `set_track_mute`: Mute or unmute a track (undoable).
-- `transport_play`: Start playback.
+- `transport_play`: Start playback: from the session start, or from_beat (play the drop, the breakdown, any section).
 - `transport_stop`: Stop playback.
 - `undo`: Undo a previous action by action_id (or the last one) AND check it worked: Stem re-reads the session and reports whether it really came back to the state before that action.
 

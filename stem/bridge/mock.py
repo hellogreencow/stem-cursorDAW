@@ -1229,7 +1229,10 @@ class MockBridge(Bridge):
                 "parameter": name, "previous": before, "value": float(value)}
 
     # ---- transport ----
-    def transport_play(self) -> None:
+    def transport_play(self, from_start: bool = True) -> None:
+        # mirrors handlers.transport_play: LocateRoll to 0 unless from_start=False
+        if from_start:
+            self.playhead = 0.0
         self.playing = True
 
     def transport_stop(self) -> None:

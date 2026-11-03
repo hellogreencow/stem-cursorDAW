@@ -648,10 +648,30 @@ def add_marker(args, ctx):
 
 # ============ TRANSPORT ============
 
-@registry.register("transport_play", "Start playback.", Empty)
+class TransportPlay(BaseModel):
+    from_beat: Optional[float] = Field(
+        None, ge=0,
+        description="Start playback here (a session beat, e.g. 288 for the peak) "
+                    "instead of from the session start. Leave empty to play from the "
+                    "start, as before.")
+
+
+@registry.register("transport_play",
+                   "Start playback: from the session start, or from_beat (play the "
+                   "drop, the breakdown, any section).", TransportPlay)
 def transport_play(args, ctx):
-    ctx.bridge.transport_play()
-    return {"playing": True}
+    # 2026-11-03: playback always restarted at 0 (the bridge's LocateRoll), so
+    # an agent could not play the section it had just made. from_beat locates
+    # first and then rolls from there.
+    if args.from_beat is None:
+        ctx.bridge.transport_play()
+        return {"playing": True}
+    tempo = ctx.bridge.get_session_overview().tempo or 120.0
+    seconds = args.from_beat * 60.0 / tempo
+    ctx.bridge.locate(seconds)
+    ctx.bridge.transport_play(from_start=False)
+    return {"playing": True, "from_beat": args.from_beat,
+            "from_seconds": round(seconds, 3)}
 
 
 @registry.register("transport_stop", "Stop playback.", Empty)
