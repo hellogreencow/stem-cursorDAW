@@ -931,6 +931,10 @@ end
 -- list_instruments hid it and the Stem house kits with it.
 local KNOWN_INSTRUMENT_URIS = {
     ["http://drumkv1.sourceforge.net/lv2"] = true,
+    -- Surge XT 1.3.4's LV2 (JUCE) is an lv2:InstrumentPlugin with a MIDI in,
+    -- but Ardour 9.8 lists it as category "Plugin" and is_instrument() is
+    -- false (checked 2026-11-04), so it is named here
+    ["https://surge-synthesizer.github.io/lv2/surge-xt"] = true,
 }
 
 local function info_is_instrument (info)

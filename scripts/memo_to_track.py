@@ -23,6 +23,35 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
 
+def calibrate(ctx, r, a, registry, A, D=None):
+    """Set the limiter ceiling, render the first drop, move the drop's drive
+    so it measures --drop-lufs, and say what was measured."""
+    from stem import ideas
+    lim = ideas.HIT_LIMITER
+    out = {}
+    if a.ceiling is not None:
+        registry.execute("set_plugin_parameter", {"track_id": "Master", "plugin": lim,
+                                                  "parameter": "Threshold", "value": a.ceiling}, ctx)
+        out["ceiling"] = a.ceiling
+    if a.drop_lufs is None:
+        return out
+    # D: the drive the session has now (default: what build_hit wrote)
+    D = dict(D or (ideas.HIT_DRIVE_SURGE if r.get("sound") == "surge" else ideas.HIT_DRIVE))
+    for k in range(2):
+        rr = ctx.bridge.render_audio(ideas.H_DROP, ideas.H_BREAK, a.render_dir, f"drop_cal{k}")
+        x, sr = A.load(a.host_prefix + rr["file"])
+        got = A.integrated_lufs(x, sr)
+        out.setdefault("measured", []).append({"drive": D["drop"], "drop_lufs": round(got, 2)})
+        if abs(got - a.drop_lufs) < 0.4:
+            break
+        D = ideas.drive_for_lufs(D, got, a.drop_lufs)
+        registry.execute("write_automation", {"track_id": "Master", "parameter": "plugin", "plugin": lim,
+                                              "plugin_parameter": "Input Gain",
+                                              "points": ideas.hit_drive_points(D)}, ctx)
+    out["drive"] = D
+    return out
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("memo")
@@ -37,6 +66,16 @@ def main(argv=None):
     ap.add_argument("--phrase", default=None, help="hit: the 1-3 words Stem sings (default 'come a-live')")
     ap.add_argument("--auto-mix", action="store_true",
                     help="hit: let auto_mix listen to the first drop and fix the balance before the render")
+    ap.add_argument("--sound", choices=["auto", "surge", "stock"], default="auto",
+                    help="hit: Surge XT + Stem's synthesized kit (surge) or the stock synths")
+    ap.add_argument("--vocal", choices=["auto", "chops", "robot", "none"], default="auto",
+                    help="hit: your memo's syllables tuned to the hook (chops), Stem's formant voice, or none")
+    ap.add_argument("--reference", default=None,
+                    help="hit + --auto-mix: match the drop's tonal balance to a target (e.g. house_drop)")
+    ap.add_argument("--drop-lufs", type=float, default=None,
+                    help="hit: render the first drop, then move the limiter drive so it measures this "
+                         "(e.g. -9.5), before the final render")
+    ap.add_argument("--ceiling", type=float, default=None, help="hit: the master limiter's ceiling (dB)")
     ap.add_argument("--render-dir", default=os.path.expanduser("~/.stem/renders"))
     ap.add_argument("--host-prefix", default="")
     a = ap.parse_args(argv)
@@ -61,6 +100,7 @@ def main(argv=None):
         kw["structure"] = "hit"
         if a.phrase:
             kw["phrase"] = a.phrase
+        kw["sound"], kw["vocal"] = a.sound, a.vocal
     ctx = ToolContext(bridge=ArdourBridge(rpc_timeout=60))
     r = registry.execute("track_from_idea", kw, ctx)
     if r.get("error") or r.get("errors"):
@@ -68,11 +108,18 @@ def main(argv=None):
         return 1
     mixed = None
     if a.auto_mix and a.structure == "hit":
-        roles = {"Drums": "kick", "Bass": "bass", "Lead": "lead", "Vocal": "vocal", "Stabs": "keys",
+        roles = {"Drums": "kick", "Bass": "bass", "Lead": "lead", "Stabs": "keys",
                  "Pad": "pad", "Beatbox": "perc"}
-        mixed = registry.execute("auto_mix", {"start_beat": 80, "end_beat": 144, "tracks": list(roles),
-                                              "roles": roles, "style": "hit", "max_rounds": 3,
-                                              "song_end_beat": r["end_beat"]}, ctx)
+        for v in (r.get("vocal_tracks") or ["Vocal"])[:1]:
+            roles[v] = "vocal"
+        am = {"start_beat": 80, "end_beat": 144, "tracks": list(roles), "roles": roles, "style": "hit",
+              "max_rounds": 3, "song_end_beat": r["end_beat"]}
+        if a.reference:
+            am["reference"] = a.reference
+        mixed = registry.execute("auto_mix", am, ctx)
+    drive = None
+    if a.structure == "hit" and (a.drop_lufs is not None or a.ceiling is not None):
+        drive = calibrate(ctx, r, a, registry, A)
     registry.execute("save_session", {}, ctx)
     end = r["end_beat"] + 6
     rr = ctx.bridge.render_audio(0, end, a.render_dir, "memo_to_track")
@@ -82,7 +129,8 @@ def main(argv=None):
     x, sr = A.load(wav)
     print(json.dumps({"out": a.out, "mode": mode, "calls": r["calls"], "sections": r["sections"],
                       "structure": a.structure,
-                      "auto_mix": mixed and {k: mixed.get(k) for k in ("score_before", "score_after", "stopped")},
+                      "auto_mix": mixed and {k: mixed.get(k) for k in ("score_before", "score_after", "stopped", "tonal")},
+                      "drive": drive, "sound": r.get("sound"), "vocal": r.get("vocal"),
                       "lufs": round(A.integrated_lufs(x, sr), 1), "true_peak_db": round(A.true_peak_db(x, sr), 2),
                       "groove": r.get("groove") and {k: r["groove"].get(k) for k in ("tempo", "counts", "motif")}},
                      indent=1, default=str))

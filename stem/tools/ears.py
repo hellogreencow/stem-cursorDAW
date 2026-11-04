@@ -483,6 +483,13 @@ class AutoMixArgs(BaseModel):
     song_end_beat: Optional[float] = Field(default=None, description=(
         "Where a sidechain pump added as a fix stops (default: the last "
         "marker or end_beat, whichever is later)"))
+    reference: Optional[str] = Field(default=None, description=(
+        "After the balance rounds, match the mix's tonal balance to a reference "
+        "target (e.g. 'house_drop': the measured drop of released house records, "
+        "stem/data/tonal_targets) with a mastering EQ on the master, kept only "
+        "when the measured distance to the reference drops"))
+    tonal_amount: float = Field(default=0.7, ge=0.1, le=1.0,
+                                description="How much of the measured tonal gap one EQ pass closes")
 
     @model_validator(mode="after")
     def _order(self):
@@ -557,6 +564,12 @@ def do_auto_mix(ctx, a: AutoMixArgs, on_round=None) -> dict:
         if not acts:
             stopped = "nothing left that Stem can fix"
             break
+    tonal = None
+    if a.reference:
+        tonal = tonal_match(ctx, a, last_report["files"].get("mix"))
+        all_actions += tonal.pop("_actions", [])
+        if on_round:
+            on_round({"event": "tonal", "result": tonal})
     before, after = first_report["numbers"], last_report["numbers"]
     out = {
         "range_beats": [a.start_beat, a.end_beat], "range_mmss": first_report["range_mmss"],
@@ -567,6 +580,8 @@ def do_auto_mix(ctx, a: AutoMixArgs, on_round=None) -> dict:
         "critique_after": last_report["critique"],
         "files": {"before": first_report["files"].get("mix"), "after": last_report["files"].get("mix")},
     }
+    if tonal is not None:
+        out["tonal"] = tonal
     if all_actions:
         out["action_id"] = all_actions[0]
         out["action_ids"] = all_actions
@@ -574,6 +589,85 @@ def do_auto_mix(ctx, a: AutoMixArgs, on_round=None) -> dict:
                        "note": "undo this action_id to take back every change auto_mix made"}
     else:
         out["noop"] = True
+    return out
+
+
+def _master_order(ctx):
+    """(index of the ACE EQ, index of the limiter) on the master, None when absent."""
+    eq = lim = None
+    for p in ctx.bridge.get_plugins("Master").get("plugins") or []:
+        if eq is None and (p.get("id") == EQ_ID or p.get("name") == "ACE EQ"):
+            eq = p.get("index")
+        if lim is None and any(n in (p.get("name") or "") for n in LIMITER_NAMES):
+            lim = p.get("index")
+    return eq, lim
+
+
+def tonal_match(ctx, a, mix_file=None) -> dict:
+    """Match the master's tonal balance to a reference target with the
+    master's ACE EQ (it must sit before the limiter: build_hit puts a flat
+    one there). Measure → EQ → render → measure; the EQ is taken back when
+    the distance did not drop."""
+    from stem.ears import reference as R
+    try:
+        target = R.load_target(a.reference)
+    except (OSError, ValueError) as e:
+        return {"error": f"no reference target {a.reference!r}: {e}", "_actions": []}
+    d = render_dir(None)
+    if not mix_file:
+        mix_file = ctx.bridge.render_audio(a.start_beat, a.end_beat, str(d), "tonal_before")["file"]
+    x, sr = A.load(mix_file)
+    p0 = R.profile(x, sr, window=(0, x.shape[0] / sr))
+    d0 = R.distance(p0, target)
+    current = {}
+    idx0 = _eq_on(ctx, "Master")
+    if idx0 is not None:                      # what the EQ already does, so a pass refines it
+        prm = _params(ctx, "Master", idx0)
+        for kind, f, _r in R.TONAL_EQ:
+            s = eq_section_for(prm, EqBand(kind={"lowshelf": "low_shelf", "highshelf": "high_shelf"}.get(kind, "bell"),
+                                           freq_hz=f, gain_db=0))
+            on = (prm.get(f"Filter {s}") or 0) >= 0.5
+            near = s in "LH" or abs(math.log2(f / (prm.get(f"Frequency {s}") or f))) <= 1 / 3
+            if on and near and prm.get(f"Gain {s}") is not None:
+                current[f] = float(prm[f"Gain {s}"])
+    moves = R.tonal_eq(p0, target, amount=a.tonal_amount, current=current)
+    out = {"target": target.get("name", a.reference), "target_n": target.get("n"),
+           "before": {k: d0[k] for k in ("tonal_db", "outside_db", "lufs_gap", "crest_gap")},
+           "bands_before": d0["bands"], "moves": moves, "_actions": []}
+    if not moves:
+        out["note"] = "already within 1 dB of the reference in every EQ region"
+        return out
+    eq, lim = _master_order(ctx)
+    if eq is not None and lim is not None and eq > lim:
+        out["note"] = "the master's EQ sits after the limiter; tonal match skipped (it would raise peaks)"
+        return out
+    kinds = {"lowshelf": "low_shelf", "highshelf": "high_shelf", "bell": "bell"}
+    bands = [EqBand(kind=kinds[m["kind"]], freq_hz=m["freq"], gain_db=m["gain_db"], bandwidth_oct=1.3)
+             for m in moves]
+    r = add_eq(AddEqArgs(track_id="Master", bands=bands), ctx)
+    acts = _ids(r)
+    if r.get("error"):
+        out["error"] = r["error"]
+        out["_actions"] = acts
+        return out
+    eq2, lim2 = _master_order(ctx)
+    if lim2 is not None and eq2 is not None and eq2 > lim2:
+        ctx.bridge.undo(acts[0])
+        out["note"] = "no EQ before the limiter: the new one went after it, taken back"
+        return out
+    x2, sr2 = A.load(ctx.bridge.render_audio(a.start_beat, a.end_beat, str(d), "tonal_after")["file"])
+    p1 = R.profile(x2, sr2, window=(0, x2.shape[0] / sr2))
+    d1 = R.distance(p1, target)
+    out["after"] = {k: d1[k] for k in ("tonal_db", "outside_db", "lufs_gap", "crest_gap")}
+    out["bands_after"] = d1["bands"]
+    if d1["tonal_db"] >= d0["tonal_db"]:
+        if acts:
+            ctx.bridge.undo(acts[0])
+        out["kept"] = False
+        out["note"] = "the EQ did not bring the mix closer to the reference; taken back"
+        return out
+    out["kept"] = True
+    out["_actions"] = acts
     return out
 
 

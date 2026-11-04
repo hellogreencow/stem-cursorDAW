@@ -2140,3 +2140,41 @@ Per section (LUFS, from the 256k mp3): intro -15.6, verse -16.1, build -14.4, dr
 breakdown -12.3, build 2 -14.2, drop 2 -10.2, outro -15.1; whole -12.1, true peak -1.7 dBTP.
 Limiter drive 2 dB before the drops, 12 in them (13 measured +0.06 LU only: at a -2.5 ceiling
 the drop is fully limited, so louder needs a higher ceiling, which the mp3 overshoot rules out).
+
+
+## Surge XT, the Punch House Kit and reference ears (2026-11-04, Ardour 9.8)
+
+Surge XT 1.3.4 from the official release .deb (GPL-3) in the 9.8 chroot: its LV2 (JUCE)
+loads headless under Xvfb. Ardour lists it as category "Plugin" with is_instrument() false,
+so the bridge names its URI in KNOWN_INSTRUMENT_URIS. The LV2 exposes one preset
+(Program 0), so `python -m stem.surge install` writes LV2 presets with the factory patch as
+the state (`<uri>:StateString`, JUCE base64 of the .fxp's patch chunk). Role audition
+(same 8-note phrase / chord per role, solo export; centroid, band shares, RMS):
+
+| role | pick | why (measured) |
+|---|---|---|
+| pluck lead | Nice Pluck 3 | centroid 2.2 kHz, 2-6 kHz -4 dB of total: the most presence |
+| stabs | Smooth Stabs | short; little under 150 Hz (-25 dB) |
+| pad | MKS-70 Warm Pad | widest (side -9.6 dB), warm |
+| bass | Rubber Bass | body + mid bite (-20 dB at 0.5-2 kHz); ~14 dB hotter than the rest |
+| keys | DX EP | most of it at 0.5-2 kHz |
+
+Surge patches peak hot (up to +9.5 dBFS on a phrase); the faders start low
+(ideas.HIT_GAINS_SURGE) and auto_mix finishes them. Memory: ~28 Surge instances plus
+Ardour left ~1.4 GB free on the 3.9 GB box; the hit uses 6.
+
+Drums (stem/drumsynth.py, measured on the one-shots): the punch kick has a click_db
+(share of the first 15 ms above 2 kHz) of -23 dB vs -51 for EE_Kick_Hard_1, attack
+1.0 vs 2.3 ms, 4.5 dB more RMS at the same peak; the clap is 3 bursts 10-11 ms apart
+plus a 110 ms tail and a 300 ms room.
+
+Reference target: the loudest 30 s of 10 CC-licensed house releases (Monofonicos netlabel
+on the Internet Archive, 2014-2021): -9.9 LUFS (-12.6..-7.3), crest 10.9 dB, low side
+-24.8 dB. Distance = RMS dB gap of the 1/3-octave curve (relative to total) over
+40 Hz-16 kHz. Oli's hit v1 → v2 (mp3s, loudest 30 s): 7.31 → 5.25 dB; drop 1: 6.42 → 3.97.
+v2 is still +5..9 dB bright at 1-4 kHz and 8-16 kHz: the master EQ is capped at -9 dB per
+region, and auto_mix's hit balance keeps pushing the lead up (a third pass with
+source EQs measured 5.48, i.e. no better). The reference mp3s roll off above ~16 kHz,
+which inflates the top-band gap. The limiter (ceiling -1.8, drop drive 11.9 dB) reaches
+-9.8/-9.5 LUFS in the drops with -1.5 dBTP after the 256k mp3; louder than ~-10.3 at a
+-2.5 ceiling was not reachable (0.2 LU per 1.7 dB drive: the limiter was saturated).

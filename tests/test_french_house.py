@@ -313,9 +313,12 @@ def test_synth_fx_writes_crash_reverse_crash_and_impact(tmp_path):
     for p in paths:
         with wave.open(p) as w:
             assert w.getframerate() == 48000 and w.getnchannels() == 1
-            # the moombahton kit's short horn and toms are short one-shots
-            assert w.getnframes() > (48000 if os.path.basename(p) in (
-                "stem_impact.wav", "stem_noise_crash.wav", "stem_reverse_crash.wav") else 7000)
+            # the moombahton kit's short horn and toms are short one-shots;
+            # the Punch House Kit's closed hats are 120 ms
+            b = os.path.basename(p)
+            assert w.getnframes() > (48000 if b in (
+                "stem_impact.wav", "stem_noise_crash.wav", "stem_reverse_crash.wav")
+                else 5000 if b.startswith("stem_punch_hat") else 7000)
     with wave.open(os.path.join(str(tmp_path), "stem_reverse_crash.wav")) as w:
         assert abs(w.getnframes() / 48000 - 1.95) < 0.01
 

@@ -1,0 +1,227 @@
+{
+ "name": "house_drop",
+ "centres_hz": [
+  31.5,
+  40,
+  50,
+  63,
+  80,
+  100,
+  125,
+  160,
+  200,
+  250,
+  315,
+  400,
+  500,
+  630,
+  800,
+  1000,
+  1250,
+  1600,
+  2000,
+  2500,
+  3150,
+  4000,
+  5000,
+  6300,
+  8000,
+  10000,
+  12500,
+  16000
+ ],
+ "n": 10,
+ "mean_db": [
+  -30.5,
+  -20.25,
+  -10.26,
+  -7.87,
+  -8.97,
+  -12.4,
+  -15.22,
+  -14.7,
+  -15.23,
+  -17.39,
+  -17.66,
+  -20.01,
+  -23.7,
+  -22.67,
+  -23.65,
+  -24.26,
+  -23.8,
+  -24.8,
+  -26.16,
+  -27.97,
+  -29.76,
+  -29.97,
+  -30.28,
+  -29.25,
+  -29.6,
+  -30.37,
+  -33.55,
+  -39.07
+ ],
+ "std_db": [
+  9.77,
+  7.14,
+  6.77,
+  3.0,
+  4.29,
+  3.28,
+  4.32,
+  2.85,
+  3.58,
+  3.27,
+  6.91,
+  6.32,
+  3.9,
+  5.15,
+  5.42,
+  4.38,
+  3.32,
+  4.04,
+  5.17,
+  3.88,
+  4.32,
+  6.06,
+  7.07,
+  8.47,
+  7.91,
+  9.05,
+  9.44,
+  9.41
+ ],
+ "lufs": -9.94,
+ "lufs_range": [
+  -12.6,
+  -7.3
+ ],
+ "crest_db": 10.88,
+ "width_db": {
+  "low": -24.8,
+  "mid": -9.4,
+  "high": -8.1
+ },
+ "sources": [
+  {
+   "title": "MNF033 - AFM - Sometimes EP",
+   "creator": "AFM",
+   "file": "01_AFM_-_Kerfuffle.mp3",
+   "license": "https://creativecommons.org/licenses/by-sa/4.0/",
+   "url": "https://archive.org/download/MNF033_AFM--Sometimes_EP/01_AFM_-_Kerfuffle.mp3",
+   "window_s": [
+    119.0,
+    149.0
+   ],
+   "lufs": -10.11
+  },
+  {
+   "title": "MNF041 Callejas - P\u00e1ramo",
+   "creator": "Callejas",
+   "file": "01_Callejas_-_P\u00e1ramo_1.mp3",
+   "license": "https://creativecommons.org/licenses/by-sa/4.0/",
+   "url": "https://archive.org/download/MNF041_Callejas--Paramo/01_Callejas_-_P%C3%A1ramo_1.mp3",
+   "window_s": [
+    181.0,
+    211.0
+   ],
+   "lufs": -11.4
+  },
+  {
+   "title": "MNF025 DCM - Tunnel EP",
+   "creator": "DCM",
+   "file": "01_DCM_-_Tunnel.mp3",
+   "license": "http://creativecommons.org/licenses/by-sa/3.0/",
+   "url": "https://archive.org/download/MNF025_DCM--Tunnel_EP/01_DCM_-_Tunnel.mp3",
+   "window_s": [
+    191.0,
+    221.0
+   ],
+   "lufs": -8.53
+  },
+  {
+   "title": "MNF022 DCM - Elevaci\u00f3n",
+   "creator": "DCM",
+   "file": "01_DCM_-_Osc_3.mp3",
+   "license": "http://creativecommons.org/licenses/by-sa/3.0/",
+   "url": "https://archive.org/download/MNF022_DCM--Elevacion/01_DCM_-_Osc_3.mp3",
+   "window_s": [
+    131.0,
+    161.0
+   ],
+   "lufs": -12.57
+  },
+  {
+   "title": "MNF032 - Spirit Come First - 1993 Again EP",
+   "creator": "Spirit Come First",
+   "file": "01_Spirit_Come_First_-_Convection.mp3",
+   "license": "https://creativecommons.org/licenses/by-sa/4.0/",
+   "url": "https://archive.org/download/MNF032_Spirit_Come_First--1993_Again_EP/01_Spirit_Come_First_-_Convection.mp3",
+   "window_s": [
+    220.0,
+    250.0
+   ],
+   "lufs": -7.33
+  },
+  {
+   "title": "MNF036 Insanity Circle - Itinerario Nocturno",
+   "creator": "Insanity Circle",
+   "file": "01_Insanity_Circle_-_En_Camino.mp3",
+   "license": "https://creativecommons.org/licenses/by-sa/4.0/",
+   "url": "https://archive.org/download/MNF036_Insanity_Circle--Itinerario_Nocturno/01_Insanity_Circle_-_En_Camino.mp3",
+   "window_s": [
+    207.0,
+    237.0
+   ],
+   "lufs": -10.53
+  },
+  {
+   "title": "MNF024 Bobby Marleni - Defected Jamz Vol 2",
+   "creator": "MALA",
+   "file": "01_Bobby_Marleni_-_Dropin.mp3",
+   "license": "http://creativecommons.org/licenses/by-sa/3.0/",
+   "url": "https://archive.org/download/MNF024_Bobby_Marleni--Defected_Jamz_Vol_2/01_Bobby_Marleni_-_Dropin.mp3",
+   "window_s": [
+    121.0,
+    151.0
+   ],
+   "lufs": -7.33
+  },
+  {
+   "title": "MNF023 Dsum & Morris - Arium FL",
+   "creator": "Dsum",
+   "file": "01_Dsum_Morris_-_Solar.mp3",
+   "license": "http://creativecommons.org/licenses/by-sa/3.0/",
+   "url": "https://archive.org/download/MNF023_Dsum_Morris--Arium_FL/01_Dsum_Morris_-_Solar.mp3",
+   "window_s": [
+    364.0,
+    394.0
+   ],
+   "lufs": -11.07
+  },
+  {
+   "title": "MNF019 Velez - Monofonicos Collabs 01",
+   "creator": "Velez",
+   "file": "01_Velez_-_Sin_Titulo_Recomposed_by_Joed_Kleem.mp3",
+   "license": "http://creativecommons.org/licenses/by-sa/3.0/",
+   "url": "https://archive.org/download/MNF019_Velez--Monofonicos_Collabs_01/01_Velez_-_Sin_Titulo_Recomposed_by_Joed_Kleem.mp3",
+   "window_s": [
+    299.0,
+    329.0
+   ],
+   "lufs": -9.89
+  },
+  {
+   "title": "MNF020 Ruido Selecto - Secret Lab",
+   "creator": "Ruido Selecto",
+   "file": "01_Ruido_Selecto_-_Oculto.mp3",
+   "license": "http://creativecommons.org/licenses/by-sa/3.0/",
+   "url": "https://archive.org/download/MNF020_Ruido_Selecto--Secret_Lab/01_Ruido_Selecto_-_Oculto.mp3",
+   "window_s": [
+    235.0,
+    265.0
+   ],
+   "lufs": -10.66
+  }
+ ]
+}

@@ -314,8 +314,80 @@ ANSWER_DEGREES = [6, 6, 4, 2, 3, 1]
 HIT_PHRASE = "come a-live"          # Stem's own words, sung on the end of the call and the answer
 # limiter drive (dB): held back before the drops so the drops land >= 3 LU over the verse
 HIT_DRIVE = {"pre": 2.0, "build": 5.0, "drop": 12.0, "break": 3.5}
+#: the Surge sound (2026-11-04) is calibrated so the drop measures about
+#: -9.5 LUFS (the reference house drops average -9.9) with the limiter at -1.5
+HIT_DRIVE_SURGE = {"pre": 1.0, "build": 4.0, "drop": 9.0, "break": 2.5}
+#: the hit's instruments when sound="surge": Surge XT roles (stem/surge.py)
+#: and Stem's synthesized drum kit (stem/drumsynth.py)
+HIT_SURGE_ROLES = {"bass": "bass", "keys": "keys", "stabs": "stabs", "pad": "pad", "lead": "pluck_lead"}
+HIT_SURGE_KIT = "Stem Punch House Kit"
+#: starting faders for the Surge sound, from the role audition of
+#: 2026-11-04 (each patch's RMS on the same phrase; Rubber Bass ~14 dB hotter
+#: than the rest); auto_mix fine-tunes them by ear
+HIT_GAINS_SURGE = {"Drums": 0, "Beatbox": -8, "Hats": -10, "Bass": -11, "Keys": -5, "Stabs": -10,
+                   "Pad": -13, "Lead": 3, "Lead Hi": -6, "Vocal Chops": -2}
 MINOR = [0, 2, 3, 5, 7, 8, 10]
 MAJOR = [0, 2, 4, 5, 7, 9, 11]
+
+
+HIT_LIMITER = "x42-dpl - Digital Peak Limiter Stereo"
+
+
+#: tone EQs the Surge sound gets at the source (2026-11-04): against the
+#: reference house drops the first Surge render was 8-10 dB too bright at
+#: 2.5-4 kHz and 8-16 kHz; solo renders of drop 2 put the top on the groove's
+#: shaker samples (Beatbox, 2 dB under the whole mix's 8-16 kHz), the pluck
+#: lead and the chops (6-7 dB under the mix at 2.5-4 kHz)
+HIT_TONE_EQ = {
+    "Beatbox": [{"kind": "high_shelf", "freq_hz": 7000, "gain_db": -6}],
+    "Hats": [{"kind": "high_shelf", "freq_hz": 9000, "gain_db": -4}],
+    "Lead": [{"kind": "bell", "freq_hz": 3500, "gain_db": -3, "bandwidth_oct": 1.2},
+             {"kind": "high_shelf", "freq_hz": 9000, "gain_db": -3}],
+    "Vocal Chops": [{"kind": "bell", "freq_hz": 3000, "gain_db": -3, "bandwidth_oct": 1.5}],
+}
+
+
+def hit_drive_points(D: dict) -> list:
+    """The master limiter's drive (Input Gain, dB) over the hit: held back
+    before the drops, full in the drops, D = {"pre", "build", "drop", "break"}."""
+    return [{"beat": 0, "value": D["pre"]}, {"beat": H_BUILD, "value": D["pre"]},
+            {"beat": H_DROP - 0.05, "value": D["build"]}, {"beat": H_DROP, "value": D["drop"]},
+            {"beat": H_BREAK - 0.05, "value": D["drop"]}, {"beat": H_BREAK, "value": D["break"]},
+            {"beat": H_DROP2 - 0.05, "value": D["build"]}, {"beat": H_DROP2, "value": D["drop"]},
+            {"beat": H_OUTRO - 0.05, "value": D["drop"]}, {"beat": H_OUTRO, "value": D["build"]}]
+
+
+def drive_for_lufs(D: dict, measured_drop_lufs: float, target=-9.5, max_drop=16.0) -> dict:
+    """D with the drop's drive moved by the gap to the target loudness (a
+    limiter's output loudness moves ~0.6-0.8 dB per dB of drive once it is
+    working, so the move is the gap / 0.7, capped at max_drop)."""
+    gap = target - measured_drop_lufs
+    out = dict(D)
+    out["drop"] = round(min(max_drop, max(0.0, D["drop"] + gap / 0.7)), 2)
+    return out
+
+
+def surge_instruments(S) -> Optional[dict]:
+    """{role: {"instrument_id", "preset"}} for the hit with Surge XT and the
+    Punch House Kit, from list_instruments; None when Surge XT or Stem's
+    presets for it are not installed."""
+    from stem import surge as SG
+    from stem.kits import DRUMKV1_URI
+    inst = (S("list_instruments") or {}).get("instruments") or []
+    sx = next((e for e in inst if e.get("id") == SG.SURGE_URI), None)
+    if not sx:
+        return None
+    have = set(sx.get("presets") or [])
+    out = {}
+    for role, srole in HIT_SURGE_ROLES.items():
+        p = SG.pick(srole, have)
+        if not p:
+            return None
+        out[role] = {"instrument_id": p[0], "preset": p[1]}
+    kit = next((e for e in inst if e.get("id") == DRUMKV1_URI and HIT_SURGE_KIT in (e.get("presets") or [])), None)
+    if kit:
+        out["kit"] = {"instrument_id": DRUMKV1_URI, "preset": HIT_SURGE_KIT}
+    return out
 
 
 def hit_progression(tonic_pc: int, scale: str) -> str:
@@ -394,7 +466,8 @@ def hit_bass(tonic_pc: int, scale: str, start: float, until: float) -> list:
 
 def build_hit(execute: Callable, hook: Optional[list], tonic_pc: int, scale: str,
               groove: Optional[list] = None, bpm: float = 121.0, log: Optional[list] = None,
-              memo_clip: Optional[dict] = None, phrase: str = HIT_PHRASE) -> dict:
+              memo_clip: Optional[dict] = None, phrase: str = HIT_PHRASE, sound: str = "stock",
+              vocal: str = "robot", memo_path: Optional[str] = None) -> dict:
     """The hit (structure="hit"). execute(tool, **kw) -> result dict. groove:
     a sung groove's hits [{beat, part: cha|pon}]; hook: a hum's notes (used
     only for its rhythm when there is no groove)."""
@@ -420,17 +493,25 @@ def build_hit(execute: Callable, hook: Optional[list], tonic_pc: int, scale: str
          "bass": afro.get("bass"), "keys": house.get("keys") or afro.get("pad"),
          "stabs": popI.get("stabs") or afro.get("pad"), "pad": afro.get("pad"),
          "lead": popI.get("lead") or afro.get("mallet"), "riser": afro.get("riser") or popI.get("noise")}
+    surge = None
+    if sound in ("auto", "surge"):
+        surge = surge_instruments(S)
+        if surge is None and sound == "surge":
+            return {"error": "Surge XT with Stem's presets is not installed (python -m stem.surge install, "
+                             "then restart Ardour)", "calls": len(calls)}
+    if surge:
+        I.update(surge)
     missing = [k for k, v in I.items() if not v]
     if missing:
         return {"error": "the hit needs installed instruments for: " + ", ".join(missing), "calls": len(calls)}
     S("set_tempo", bpm=bpm)
-    tracks = [("Drums", "kit"), ("Beatbox", "groove_kit"), ("Hats", "groove_kit"), ("Bass", "bass"),
+    tracks = [("Drums", "kit"), ("Beatbox", "groove_kit"), ("Hats", "kit" if surge else "groove_kit"), ("Bass", "bass"),
               ("Keys", "keys"), ("Stabs", "stabs"), ("Pad", "pad"), ("Lead", "lead"),
               ("Lead Hi", "lead"), ("Riser", "riser")]
     for name, role in tracks:
         S("create_midi_track", name=name, instrument_id=I[role]["instrument_id"], preset=I[role]["preset"])
     lead_setup = (pop.get("sound_setup") or {}).get("lead")
-    if isinstance(lead_setup, dict) and I["lead"] is popI.get("lead"):
+    if isinstance(lead_setup, dict) and I["lead"] is popI.get("lead") and not surge:
         for t in ("Lead", "Lead Hi"):
             for p_, v_ in lead_setup.items():
                 S("set_plugin_parameter", track_id=t, plugin=0, parameter=p_, value=v_)
@@ -475,8 +556,10 @@ def build_hit(execute: Callable, hook: Optional[list], tonic_pc: int, scale: str
     S("insert_chords", track_id="Keys", chords=prog, rhythm="deep", repeat_to_bars=8, start_beat=H_OUTRO,
       velocity=76, low=53, high=75)
     for a in (H_DROP, H_DROP2):
+        # with the Surge sound the stabs sit under the lead (its lowest note is
+        # G4): v1's stabs up to G5 masked it at 1.1-1.4 kHz
         S("insert_chords", track_id="Stabs", chords=prog, rhythm="anthem", repeat_to_bars=16, start_beat=a,
-          velocity=96, low=55, high=79, gate=0.7)
+          velocity=96, low=51 if surge else 55, high=66 if surge else 79, gate=0.7)
     S("insert_chords", track_id="Pad", chords=prog, rhythm="sustain", repeat_to_bars=16, start_beat=H_DROP, velocity=80, low=48, high=72)
     S("insert_chords", track_id="Pad", chords=prog, rhythm="sustain", repeat_to_bars=8, start_beat=H_BREAK, velocity=84, low=48, high=72)
     S("insert_chords", track_id="Pad", chords=prog, rhythm="sustain", repeat_to_bars=16, start_beat=H_DROP2, velocity=82, low=48, high=72)
@@ -508,23 +591,36 @@ def build_hit(execute: Callable, hook: Optional[list], tonic_pc: int, scale: str
     k = len(syl)
     sung = sorted(hk[len(rhythm) - k:len(rhythm)] + hk[2 * len(rhythm) - k:], key=lambda n: n["beat"])
 
-    def vocal(a, z, shift=0, stretch=1.0):
+    def sung_notes(a, z, shift=0, stretch=1.0):
         out = []
         for n in loop(sung, a, z, 16):
             out.append({"beat": n["start_beat"], "beats": round(min(n["length_beats"] * stretch, 3.5), 3),
                         "pitch": n["pitch"] + shift})
         return out
-    S("render_vocal_chop", text=phrase, notes=vocal(H_DROP, H_BREAK), voice="female", layers=2,
-      gate=0.92, scoop=1.0, fall=-1.5, name="Vocal")
-    S("render_vocal_chop", text=phrase, notes=vocal(H_DROP, H_BREAK, -12), voice="male", layers=2,
-      gate=0.92, scoop=1.0, fall=-1.5, name="Vocal Double")
-    S("render_vocal_chop", text=phrase, notes=vocal(H_BREAK, H_BUILD2, stretch=1.4), voice="female", layers=1,
-      gate=0.95, scoop=1.0, fall=-1.0, name="Vocal Break")
-    S("render_vocal_chop", text=phrase, notes=vocal(H_DROP2, H_OUTRO), voice="female", layers=3,
-      gate=0.92, scoop=1.0, fall=-1.5, name="Vocal Drop 2")
-    S("render_vocal_chop", text=phrase, notes=vocal(H_DROP2, H_OUTRO, -12), voice="male", layers=2,
-      gate=0.92, scoop=1.0, fall=-1.5, name="Vocal Double 2")
-    vocals = ["Vocal", "Vocal Double", "Vocal Break", "Vocal Drop 2", "Vocal Double 2"]
+    vocals, sung_by = [], vocal
+    if vocal == "chops" and memo_path:
+        # his own voice: the memo's syllables tuned to the sung notes, in both
+        # drops and (stretched, quieter) in the break
+        ch = ([{"beat": n["beat"], "pitch": n["pitch"], "beats": n["beats"]} for n in sung_notes(H_DROP, H_BREAK)]
+              + [{"beat": n["beat"], "pitch": n["pitch"], "beats": n["beats"]} for n in sung_notes(H_BREAK, H_BUILD2, stretch=1.4)]
+              + [{"beat": n["beat"], "pitch": n["pitch"], "beats": n["beats"]} for n in sung_notes(H_DROP2, H_OUTRO)])
+        r = S("render_memo_chops", memo_path=memo_path, notes=ch, name="Vocal Chops", target_lufs=-17)
+        if isinstance(r, dict) and not r.get("error"):
+            vocals = [r.get("track_id") or "Vocal Chops"]
+        else:
+            sung_by = "none"
+    elif vocal == "robot":
+        S("render_vocal_chop", text=phrase, notes=sung_notes(H_DROP, H_BREAK), voice="female", layers=2,
+          gate=0.92, scoop=1.0, fall=-1.5, name="Vocal")
+        S("render_vocal_chop", text=phrase, notes=sung_notes(H_DROP, H_BREAK, -12), voice="male", layers=2,
+          gate=0.92, scoop=1.0, fall=-1.5, name="Vocal Double")
+        S("render_vocal_chop", text=phrase, notes=sung_notes(H_BREAK, H_BUILD2, stretch=1.4), voice="female", layers=1,
+          gate=0.95, scoop=1.0, fall=-1.0, name="Vocal Break")
+        S("render_vocal_chop", text=phrase, notes=sung_notes(H_DROP2, H_OUTRO), voice="female", layers=3,
+          gate=0.92, scoop=1.0, fall=-1.5, name="Vocal Drop 2")
+        S("render_vocal_chop", text=phrase, notes=sung_notes(H_DROP2, H_OUTRO, -12), voice="male", layers=2,
+          gate=0.92, scoop=1.0, fall=-1.5, name="Vocal Double 2")
+        vocals = ["Vocal", "Vocal Double", "Vocal Break", "Vocal Drop 2", "Vocal Double 2"]
 
     memo_tracks = []
     if memo_clip:
@@ -546,10 +642,14 @@ def build_hit(execute: Callable, hook: Optional[list], tonic_pc: int, scale: str
     S("add_effect", track_id="Delay", effect_id="urn:ardour:a-delay")
     for p_, v_ in {"Sync BPM": 1, "Divisor": 3, "Dotted": 1, "Dry/Wet": 100, "Feedback": 35, "LPF": 5000}.items():
         S("set_plugin_parameter", track_id="Delay", plugin="ACE Delay", parameter=p_, value=v_)
-    S("add_send", tracks=vocals, bus_id="Reverb", level_db=-10)
-    S("add_send", tracks=["Vocal Break"] + memo_tracks, bus_id="Reverb", level_db=-6)
+    if vocals:
+        S("add_send", tracks=vocals, bus_id="Reverb", level_db=-10)
+    wet = [v for v in vocals if v == "Vocal Break"] + memo_tracks
+    if wet:
+        S("add_send", tracks=wet, bus_id="Reverb", level_db=-6)
     S("add_send", tracks=["Lead", "Lead Hi", "Keys", "Pad"], bus_id="Reverb", level_db=-14)
-    S("add_send", tracks=["Lead", "Vocal", "Vocal Drop 2", "Vocal Break"], bus_id="Delay", level_db=-16)
+    S("add_send", tracks=["Lead"] + [v for v in vocals if v in ("Vocal", "Vocal Drop 2", "Vocal Break", "Vocal Chops")],
+      bus_id="Delay", level_db=-12 if surge else -16)
 
     # the music bus: chords and lead filtered as one through the builds
     S("create_bus", name="Music", tracks=["Keys", "Stabs", "Pad", "Lead", "Lead Hi"])
@@ -566,6 +666,9 @@ def build_hit(execute: Callable, hook: Optional[list], tonic_pc: int, scale: str
     gains = {"Drums": 0, "Beatbox": -6, "Hats": -12, "Bass": -2, "Keys": -7, "Stabs": -10, "Pad": -14,
              "Lead": 3, "Lead Hi": -6, "Vocal": -1, "Vocal Double": -7, "Vocal Break": -3,
              "Vocal Drop 2": -1, "Vocal Double 2": -7}
+    if surge:
+        gains = dict(HIT_GAINS_SURGE)
+    gains = {t: g for t, g in gains.items() if not t.startswith("Vocal") or t in vocals}
     for t in ["Music", "Bass", "Beatbox"]:
         base = gains.pop(t, 0)
         gap = [{"beat": 0, "value": base}]
@@ -580,21 +683,21 @@ def build_hit(execute: Callable, hook: Optional[list], tonic_pc: int, scale: str
     for a, b in ((H_DROP, H_BREAK), (H_DROP2, H_OUTRO)):
         S("add_sidechain_pump", track_id="Music", kick_track_id="Drums", start_beat=a, end_beat=b, depth_db=3, release_beats=0.5)
     S("set_plugin_parameter", track_id="Bass", plugin="Stereo Balance Control", parameter="Channel Assignment", value=4)
-    S("add_effect", track_id="Lead", effect_id="Calf Multi Chorus")
+    if not surge:              # Surge's patches carry their own chorus / delay
+        S("add_effect", track_id="Lead", effect_id="Calf Multi Chorus")
+    else:
+        for t, bands in HIT_TONE_EQ.items():
+            if t in ("Drums", "Beatbox", "Hats", "Lead") or t in vocals:
+                S("add_eq", track_id=t, bands=bands)
     S("add_compressor", track_id="Drums", character="punch")
 
     # balance: lead and vocal on top, kick and bass under them
     for t, db in gains.items():
         S("set_track_gain", track_id=t, gain_db=db)
-    D = HIT_DRIVE
+    D = HIT_DRIVE_SURGE if surge else HIT_DRIVE
     S("add_master_chain", drive_db=D["pre"])
-    S("write_automation", track_id="Master", parameter="plugin", plugin="x42-dpl - Digital Peak Limiter Stereo",
-      plugin_parameter="Input Gain", points=[
-          {"beat": 0, "value": D["pre"]}, {"beat": H_BUILD, "value": D["pre"]},
-          {"beat": H_DROP - 0.05, "value": D["build"]}, {"beat": H_DROP, "value": D["drop"]},
-          {"beat": H_BREAK - 0.05, "value": D["drop"]}, {"beat": H_BREAK, "value": D["break"]},
-          {"beat": H_DROP2 - 0.05, "value": D["build"]}, {"beat": H_DROP2, "value": D["drop"]},
-          {"beat": H_OUTRO - 0.05, "value": D["drop"]}, {"beat": H_OUTRO, "value": D["build"]}])
+    S("write_automation", track_id="Master", parameter="plugin", plugin=HIT_LIMITER,
+      plugin_parameter="Input Gain", points=hit_drive_points(D))
     S("write_automation", track_id="Master", parameter="gain", points=[
         {"beat": H_END - 12, "value": 0}, {"beat": H_END, "value": -14}, {"beat": H_END + 4, "value": -90}])
     for name, beat in HIT_SECTIONS:
@@ -608,6 +711,8 @@ def build_hit(execute: Callable, hook: Optional[list], tonic_pc: int, scale: str
             "first_action_id": first_action[0] if first_action else None,
             "hook_rhythm_beats": rhythm, "hook": [FLATS[n["pitch"] % 12] + str(n["pitch"] // 12 - 1) for n in hk],
             "phrase": phrase, "lead_notes": len(lead) + len(hi), "bass_notes": len(bass),
+            "sound": "surge" if surge else "stock", "vocal": sung_by, "vocal_tracks": vocals,
+            "instruments": {k: (v or {}).get("preset") for k, v in I.items()},
             "memo_tracks": memo_tracks,
             "sections": [{"name": n, "beat": b, "time": mmss(b)} for n, b in HIT_SECTIONS] +
                         [{"name": "End", "beat": H_END, "time": mmss(H_END)}],

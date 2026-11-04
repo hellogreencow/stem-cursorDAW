@@ -54,3 +54,29 @@ the next downbeat, as a two-bar call (scale degrees 5 5 3 5 b7 -> 8) and its ans
 C C Ab C Eb -> F, Eb Eb C Ab Bb -> G. The vocal sings the phrase on the last three
 notes of the call and of the answer. The ears critic has a "hit" balance (lead -2 LU
 and vocal -1.5 LU vs the kick, keys -7, pad -9) so auto_mix keeps them on top.
+
+## The hit's sound: Surge XT, a synthesized kit, his voice, reference ears (2026-11-04)
+
+Oli on v1 of the hit: "Your song sounds like shit, but it's still really cool." The
+writing stayed; the sources and the mix target changed.
+
+    sudo chroot /srv/c9 apt-get install -y ./surge-xt-linux-x64-1.3.4.deb   # official release .deb
+    python -m stem.surge install --dest ~/.lv2 --patches /usr/share/surge-xt/patches_factory
+    python -m stem.kits install                                              # adds the Punch House Kit
+    # restart Ardour, then:
+    python scripts/memo_to_track.py ~/oli_beatbox_nov4.m4a stem_oli_hit_v2.mp3 --structure hit \
+        --sound surge --vocal chops --auto-mix --reference house_drop --drop-lufs -9.5 --ceiling -1.8 \
+        --render-dir /home/user/ardtest/exp --host-prefix /srv/c9
+
+- `stem/surge.py`: Surge XT's LV2 has one preset, so Stem writes "Stem <role>: <patch>"
+  presets whose state is the factory patch (JUCE's StateString key, JUCE base64 of the
+  .fxp minus its 60-byte header). Checked live: 28 presets rendered the same phrase
+  with centroids from 46 Hz (Sub 1) to 3 kHz (Japanese Unison), so each loads its patch.
+  The bridge counts Surge as an instrument (Ardour 9.8 lists it as category "Plugin").
+- `stem/drumsynth.py` + "Stem Punch House Kit" (drumkv1): every drum synthesized by Stem.
+- `stem/ears/chops.py` + `render_memo_chops`: the memo's syllables ringing at the hook's
+  notes through a Karplus-Strong resonator; replaces the formant robot voice in the hit
+  (`vocal="robot"` keeps it).
+- `stem/ears/reference.py` + `auto_mix(reference="house_drop")`: the target and the
+  master tonal-match EQ (kept only when the distance drops). Sources and licences are
+  in `stem/data/tonal_targets/house_drop.json`.

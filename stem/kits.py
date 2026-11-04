@@ -138,6 +138,27 @@ KITS["Stem Moombahton Kit"] = {
     },
 }
 
+#: The hit's kit (2026-11-04): every drum synthesized by Stem itself
+#: (stem/drumsynth.py) for a modern house drop: a tuned kick with a real
+#: transient (click 28 dB more top in its first 15 ms than EE_Kick_Hard_1,
+#: attack 1.0 vs 2.3 ms, 4.5 dB more RMS at the same peak), a three-hand clap
+#: with a room tail, 808-style hats. Percussion as in the other kits.
+KITS["Stem Punch House Kit"] = {
+    "about": "modern house drop kit, synthesized by Stem: punchy tuned kick (Ab1) with a "
+             "click, layered clap with a room tail, crisp 808-style hats, snare for rolls",
+    "notes": {
+        **_PERC,
+        36: (SYNTH, "stem_punch_kick.wav", {}),
+        35: (SYNTH, "stem_punch_kick_low.wav", {}),
+        38: (SYNTH, "stem_punch_snare.wav", {}),
+        39: (SYNTH, "stem_punch_clap.wav", {}),
+        40: (SYNTH, "stem_punch_clap_wide.wav", {}),
+        42: (SYNTH, "stem_punch_hat.wav", HAT),
+        44: (SYNTH, "stem_punch_hat_soft.wav", HAT),
+        46: (SYNTH, "stem_punch_hat_open.wav", HAT),
+    },
+}
+
 #: Afro house (2026-11-03): the hand drums are Hydrogen's "circAfrique v4"
 #: kit (GPL, real West African djembes and the three dunun drums, recorded
 #: dry): djembe tone / slap / bass on the conga notes, a second djembe on the
@@ -364,6 +385,8 @@ def synth_fx(folder):
              "stem_air_horn_short.wav": _air_horn(0.16)}
     for note, hz in TOM_TUNING.items():
         files[f"stem_tom_{note}.wav"] = _tom(hz, seed=note)
+    from stem import drumsynth
+    files.update({fn: list(y) for fn, y in drumsynth.kit().items()})
     out = []
     for fn, data in files.items():
         p = os.path.join(folder, fn)

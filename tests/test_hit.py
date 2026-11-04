@@ -132,7 +132,8 @@ def test_track_from_idea_structure_hit(monkeypatch, groove_memo):
     calls = []
     monkeypatch.setattr(TH, "_x", lambda ctx: _fake(calls))
     r = registry.execute("track_from_idea", {"groove_path": groove_memo, "structure": "hit",
-                                             "phrase": "hold on"}, ToolContext(bridge=MockBridge()))
+                                             "phrase": "hold on", "vocal": "robot"},
+                         ToolContext(bridge=MockBridge()))
     assert not r.get("error") and not r["errors"], r
     assert r["structure"] == "hit" and r["progression"] == "Fm7 | Dbmaj7 | Abmaj7 | Eb"
     assert {kw["text"] for t, kw in calls if t == "render_vocal_chop"} == {"hold on"}

@@ -215,6 +215,53 @@ def import_audio_clip(args, ctx):
     return out
 
 
+class MemoChopsArgs(BaseModel):
+    memo_path: str = Field(description="The voice memo whose syllables are chopped")
+    notes: list = Field(min_length=1, description="[{beat, pitch (MIDI), beats}] the chops sing, in song beats")
+    name: str = Field(default="Vocal Chops", min_length=1, max_length=40)
+    target_lufs: float = Field(default=-17.0, ge=-40, le=-6)
+    highpass_hz: float = Field(default=180.0, ge=0, le=1000)
+
+
+@registry.register(
+    "render_memo_chops",
+    "Vocal chops from a real voice memo, tuned to a melody: each note gets "
+    "one of the memo's syllables (long notes the low/vowel ones, short notes "
+    "the bright ones) ringing at the note's pitch through a tuned resonator, "
+    "a few ms wider on the right; written as one audio track from beat 0. "
+    "Turns a beatboxed or whispered memo into a human vocal hook. Undoable.",
+    MemoChopsArgs, mutates=True)
+def render_memo_chops(args, ctx):
+    import tempfile
+    from ..ears import chops as CH
+    from ..voice import write_wav_stereo
+    if not os.path.isfile(args.memo_path):
+        return {"error": f"no such file: {args.memo_path}"}
+    try:
+        notes = [{"beat": float(n["beat"]), "pitch": int(n["pitch"]), "beats": float(n["beats"])}
+                 for n in args.notes]
+    except (KeyError, TypeError, ValueError) as e:
+        return {"error": f"notes need beat, pitch and beats: {e}"}
+    bpm = float(ctx.bridge.get_session_overview().tempo or 120.0)
+    try:
+        y = H.load_audio(args.memo_path, CH.SR)
+        hits = H.transcribe_vocal_perc(y, CH.SR)
+    except Exception as e:
+        return {"error": f"could not read {args.memo_path}: {e}"}
+    if not hits:
+        return {"error": "no syllables found in the memo"}
+    audio, info = CH.render(y, hits, notes, bpm)
+    d = tempfile.mkdtemp(prefix="stem_chops_")
+    path = os.path.join(d, "chops.wav")
+    write_wav_stereo(path, audio.astype("float32"), CH.SR)
+    r = registry.execute("import_audio_clip", {"path": path, "start_s": 0.0, "align_s": 0.0, "beat": 0.0,
+                                               "target_lufs": args.target_lufs, "highpass_hz": args.highpass_hz,
+                                               "name": args.name}, ctx)
+    if isinstance(r, dict) and r.get("error"):
+        return r
+    return {**r, **info, "memo_syllables": len(hits)}
+
+
 class TrackFromIdeaArgs(BaseModel):
     hum_path: Optional[str] = Field(default=None, description="A voice memo of the hook, hummed or sung")
     groove_path: Optional[str] = Field(default=None, description=(
@@ -240,6 +287,14 @@ class TrackFromIdeaArgs(BaseModel):
     phrase: Optional[str] = Field(default=None, max_length=40, description=(
         "structure=hit: the 1-3 word phrase Stem sings on the hook (default 'come a-live'; "
         "a hyphen splits a word into syllables)"))
+    sound: Literal["auto", "surge", "stock"] = Field(default="auto", description=(
+        "structure=hit: the instruments. surge: Surge XT factory patches picked by role "
+        "(stem/surge.py) and Stem's synthesized Punch House Kit; stock: the MDA/Calf/Zyn "
+        "instruments; auto: surge when its Stem presets are installed"))
+    vocal: Literal["auto", "chops", "robot", "none"] = Field(default="auto", description=(
+        "structure=hit: what sings the hook. chops: your memo's syllables tuned to it "
+        "(render_memo_chops); robot: Stem's formant voice; none: the lead carries it; auto: "
+        "chops when there is a memo"))
 
 
 @registry.register(
@@ -285,8 +340,10 @@ def track_from_idea(args, ctx):
     bpm = args.bpm or 121.0
     log = []
     if args.structure == "hit":
+        vocal = args.vocal if args.vocal != "auto" else "chops"
         res = ideas.build_hit(_x(ctx), a["notes"], tonic, k["scale"], None, bpm, log,
-                              phrase=args.phrase or ideas.HIT_PHRASE)
+                              phrase=args.phrase or ideas.HIT_PHRASE, sound=args.sound, vocal=vocal,
+                              memo_path=args.hum_path)
     else:
         res = ideas.build_afro_house(_x(ctx), a["notes"], tonic, k["scale"], drums, bpm, log)
     if res.get("error"):
@@ -329,8 +386,10 @@ def _track_from_groove(args, ctx):
     if args.structure == "hit":
         if clip:
             clip["target_lufs"] = -16.0
+        vocal = args.vocal if args.vocal != "auto" else ("chops" if args.use_memo_audio else "robot")
         res = ideas.build_hit(_x(ctx), hook, tonic, scale, groove=drums, bpm=bpm, log=log, memo_clip=clip,
-                              phrase=args.phrase or ideas.HIT_PHRASE)
+                              phrase=args.phrase or ideas.HIT_PHRASE, sound=args.sound, vocal=vocal,
+                              memo_path=args.groove_path)
     else:
         res = ideas.build_afro_house(_x(ctx), hook, tonic, scale, None, bpm, log, groove=drums, memo_clip=clip)
     if res.get("error"):
