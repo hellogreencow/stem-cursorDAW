@@ -2077,3 +2077,45 @@ ffmpeg x11grab at 6 fps inside the chroot, while the replay drove it.
     `open_gui_after_adding_plugin` off; `xdotool windowunmap` hides them.
   - Stopping ffmpeg with SIGINT through sudo left the mkv unfinalized, with its
     last ~15 s lost. Record the playback clip separately with `-t`.
+
+
+## Hum to track, live on Oli's memo (2026-11-04, stock Ardour 9.8)
+
+Input: Oli's iPhone voice memo, 8.2 s, AAC 24 kHz, "cha cha cha cha pon pon pon"
+sung (the pons whispered). `import_hum` / `analyze(mode="vocal")`:
+
+- 30 syllables kept (2 breaths dropped as more than 20 dB under the loudest),
+  13 "cha" (fricative attack: 59-93 % of the first 40 ms above 3 kHz) and 17
+  "pon" (plosive/nasal: under 21 %). Tempo 94.75 bpm by a 16th-grid fit
+  (librosa's beat tracker said 123; the pon spacing, ~0.30 s, is an 8th at 95).
+- No pon held a steady pitch (pYIN voiced share under 0.4 on all but one), so
+  the log-drum motif comes from each pon's brightness rank on F minor
+  pentatonic: F3 Ab3 Eb3 Bb3 Bb3 Bb3 Eb3 C3 C3 Eb3 F3 Bb3 Ab3 F3 Bb3 Ab3 C3.
+
+`track_from_idea(groove_path=memo)`: 88 Stem calls, 0 errors, 103 s live. The
+chas play the Afro House Kit's shaker (82) and the pons its djembe bass (64) on
+a "Beatbox" track (467 notes, his 4-bar phrase looped from beat 16); the pons
+are the log-drum hook (229 notes); the chant sings his 30 syllables back in his
+rhythm (300 sung notes over three takes); `import_audio_clip` lays the memo
+itself, stretched 94.75 -> 121 bpm (x1.277, pitch kept), high-passed at
+120 Hz, matched to -17 LUFS and held under -1 dBFS peak (it measured -19.7
+LUFS), at beat 0 (intro) and quieter at beat 176 (breakdown) with reverb and
+delay sends.
+
+Measured from the 256k mp3 (2:34): whole -14.0 LUFS, true peak -1.6 dBTP;
+intro -15.0, groove -13.7, hook -13.3, breakdown -14.9, build -16.7, peak
+-13.0, outro -21.5; low end side 29.8 dB under mid below 150 Hz.
+Sections: intro 0:00, groove 0:16, hook 0:48, breakdown 1:19, build 1:35,
+peak 1:43, outro 2:15.
+
+Accuracy on synthetic memos with ground truth (tests/test_hum.py; 50 ms onset
+tolerance): sung percussion onset F1 1.0 and class accuracy 0.94-1.0 over 3
+seeds, tempo within 1 bpm of 95; steady sung pons keep their pitch on
+75-100 % of hits (never a wrong pitch, at worst none); hummed melody onset F1
+1.0, pitch accuracy 1.0; beatbox (b / pf / ts) onset F1 0.97, part accuracy 1.0.
+Nobody has listened by ear; every number is from the audio.
+
+Gotcha: the new-session dialog's Start button sat at (1166, 714) on the
+1920x1080 Xvfb this run, not the scripted (1188, 736); a screenshot before the
+first tool call catches it (the bridge never answers while the dialog is up,
+and get_style_guide then times out into "missing installed instruments").
