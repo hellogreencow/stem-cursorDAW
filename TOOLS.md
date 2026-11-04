@@ -97,3 +97,9 @@ Every tool the agent can call, by area. Tools that change the session say what c
 - `generate_vocals`: Generate ISOLATED vocals (just the singing voice, no backing).
 - `get_generation_status`: Check which audio-generation backends are available (local ACE-Step, ElevenLabs vocals).
 - `isolate_vocals`: Split an existing audio file into vocals + backing (ElevenLabs stem separation) and import the chosen stem as a new track.
+
+## ears
+
+- `add_eq`: EQ a track or bus with ACE EQ (Ardour's own 4-bell + 2-shelf EQ): cut the band where one part masks another, tame harshness, carve the kick's room out of the bass.
+- `auto_mix`: Mix by ear, in a loop: listen to a stretch (the mix and each main part alone, rendered by Ardour), find what a mix engineer would — parts out of balance, one part masking another, a bass with no sidechain or fighting the kick, wide lows, harshness, true-pea...
+- `listen`: Listen to the mix: render a stretch of the live session through Ardour's own export (and each main part alone) and measure it with real DSP — integrated and short-term loudness (EBU R128), true peak, spectral balance, which part masks which (band, dB, when)...

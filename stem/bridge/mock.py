@@ -95,7 +95,26 @@ MOCK_EFFECTS = {
                    ("Mode", 0.0, 12.0, 0.0, False), ("Inertia", 5.0, 100.0, 20.0, True)]},
     "http://gareus.org/oss/lv2/balance": {
         "name": "Stereo Balance Control", "creator": "Robin Gareus", "category": "Spatial Plugin",
-        "params": [("Trim/Gain [dB]", -20.0, 20.0, 0.0, False), ("Balance L/R", -1.0, 1.0, 0.0, False)]},
+        "params": [("Trim/Gain [dB]", -20.0, 20.0, 0.0, False), ("Balance L/R", -1.0, 1.0, 0.0, False),
+                   ("Channel Assignment", 0.0, 7.0, 0.0, False)]},
+    # ACE EQ with the parameters Ardour 9.8 reported live (2026-11-04)
+    "urn:ardour:a-eq": {
+        "name": "ACE EQ", "creator": "Ardour Community", "category": "EQ Plugin",
+        "params": [("Frequency L", 20.0, 20000.0, 160.0, True), ("Gain L", -20.0, 20.0, 0.0, False),
+                   ("Frequency 1", 20.0, 20000.0, 300.0, True), ("Gain 1", -20.0, 20.0, 0.0, False),
+                   ("Bandwidth 1", 0.1, 4.0, 1.0, False),
+                   ("Frequency 2", 20.0, 20000.0, 1000.0, True), ("Gain 2", -20.0, 20.0, 0.0, False),
+                   ("Bandwidth 2", 0.1, 4.0, 1.0, False),
+                   ("Frequency 3", 20.0, 20000.0, 2500.0, True), ("Gain 3", -20.0, 20.0, 0.0, False),
+                   ("Bandwidth 3", 0.1, 4.0, 1.0, False),
+                   ("Frequency 4", 20.0, 20000.0, 6000.0, True), ("Gain 4", -20.0, 20.0, 0.0, False),
+                   ("Bandwidth 4", 0.1, 4.0, 1.0, False),
+                   ("Frequency H", 20.0, 20000.0, 9000.0, True), ("Gain H", -20.0, 20.0, 0.0, False),
+                   ("Master Gain", -20.0, 20.0, 0.0, False),
+                   ("Filter L", 0.0, 1.0, 0.0, False), ("Filter 1", 0.0, 1.0, 0.0, False),
+                   ("Filter 2", 0.0, 1.0, 0.0, False), ("Filter 3", 0.0, 1.0, 0.0, False),
+                   ("Filter 4", 0.0, 1.0, 0.0, False), ("Filter H", 0.0, 1.0, 0.0, False),
+                   ("Enable", 0.0, 1.0, 1.0, False)]},
     "urn:dragonfly:room": {
         "name": "Dragonfly Room Reverb", "creator": "Michael Willis", "category": "Reverb Plugin",
         "params": [("Dry Level", 0.0, 100.0, 80.0, False), ("Late Level", 0.0, 100.0, 20.0, False),
@@ -1227,6 +1246,29 @@ class MockBridge(Bridge):
         p["params"][name]["value"] = float(value)
         return {"action_id": action_id, "plugin": p["name"], "plugin_index": i,
                 "parameter": name, "previous": before, "value": float(value)}
+
+    # ---- ears ----
+    def render_audio(self, start_beat: float, end_beat: float, folder: str,
+                     name: str = "stem_render", solo: Optional[list] = None,
+                     timeout: float = 600.0) -> dict:
+        """Render with Stem's little test synth (stem/ears/mock_render.py)
+        to <folder>/<name>.wav. Undo-neutral, like the live export."""
+        import os
+        from scipy.io import wavfile
+        from ..ears import mock_render
+        if end_beat <= start_beat:
+            raise ValueError("render_audio: the end must come after the start")
+        for n in solo or []:
+            if n not in self.tracks:
+                raise KeyError(f"render_audio: no such track: {n}")
+        self.renders = getattr(self, "renders", []) + [
+            {"start_beat": start_beat, "end_beat": end_beat, "solo": solo, "name": name}]
+        x = mock_render.render(self, start_beat, end_beat, solo)
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, name + ".wav")
+        wavfile.write(path, mock_render.SR, x.astype("float32"))
+        return {"ok": True, "file": path, "sample_rate": mock_render.SR,
+                "solo": solo, "bytes": os.path.getsize(path)}
 
     # ---- transport ----
     def transport_play(self, from_start: bool = True) -> None:

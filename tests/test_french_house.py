@@ -164,7 +164,11 @@ def test_master_chain_compressor_then_true_peak_limiter_under_the_mp3_margin():
     r = run(c, "add_master_chain", drive_db=6)
     assert "error" not in r, r
     names = [p["name"] for p in c.bridge.get_plugins("Master")["plugins"]]
-    assert names == ["ACE Compressor (stereo)", "x42-dpl - Digital Peak Limiter Stereo"]
+    # the mock lists ACE EQ since 2026-11-04 (as stock Ardour does), so the
+    # air shelf goes in first, as on the live master
+    assert names == ["ACE EQ", "ACE Compressor (stereo)", "x42-dpl - Digital Peak Limiter Stereo"]
+    eq = plugin(c, "Master", "ACE EQ")
+    assert eq["Filter H"] == 1 and eq["Gain H"] > 0
     lim = plugin(c, "Master", "x42-dpl - Digital Peak Limiter Stereo")
     assert lim["Input Gain"] == 6 and lim["Threshold"] == -2.5 and lim["True Peak"] == 1.0
     assert r["verified"]["changed"]                             # the Master is read back

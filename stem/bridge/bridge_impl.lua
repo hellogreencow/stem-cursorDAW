@@ -5868,6 +5868,126 @@ function handlers.save_session (args)
 end
 
 -- ======================================================================
+-- render_audio: Stem's ears (2026-11-04)
+-- ======================================================================
+--
+-- Render a stretch of the live session to a WAV file through Ardour's own
+-- export (Session:simple_export, the same engine as Session > Export), so the
+-- file is exactly what the master bus plays: plugins, buses, sends,
+-- automation and the master chain included. With `solo` it renders only
+-- those tracks: every OTHER track is muted for the render through its mute
+-- control and put back afterwards, so buses and sends behave as in the mix
+-- (a soloed pad still goes through its reverb send and the music bus).
+--
+-- Undo-neutral: no journal entry, no reversible command; the mutes are put
+-- back to exactly what they were (also when the export fails).
+--
+-- The export needs a "real level" preset (no normalising) in Ardour's user
+-- config folder. The handler writes it there when it is missing; Ardour reads
+-- presets when it builds the export manager, so on a session opened before
+-- the file existed the first render may be refused once (set_preset false)
+-- and the reply says so.
+function handlers.render_audio (args)
+    args = args or {}
+    local RA = {}
+    RA.PRESET = "c0ffee00-5157-4e00-8a1d-000000000032"
+    RA.PRESET_XML = [[<?xml version="1.0" encoding="UTF-8"?>
+    <ExportPreset id="c0ffee00-5157-4e00-8a1d-000000000032" name="Stem real level">
+      <ExportFormat id="20b4ab09-6452-4cb3-bd66-b921cdbd2942"/>
+      <ExportFilename>
+        <Folder relative="1" path="export"/>
+        <Field name="label" enabled="0"/>
+        <Field name="session" enabled="0"/>
+        <Field name="snapshot" enabled="0"/>
+        <Field name="timespan" enabled="1"/>
+        <Field name="revision" enabled="0"/>
+        <Field name="time" enabled="0" value="T_None"/>
+        <Field name="date" enabled="0" value="D_None"/>
+      </ExportFilename>
+    </ExportPreset>
+    ]]
+
+    RA.ensure_preset = function ()
+        local dir = try (function () return ARDOUR.user_config_directory (-1) end)
+        if not dir or dir == "" then return nil end
+        local p = dir .. "/export/stem_real_level.preset"
+        local f = io.open (p, "r")
+        if f then f:close (); return p end
+        os.execute ("mkdir -p '" .. dir .. "/export'")
+        write_file (p, RA.PRESET_XML)
+        return p
+    end
+
+
+    local sr = sample_rate ()
+    local s, e
+    if args.start_beat ~= nil then
+        s = tick_to_sample (beats_to_ticks (args.start_beat))
+        e = tick_to_sample (beats_to_ticks (args.end_beat))
+    else
+        s = math.floor ((args.start_seconds or 0) * sr)
+        e = math.floor ((args.end_seconds or 0) * sr)
+    end
+    if not e or not s or e <= s then fail ("render_audio: the end must come after the start") end
+    local folder = args.folder or ""
+    if folder == "" then fail ("render_audio: no folder") end
+    local name = args.name or "stem_render"
+    if name:match ("[/\\:;]") then fail ("render_audio: bad name " .. name) end
+    os.execute ("mkdir -p '" .. folder .. "'")
+    os.remove (folder .. "/" .. name .. ".wav")
+    local preset_file = RA.ensure_preset ()
+
+    -- solo by muting everything else (tracks only; buses stay open)
+    local saved = {}
+    local missing = {}
+    if args.solo and #args.solo > 0 then
+        local keep = {}
+        for _, n in ipairs (args.solo) do
+            local r = find_route (n)
+            if not r or r:isnil () then missing[#missing + 1] = n else keep[n] = true end
+        end
+        if #missing > 0 then fail ("render_audio: no such track: " .. table.concat (missing, ", ")) end
+        for r in Session:get_routes ():iter () do
+            local t = r:to_track ()
+            if t and not t:isnil () then
+                local m = r:mute_control ()
+                saved[#saved + 1] = { r, m:get_value () }
+                m:set_value (keep[r:name ()] and 0 or 1, PBD.GroupControlDisposition.NoGroup)
+            end
+        end
+    end
+    local ok_out, ok_run, preset_ok
+    local okp, perr = pcall (function ()
+        local ex = Session:simple_export ()
+        preset_ok = ex:set_preset (RA.PRESET)
+        ex:set_folder (folder)
+        ex:set_name (name)
+        ex:set_range (s, e)
+        ok_out = ex:check_outputs ()
+        ok_run = ex:run_export ()
+    end)
+    for _, sv in ipairs (saved) do
+        sv[1]:mute_control ():set_value (sv[2], PBD.GroupControlDisposition.NoGroup)
+    end
+    if not okp then fail ("render_audio: export failed: " .. tostring (perr)) end
+    local file = folder .. "/" .. name .. ".wav"
+    local f = io.open (file, "r")
+    local size = nil
+    if f then size = f:seek ("end"); f:close () end
+    if preset_ok == false then
+        return { ok = false, error = "Ardour has not loaded Stem's real-level export preset yet ("
+                 .. tostring (preset_file) .. "); reopen the session once and render again" }
+    end
+    if not size or size == 0 then
+        return { ok = false, error = "Ardour's export wrote no file at " .. file,
+                 check_outputs = ok_out, run_export = ok_run }
+    end
+    return { ok = true, file = file, bytes = size, start_sample = s, end_sample = e,
+             sample_rate = sr, solo = args.solo, muted_for_render = #saved,
+             check_outputs = ok_out, run_export = ok_run }
+end
+
+-- ======================================================================
 -- dispatch: one poll per LuaTimerDS tick (~100 ms, GUI thread)
 -- ======================================================================
 local function dispatch ()

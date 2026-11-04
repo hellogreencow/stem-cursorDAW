@@ -692,6 +692,28 @@ class ArdourBridge(Bridge):
             return file_path
         return self._resample_audio(file_path, target)
 
+    # ---- ears: render the session through Ardour's own export ----
+    def render_audio(self, start_beat: float, end_beat: float, folder: str,
+                     name: str = "stem_render", solo: Optional[list] = None,
+                     timeout: float = 600.0) -> dict:
+        """Render beats start..end of the live session to <folder>/<name>.wav
+        with Ardour's export (master bus, real level, 32-bit float), only
+        the `solo` tracks audible when given. Undo-neutral. Export runs at
+        Ardour's freewheel speed, so the RPC waits up to `timeout` seconds."""
+        args = {"start_beat": float(start_beat), "end_beat": float(end_beat),
+                "folder": str(folder), "name": name}
+        if solo:
+            args["solo"] = list(solo)
+        saved = self.rpc_timeout
+        self.rpc_timeout = max(saved, timeout)
+        try:
+            r = self._call("render_audio", args)
+        finally:
+            self.rpc_timeout = saved
+        if isinstance(r, dict) and (r.get("error") or r.get("ok") is False):
+            raise RuntimeError(f"ardour bridge: {r.get('error') or 'render refused'}")
+        return r
+
     # ---- transport ----
     def transport_play(self, from_start: bool = True) -> None:
         # from_start=False rolls from where the playhead is (after locate)

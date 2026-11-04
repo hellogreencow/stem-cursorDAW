@@ -393,6 +393,14 @@ class Bridge(ABC):
         return []
 
     # ---- audio health (concrete defaults; live bridge overrides) ----
+    def render_audio(self, start_beat: float, end_beat: float, folder: str,
+                     name: str = "stem_render", solo: Optional[list] = None,
+                     timeout: float = 600.0) -> dict:
+        """Render a beat range of the session (master, or only `solo` tracks)
+        to <folder>/<name>.wav. Returns {"file", "sample_rate", ...}.
+        Undo-neutral (Stem's ears: stem/ears)."""
+        raise NotImplementedError("this bridge cannot render audio")
+
     def diagnose_audio(self, track_id: Optional[str] = None) -> dict:
         """Report why playback might be silent: engine, master routing,
         per-track instrument state. Bridges without a live engine return a
