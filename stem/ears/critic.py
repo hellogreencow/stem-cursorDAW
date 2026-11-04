@@ -34,6 +34,10 @@ BALANCE = {
                    "pad": -9.0, "keys": -7.0},
     "default": {"kick": 0.0, "bass": -2.0, "perc": -4.0, "tops": -6.0, "vocal": -4.0, "lead": -5.0,
                 "pad": -8.0, "keys": -6.0},
+    # a song (track_from_idea structure="hit", 2026-11-04): the lead hook and the vocal sit on
+    # top, the chords and the groove under them
+    "hit": {"kick": 0.0, "bass": -2.0, "perc": -5.0, "tops": -7.0, "vocal": -1.5, "lead": -2.0,
+            "pad": -9.0, "keys": -7.0},
 }
 BALANCE_TOLERANCE_LU = 2.5
 
@@ -46,7 +50,7 @@ TARGETS = {
     "harsh_max_db": -12.0,         # 2-5 kHz share of the whole mix (median)
 }
 
-LOUDNESS_TARGET = {"afro_house": -13.5, "default": -13.0}
+LOUDNESS_TARGET = {"afro_house": -13.5, "hit": -9.5, "default": -13.0}
 
 
 def role_of(name: str) -> str:

@@ -32,6 +32,11 @@ def main(argv=None):
     ap.add_argument("--scale", choices=["major", "minor"])
     ap.add_argument("--bpm", type=float, default=None)
     ap.add_argument("--no-memo-audio", action="store_true")
+    ap.add_argument("--structure", choices=["groove", "hit"], default="groove",
+                    help="hit: a song (hook, chords, vocal, drop at 0:40) instead of the groove-first track")
+    ap.add_argument("--phrase", default=None, help="hit: the 1-3 words Stem sings (default 'come a-live')")
+    ap.add_argument("--auto-mix", action="store_true",
+                    help="hit: let auto_mix listen to the first drop and fix the balance before the render")
     ap.add_argument("--render-dir", default=os.path.expanduser("~/.stem/renders"))
     ap.add_argument("--host-prefix", default="")
     a = ap.parse_args(argv)
@@ -52,11 +57,22 @@ def main(argv=None):
             kw[k] = getattr(a, k)
     if a.no_memo_audio:
         kw["use_memo_audio"] = False
+    if a.structure == "hit":
+        kw["structure"] = "hit"
+        if a.phrase:
+            kw["phrase"] = a.phrase
     ctx = ToolContext(bridge=ArdourBridge(rpc_timeout=60))
     r = registry.execute("track_from_idea", kw, ctx)
     if r.get("error") or r.get("errors"):
         print(json.dumps(r, indent=1, default=str))
         return 1
+    mixed = None
+    if a.auto_mix and a.structure == "hit":
+        roles = {"Drums": "kick", "Bass": "bass", "Lead": "lead", "Vocal": "vocal", "Stabs": "keys",
+                 "Pad": "pad", "Beatbox": "perc"}
+        mixed = registry.execute("auto_mix", {"start_beat": 80, "end_beat": 144, "tracks": list(roles),
+                                              "roles": roles, "style": "hit", "max_rounds": 3,
+                                              "song_end_beat": r["end_beat"]}, ctx)
     registry.execute("save_session", {}, ctx)
     end = r["end_beat"] + 6
     rr = ctx.bridge.render_audio(0, end, a.render_dir, "memo_to_track")
@@ -65,6 +81,8 @@ def main(argv=None):
                     "-b:a", "256k", a.out], check=True, timeout=600)
     x, sr = A.load(wav)
     print(json.dumps({"out": a.out, "mode": mode, "calls": r["calls"], "sections": r["sections"],
+                      "structure": a.structure,
+                      "auto_mix": mixed and {k: mixed.get(k) for k in ("score_before", "score_after", "stopped")},
                       "lufs": round(A.integrated_lufs(x, sr), 1), "true_peak_db": round(A.true_peak_db(x, sr), 2),
                       "groove": r.get("groove") and {k: r["groove"].get(k) for k in ("tempo", "counts", "motif")}},
                      indent=1, default=str))

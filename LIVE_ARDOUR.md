@@ -2119,3 +2119,24 @@ Gotcha: the new-session dialog's Start button sat at (1166, 714) on the
 1920x1080 Xvfb this run, not the scripted (1188, 736); a screenshot before the
 first tool call catches it (the bridge never answers while the dialog is up,
 and get_style_guide then times out into "missing installed instruments").
+
+
+## The hit, measured (2026-11-04, stock Ardour 9.8, Oli's memo)
+
+`track_from_idea(groove_path=oli_beatbox_nov4.m4a, structure="hit")`: 139 tool calls in
+146 s, 3 refused on the first run (a fixed `set_track_gain` on Bass, Beatbox and Riser, whose
+faders follow gain automation: the half-beat gap and the riser's swell). Fixed in `build_hit`:
+a gain-automated track carries its level in its lane. `auto_mix` on the first drop
+(beats 80-144) took 187 s: score 27.2 -> 13.3 -> 1.8 (round 3 measured worse, taken back).
+It ran with the afro_house balance before the "hit" balance existed; `listen(style="hit")`
+on the result: score 1.44, one note left (stabs over the lead 1.1-1.4 kHz, +2.4 dB).
+
+| Drop, round | Vocal vs kick | Lead vs kick | Stabs | Pad | Bass | Vocal masks lead |
+|---|---|---|---|---|---|---|
+| before | +4.8 LU | +0.1 | -1.3 | -1.3 | +1.3 | +4.4 dB |
+| after | -2.7 | -2.7 | -6.9 | -8.6 | -1.5 | -0.3 |
+
+Per section (LUFS, from the 256k mp3): intro -15.6, verse -16.1, build -14.4, drop -10.3,
+breakdown -12.3, build 2 -14.2, drop 2 -10.2, outro -15.1; whole -12.1, true peak -1.7 dBTP.
+Limiter drive 2 dB before the drops, 12 in them (13 measured +0.06 LU only: at a -2.5 ceiling
+the drop is fully limited, so louder needs a higher ceiling, which the mp3 overshoot rules out).

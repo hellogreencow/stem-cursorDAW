@@ -231,6 +231,15 @@ class TrackFromIdeaArgs(BaseModel):
     key: Optional[str] = None
     scale: Optional[Literal["major", "minor"]] = None
     grid: float = Field(default=0.25, gt=0, le=1)
+    structure: Literal["groove", "hit"] = Field(default="groove", description=(
+        "groove: the hypnotic, percussion-led afro house arrangement; hit: a song "
+        "(your groove under a four-on-the-floor kick, at most 3 drum parts at once, a lead hook "
+        "in call and answer on your rhythm, i-VI-III-VII chords on keys/stabs/pad, a melodic "
+        "pumped bass, Stem singing a short phrase, intro-verse-build-drop at 0:40-break-"
+        "build-final drop-outro, drops ~3 LU over the verse)"))
+    phrase: Optional[str] = Field(default=None, max_length=40, description=(
+        "structure=hit: the 1-3 word phrase Stem sings on the hook (default 'come a-live'; "
+        "a hyphen splits a word into syllables)"))
 
 
 @registry.register(
@@ -275,7 +284,11 @@ def track_from_idea(args, ctx):
     tonic = H.NAMES_SHARP.index(k["key"])
     bpm = args.bpm or 121.0
     log = []
-    res = ideas.build_afro_house(_x(ctx), a["notes"], tonic, k["scale"], drums, bpm, log)
+    if args.structure == "hit":
+        res = ideas.build_hit(_x(ctx), a["notes"], tonic, k["scale"], None, bpm, log,
+                              phrase=args.phrase or ideas.HIT_PHRASE)
+    else:
+        res = ideas.build_afro_house(_x(ctx), a["notes"], tonic, k["scale"], drums, bpm, log)
     if res.get("error"):
         return res
     out = {"hum": _summary(a), "beatbox": _summary(b) if b else None,
@@ -313,13 +326,19 @@ def _track_from_groove(args, ctx):
                 "end_s": min(g["seconds"], hits[-1]["end"] + 0.25), "align_s": hits[0]["start"],
                 "source_bpm": g["tempo"]["bpm"], "target_lufs": -17.0}
     log = []
-    res = ideas.build_afro_house(_x(ctx), hook, tonic, scale, None, bpm, log, groove=drums, memo_clip=clip)
+    if args.structure == "hit":
+        if clip:
+            clip["target_lufs"] = -16.0
+        res = ideas.build_hit(_x(ctx), hook, tonic, scale, groove=drums, bpm=bpm, log=log, memo_clip=clip,
+                              phrase=args.phrase or ideas.HIT_PHRASE)
+    else:
+        res = ideas.build_afro_house(_x(ctx), hook, tonic, scale, None, bpm, log, groove=drums, memo_clip=clip)
     if res.get("error"):
         return res
     out = {"groove": {**_summary(g), "pitched_pons": g.get("pitched_pons"),
                       "motif": [H.NAMES_SHARP[p % 12] + str(p // 12 - 1) for p in motif],
                       "motif_from": "sung pitch" if g.get("pitched_pons") else "brightness of each pon"},
-           "key": f"{H.NAMES_SHARP[tonic]} {scale}", "style": "afro_house",
+           "key": f"{H.NAMES_SHARP[tonic]} {scale}", "style": "afro_house", "structure": args.structure,
            **{kk: vv for kk, vv in res.items() if kk != "first_action_id"}}
     if res.get("first_action_id"):
         out["action_id"] = res["first_action_id"]
