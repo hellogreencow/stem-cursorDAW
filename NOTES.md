@@ -80,3 +80,30 @@ writing stayed; the sources and the mix target changed.
 - `stem/ears/reference.py` + `auto_mix(reference="house_drop")`: the target and the
   master tonal-match EQ (kept only when the distance drops). Sources and licences are
   in `stem/data/tonal_targets/house_drop.json`.
+
+
+## v3: tone at the source, punch back (2026-11-05)
+
+v2 measured 5-9 dB brighter than the reference at 1-4 kHz and 8-16 kHz with a crest of 9.1 dB
+(reference 10.9), and the master EQ (capped at -9 dB/band) could not fix it. v3 fixes it in the parts:
+
+- `reference.py`: the curve and the distance stop at the target's `cutoff_hz` (16 kHz: the reference
+  mp3s are encoder low-passed there), so a mix's content above it is neither "too bright" nor dilutes
+  the rest. `band_power`, `region_gaps`, and `source_moves`: from each part's solo band powers, a
+  region's excess over the target is shared out to the parts that carry it, biggest first, each down to
+  its role's cap (the kick is only ever cut under 50 Hz: its click is the punch). Cuts only.
+- `auto_mix(reference=..., tonal_source=True)`: after the balance rounds, `source_tone` puts those cuts
+  on the parts' EQs (adding to a cut already in the same section), listens again and re-runs the
+  balance rules. `tonal_master=False` skips the master EQ fallback.
+- The balance rules measure a part's level below 2 kHz (`body_lufs`) when it has a body (body within
+  10 LU of its loudness; hats/shakers are measured whole), so cutting a lead's top end no longer makes
+  the hit balance push its fader back up.
+- The hit prefers the warmer Surge pluck (`HIT_SURGE_PREFER`, Nice Pluck 1), bakes v3's measured
+  source EQs into `HIT_TONE_EQ`, and drives the drop limiter 8.5 dB (was 9.0 default / 11.9 calibrated).
+
+Measured v2 -> v3 (mp3s, 16 kHz-capped metric): distance in the loudest 30 s 5.1 -> 4.2 dB, drop 2
+5.3 -> 4.0, drop 1 3.9 -> 4.1; 8-16 kHz +8.1 -> +3.9 dB, 1-3 kHz +5.7 -> +2.1, 4-6 kHz +4.4 -> -0.3,
+40-50 Hz +6.3 -> +4.4, but 315-800 Hz +2.2 -> +6.8 (the top's share fell; the DX EP keys carry it);
+crest 9.1 -> 10.7/10.8 dB; drops -9.8/-9.5 -> -10.7/-11.0 LUFS; true peak -1.5 -> -1.2 dBTP.
+Not verified by ear. Live, the swap of the lead patch was done with a Lua eval (`load_preset` on the
+Surge insert); a Stem tool for swapping an instrument preset does not exist yet.

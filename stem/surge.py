@@ -21,6 +21,7 @@ then restart Ardour; list_instruments shows Surge XT with "Stem <role>: <patch>"
 presets. Install Surge XT itself from the official release .deb
 (github.com/surge-synthesizer/releases-xt, 1.3.4, installs /usr/lib/lv2/Surge XT.lv2).
 """
+from typing import Optional
 import argparse
 import os
 import re
@@ -194,10 +195,17 @@ def install(dest=None, factory=None, extra=None):
     return {"bundle": bundle if written else None, "presets": written, "skipped": skipped}
 
 
-def pick(role: str, available=None):
-    """(SURGE_URI, preset label) for a role: the first pick whose preset is
-    available (all when available is None); None when the role is unknown."""
-    for patch, _why in ROLE_PATCHES.get(role, []):
+def pick(role: str, available=None, prefer: Optional[str] = None):
+    """(SURGE_URI, preset label) for a role: `prefer` (a factory patch of the
+    role's list) when its preset is available, else the first pick whose
+    preset is available (all when available is None); None when the role is
+    unknown."""
+    picks = ROLE_PATCHES.get(role, [])
+    if prefer and any(p == prefer for p, _ in picks):
+        lab = preset_label(role, prefer)
+        if available is None or lab in available:
+            return SURGE_URI, lab
+    for patch, _why in picks:
         lab = preset_label(role, patch)
         if available is None or lab in available:
             return SURGE_URI, lab

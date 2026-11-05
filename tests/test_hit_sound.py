@@ -225,7 +225,7 @@ def test_build_hit_with_surge_and_chops():
                         vocal="chops", memo_path="m.m4a")
     assert not r["errors"] and r["sound"] == "surge" and r["vocal"] == "chops"
     made = {kw["name"]: kw for t, kw in calls if t == "create_midi_track"}
-    assert made["Lead"]["instrument_id"] == SG.SURGE_URI and made["Lead"]["preset"] == "Stem pluck_lead: Nice Pluck 3"
+    assert made["Lead"]["instrument_id"] == SG.SURGE_URI and made["Lead"]["preset"] == "Stem pluck_lead: Nice Pluck 1"
     assert made["Bass"]["preset"].startswith("Stem bass:") and made["Drums"]["preset"] == "Stem Punch House Kit"
     assert made["Hats"]["preset"] == "Stem Punch House Kit"
     # no robot voice, his chops instead, on the sung notes of both drops and the break

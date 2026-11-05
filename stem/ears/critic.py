@@ -105,13 +105,19 @@ def critique(report: dict, style: Optional[str] = None) -> list:
     kick = next((t for t, r in roles.items() if r == "kick" and t in tracks
                  and tracks[t].get("audible")), None)
     if kick:
-        ref = tracks[kick]["integrated_lufs"]
+        # level, not tone: the part's loudness below 2 kHz when the listen
+        # measured it (body_lufs), so a cut of its top end is not undone here
+        # (a part with no body, hats or shakers, is measured whole: its body
+        # sits more than 10 LU under its loudness)
+        lvl = lambda m: m["body_lufs"] if m.get("body_lufs") is not None \
+            and m["body_lufs"] >= m["integrated_lufs"] - 10 else m["integrated_lufs"]
+        ref = lvl(tracks[kick])
         for t, m in tracks.items():
             r = roles.get(t)
             want = BALANCE[sk].get(r)
             if t == kick or want is None or not m.get("audible"):
                 continue
-            rel = m["integrated_lufs"] - ref
+            rel = lvl(m) - ref
             delta = rel - want
             if delta < 0 and t in maskers:
                 # never bring a part back up into what it was cut for masking

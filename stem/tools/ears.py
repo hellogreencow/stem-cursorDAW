@@ -207,7 +207,30 @@ def _track_metrics(x, sr) -> dict:
             "bands_db": bands,
             "low_share_db": round(float(A.db(10 ** (bands["sub"] / 10) + 10 ** (bands["bass"] / 10))), 2),
             "presence_power_db": round(pres, 2),
+            "body_lufs": body_lufs(x, sr),
+            "band_pow": [float(v) for v in _band_pow(x, sr)],
             "low_end": A.low_mono(x, sr)}
+
+
+#: the balance rules measure a part's level below this (2026-11-05): a tone
+#: cut above it (the fizz the reference says is too much) leaves the part's
+#: level where the balance put it, so level and tone stop fighting
+BODY_HZ = 2000.0
+
+
+def body_lufs(x, sr, hz: float = BODY_HZ) -> float:
+    """Integrated loudness of the part low-passed at `hz` (its level without
+    its top end), -120 when silent."""
+    from scipy import signal as S
+    sos = S.butter(4, hz, "lowpass", fs=sr, output="sos")
+    y = S.sosfilt(sos, A.as2d(x), axis=0)
+    v = A.integrated_lufs(y, sr)
+    return round(v, 2) if math.isfinite(v) else -120.0
+
+
+def _band_pow(x, sr):
+    from stem.ears import reference as R
+    return R.band_power(x, sr)[0]
 
 
 def _plays_in(ctx, track, start_beat, end_beat) -> bool:
@@ -488,6 +511,12 @@ class AutoMixArgs(BaseModel):
         "target (e.g. 'house_drop': the measured drop of released house records, "
         "stem/data/tonal_targets) with a mastering EQ on the master, kept only "
         "when the measured distance to the reference drops"))
+    tonal_source: bool = Field(default=True, description=(
+        "With a reference: take a region's excess out of the parts that carry it "
+        "(track EQ cuts from their solo renders) before any master EQ"))
+    tonal_master: bool = Field(default=True, description=(
+        "With a reference: after the source cuts, try a mastering EQ on the master "
+        "for what is left (kept only when it brings the mix closer)"))
     tonal_amount: float = Field(default=0.7, ge=0.1, le=1.0,
                                 description="How much of the measured tonal gap one EQ pass closes")
 
@@ -564,8 +593,15 @@ def do_auto_mix(ctx, a: AutoMixArgs, on_round=None) -> dict:
         if not acts:
             stopped = "nothing left that Stem can fix"
             break
-    tonal = None
-    if a.reference:
+    tonal = source = None
+    if a.reference and a.tonal_source:
+        source, rep2 = source_tone(ctx, a, last_report, state, scope_end)
+        all_actions += source.pop("_actions", [])
+        if rep2 is not None:
+            last_report = rep2
+        if on_round:
+            on_round({"event": "source_tone", "result": source})
+    if a.reference and a.tonal_master:
         tonal = tonal_match(ctx, a, last_report["files"].get("mix"))
         all_actions += tonal.pop("_actions", [])
         if on_round:
@@ -580,6 +616,8 @@ def do_auto_mix(ctx, a: AutoMixArgs, on_round=None) -> dict:
         "critique_after": last_report["critique"],
         "files": {"before": first_report["files"].get("mix"), "after": last_report["files"].get("mix")},
     }
+    if source is not None:
+        out["source_tone"] = source
     if tonal is not None:
         out["tonal"] = tonal
     if all_actions:
@@ -590,6 +628,77 @@ def do_auto_mix(ctx, a: AutoMixArgs, on_round=None) -> dict:
     else:
         out["noop"] = True
     return out
+
+
+def _run_add_eq(args: dict, ctx) -> dict:
+    """add_eq through the registry (it validates the dict into its args model)."""
+    from stem.tools import registry
+    return registry.execute("add_eq", args, ctx)
+
+
+def _eq_cut(ctx, track, mv) -> tuple:
+    """Put one source move on the track's EQ, adding to a cut already in the
+    same section at about the same frequency. (result, gain set)"""
+    band = {k: mv[k] for k in ("kind", "freq_hz", "bandwidth_oct") if k in mv}
+    g = float(mv["gain_db"])
+    r = _run_add_eq({"track_id": track, "bands": [dict(band, gain_db=g)]}, ctx)
+    try:
+        b0 = (r.get("bands") or [{}])[0]
+        rep = b0.get("replaced") or {}
+        sec = b0.get("section")
+        f_old, g_old = rep.get(f"Frequency {sec}"), float(rep.get(f"Gain {sec}") or 0.0)
+        if f_old and g_old < 0 and abs(math.log2(float(f_old) / mv["freq_hz"])) <= 0.6:
+            g = max(-18.0, g + g_old)
+            r = _run_add_eq({"track_id": track, "bands": [dict(band, gain_db=g)]}, ctx)
+    except Exception:
+        pass
+    return r, round(g, 1)
+
+
+def source_tone(ctx, a, rep, state, scope_end):
+    """Fix the tone at the source: from the last listen's solo renders, cut
+    the parts that carry a region's excess over the reference (track EQ),
+    listen again, and put the levels back with the balance rules (which
+    measure level below BODY_HZ, so they do not undo the tone).
+    Returns (result, the new report or None)."""
+    from stem.ears import reference as R
+    try:
+        target = R.load_target(a.reference)
+        x, sr = A.load(rep["files"]["mix"])
+    except Exception as e:
+        return {"error": f"source tone skipped: {e}", "_actions": []}, None
+    p0 = R.profile(x, sr, window=(0.0, x.shape[0] / sr), cutoff=target.get("cutoff_hz", R.REF_CUTOFF_HZ))
+    d0 = R.distance(p0, target)
+    roles = {t: (a.roles or {}).get(t) or C.role_of(t) for t in rep.get("tracks", {})}
+    powers = {t: m["band_pow"] for t, m in rep.get("tracks", {}).items() if m.get("audible") and m.get("band_pow")}
+    moves = R.source_moves(powers, p0, target, roles, amount=a.tonal_amount)
+    out = {"target": target.get("name", a.reference), "before": {k: d0[k] for k in ("tonal_db", "outside_db")},
+           "regions_before": R.region_gaps(p0, target), "moves": [], "_actions": []}
+    if not moves:
+        out["note"] = "no region is more than 1.5 dB over the reference, or no part can take the cut"
+        return out, None
+    for mv in moves:
+        r, g = _eq_cut(ctx, mv["track"], mv)
+        ok = _ok(r)
+        out["_actions"] += _ids(r)
+        out["moves"].append({**{k: mv[k] for k in ("track", "region", "kind", "freq_hz", "share", "why")},
+                             "gain_db": g, "ok": ok, **({} if ok else {"error": str(r.get("error"))[:200]})})
+    rep2 = do_listen(ctx, a.start_beat, a.end_beat, a.tracks, None, a.style, a.roles, tag="source_tone")
+    rebal = []
+    for f in rep2["findings"]:
+        if f.get("kind") == "balance" and f.get("fix"):
+            res = apply_fix(ctx, f["fix"], state, scope_end)
+            out["_actions"] += [i for _, _, rr in res["calls"] for i in _ids(rr)]
+            rebal.append({"finding": f["message"], "did": res["note"]})
+    if rebal:
+        rep2 = do_listen(ctx, a.start_beat, a.end_beat, a.tracks, None, a.style, a.roles, tag="source_tone_bal")
+    x2, sr2 = A.load(rep2["files"]["mix"])
+    p1 = R.profile(x2, sr2, window=(0.0, x2.shape[0] / sr2), cutoff=target.get("cutoff_hz", R.REF_CUTOFF_HZ))
+    d1 = R.distance(p1, target)
+    out.update({"rebalance": rebal, "after": {k: d1[k] for k in ("tonal_db", "outside_db")},
+                "regions_after": R.region_gaps(p1, target), "score_after": rep2["score"],
+                "closer": d1["tonal_db"] < d0["tonal_db"]})
+    return out, rep2
 
 
 def _master_order(ctx):

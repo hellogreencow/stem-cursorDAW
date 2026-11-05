@@ -316,11 +316,18 @@ HIT_PHRASE = "come a-live"          # Stem's own words, sung on the end of the c
 HIT_DRIVE = {"pre": 2.0, "build": 5.0, "drop": 12.0, "break": 3.5}
 #: the Surge sound (2026-11-04) is calibrated so the drop measures about
 #: -9.5 LUFS (the reference house drops average -9.9) with the limiter at -1.5
-HIT_DRIVE_SURGE = {"pre": 1.0, "build": 4.0, "drop": 9.0, "break": 2.5}
+#: (2026-11-05) drop drive lowered for punch: 8.5 dB measured crest 10.7 dB at -10.7 LUFS on v3
+HIT_DRIVE_SURGE = {"pre": 1.0, "build": 4.0, "drop": 8.5, "break": 2.5}
 #: the hit's instruments when sound="surge": Surge XT roles (stem/surge.py)
 #: and Stem's synthesized drum kit (stem/drumsynth.py)
 HIT_SURGE_ROLES = {"bass": "bass", "keys": "keys", "stabs": "stabs", "pad": "pad", "lead": "pluck_lead"}
 HIT_SURGE_KIT = "Stem Punch House Kit"
+#: (2026-11-05) the patch a hit role prefers over its role's first pick. v2's
+#: lead (Nice Pluck 3, the brightest pluck) carried 71% of the drop's 1-3 kHz
+#: and 40% of its 8-16 kHz, which ran 4-8 dB over the reference house drops;
+#: Nice Pluck 1 has 9 dB less 2-6 kHz and 16 dB less air for the same notes
+#: (surge audition, 2026-11-04). The balance puts its level back on top.
+HIT_SURGE_PREFER = {"lead": "Plucks/Nice Pluck 1"}
 #: starting faders for the Surge sound, from the role audition of
 #: 2026-11-04 (each patch's RMS on the same phrase; Rubber Bass ~14 dB hotter
 #: than the rest); auto_mix fine-tunes them by ear
@@ -339,11 +346,24 @@ HIT_LIMITER = "x42-dpl - Digital Peak Limiter Stereo"
 #: shaker samples (Beatbox, 2 dB under the whole mix's 8-16 kHz), the pluck
 #: lead and the chops (6-7 dB under the mix at 2.5-4 kHz)
 HIT_TONE_EQ = {
-    "Beatbox": [{"kind": "high_shelf", "freq_hz": 7000, "gain_db": -6}],
-    "Hats": [{"kind": "high_shelf", "freq_hz": 9000, "gain_db": -4}],
-    "Lead": [{"kind": "bell", "freq_hz": 3500, "gain_db": -3, "bandwidth_oct": 1.2},
+    # (2026-11-05, v3) the settings auto_mix(reference="house_drop") arrived at
+    # on drop 2 when it cut the tone at the source: each part's solo render said
+    # who carried the extra 8-16 kHz (hats 63%, the groove's shaker 37%), the
+    # extra 315-800 Hz (the lead 69%) and the extra 40-50 Hz (kick 60%, bass 40%)
+    "Drums": [{"kind": "low_shelf", "freq_hz": 45, "gain_db": -6}],
+    "Bass": [{"kind": "low_shelf", "freq_hz": 45, "gain_db": -1.7},
+             {"kind": "bell", "freq_hz": 500, "gain_db": -6, "bandwidth_oct": 1.3}],
+    "Beatbox": [{"kind": "high_shelf", "freq_hz": 8000, "gain_db": -7.4}],
+    "Hats": [{"kind": "high_shelf", "freq_hz": 8000, "gain_db": -16}],
+    "Lead": [{"kind": "bell", "freq_hz": 500, "gain_db": -9, "bandwidth_oct": 1.3},
+             {"kind": "bell", "freq_hz": 1800, "gain_db": -6, "bandwidth_oct": 1.6},
              {"kind": "high_shelf", "freq_hz": 9000, "gain_db": -3}],
-    "Vocal Chops": [{"kind": "bell", "freq_hz": 3000, "gain_db": -3, "bandwidth_oct": 1.5}],
+    "Lead Hi": [{"kind": "bell", "freq_hz": 500, "gain_db": -3, "bandwidth_oct": 1.3},
+                {"kind": "bell", "freq_hz": 1800, "gain_db": -6, "bandwidth_oct": 1.6}],
+    "Stabs": [{"kind": "bell", "freq_hz": 500, "gain_db": -6, "bandwidth_oct": 1.3}],
+    "Pad": [{"kind": "bell", "freq_hz": 500, "gain_db": -6, "bandwidth_oct": 1.3}],
+    "Vocal Chops": [{"kind": "bell", "freq_hz": 3000, "gain_db": -3, "bandwidth_oct": 1.5},
+                    {"kind": "bell", "freq_hz": 500, "gain_db": -3, "bandwidth_oct": 1.3}],
 }
 
 
@@ -380,7 +400,7 @@ def surge_instruments(S) -> Optional[dict]:
     have = set(sx.get("presets") or [])
     out = {}
     for role, srole in HIT_SURGE_ROLES.items():
-        p = SG.pick(srole, have)
+        p = SG.pick(srole, have, prefer=HIT_SURGE_PREFER.get(role))
         if not p:
             return None
         out[role] = {"instrument_id": p[0], "preset": p[1]}

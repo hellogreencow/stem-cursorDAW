@@ -223,5 +223,7 @@
    ],
    "lufs": -10.66
   }
- ]
+ ],
+ "cutoff_hz": 16000.0,
+ "notes": "cutoff_hz: the source mp3s are low-passed near 16 kHz by their encoder; compare mixes only up to it (2026-11-05)."
 }
