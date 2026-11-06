@@ -164,6 +164,49 @@ def set_plugin_parameter(args, ctx):
     return {k: v for k, v in result.items() if v is not None and k != "ok"}
 
 
+class SetInstrumentPreset(BaseModel):
+    track_id: str = Field(description="Track id from get_session_overview")
+    preset: str = Field(description=(
+        "The preset's label, or for Surge XT a factory patch Stem installed as a "
+        "preset: 'Stem keys: EP 1', 'EP 1' or 'Keys/EP 1' all load it"))
+    plugin: Optional[Union[int, str]] = Field(
+        default=None, description="Plugin index or name; default the track's instrument")
+
+
+def preset_query(preset: str) -> str:
+    """'Keys/EP 1' (a Surge factory path) -> 'EP 1', the patch part Stem's
+    preset labels carry ('Stem keys: EP 1'); anything else unchanged."""
+    p = str(preset).strip()
+    return p.rsplit("/", 1)[-1].strip() if "/" in p else p
+
+
+SURGE_EXTRA_HINT = (
+    "Any Surge XT factory patch can become a preset: python -m stem.surge install "
+    "--extra role=Category/Patch, then restart Ardour so it lists it.")
+
+
+@registry.register(
+    "set_instrument_preset",
+    "Swap the sound of a track's instrument live: load another preset on it "
+    "(a Surge XT factory patch Stem installed as 'Stem <role>: <patch>', a "
+    "drum kit, any plugin preset), keeping its notes, effects and fader. "
+    "Undoable (undo loads the previous preset).",
+    SetInstrumentPreset, mutates=True)
+def set_instrument_preset(args, ctx):
+    query = preset_query(args.preset)
+    result, err = _bridge_call(ctx.bridge.set_instrument_preset, args.track_id,
+                               query, args.plugin)
+    if err:
+        out = {"error": err}
+        if "surge" in err.lower() and "no preset" in err.lower():
+            out["hint"] = SURGE_EXTRA_HINT
+        return out
+    out = {k: v for k, v in result.items() if v is not None and k != "ok"}
+    if out.get("undoable") is False:
+        out["note"] = "no preset was loaded before, so undo cannot bring the old sound back"
+    return out
+
+
 # ---------------------------------------------------------------- helpers
 
 def _chain(ctx, track_id) -> list:

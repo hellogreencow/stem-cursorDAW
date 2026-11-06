@@ -519,6 +519,17 @@ class AutoMixArgs(BaseModel):
         "for what is left (kept only when it brings the mix closer)"))
     tonal_amount: float = Field(default=0.7, ge=0.1, le=1.0,
                                 description="How much of the measured tonal gap one EQ pass closes")
+    tonal_spans: Optional[List[List[float]]] = Field(default=None, description=(
+        "More stretches ([start_beat, end_beat] each) whose renders join the source "
+        "tone pass, so a part that plays only there (keys under the start of a drop) "
+        "is measured and cut too; default only start_beat..end_beat"))
+
+    @model_validator(mode="after")
+    def _spans(self):
+        for s in self.tonal_spans or []:
+            if len(s) != 2 or s[1] <= s[0] or s[0] < 0:
+                raise ValueError("each tonal span is [start_beat, end_beat] with end after start")
+        return self
 
     @model_validator(mode="after")
     def _order(self):
@@ -648,7 +659,12 @@ def _eq_cut(ctx, track, mv) -> tuple:
         sec = b0.get("section")
         f_old, g_old = rep.get(f"Frequency {sec}"), float(rep.get(f"Gain {sec}") or 0.0)
         if f_old and g_old < 0 and abs(math.log2(float(f_old) / mv["freq_hz"])) <= 0.6:
-            g = max(-18.0, g + g_old)
+            # (2026-11-06) the role's cap is the part's whole cut in the region,
+            # however many passes: v3's pass took a kick already at -6 dB
+            # under 50 Hz as a fresh part, and a second pass would have
+            # stacked it to -12 (its fundamental, the punch)
+            floor = float(mv.get("cap_db", -18.0))
+            g = max(-18.0, min(g_old, max(floor, g + g_old)))
             r = _run_add_eq({"track_id": track, "bands": [dict(band, gain_db=g)]}, ctx)
     except Exception:
         pass
@@ -667,13 +683,29 @@ def source_tone(ctx, a, rep, state, scope_end):
         x, sr = A.load(rep["files"]["mix"])
     except Exception as e:
         return {"error": f"source tone skipped: {e}", "_actions": []}, None
-    p0 = R.profile(x, sr, window=(0.0, x.shape[0] / sr), cutoff=target.get("cutoff_hz", R.REF_CUTOFF_HZ))
+    cutoff = target.get("cutoff_hz", R.REF_CUTOFF_HZ)
+    # (2026-11-06) the stretch auto_mix balances can miss a part that plays
+    # elsewhere: v3's keys play under the first half of drop 1 and not in
+    # drop 2, where the pass ran, so they were never cut. More spans: their
+    # solo renders are pooled by duration with the main one.
+    spans = [(rep, x)]
+    for i, (s0, s1) in enumerate(a.tonal_spans or []):
+        r_i = do_listen(ctx, s0, s1, a.tracks, None, a.style, a.roles, tag=f"tone_span{i}")
+        spans.append((r_i, A.load(r_i["files"]["mix"])[0]))
+    xs = np.concatenate([xx for _, xx in spans], axis=0) if len(spans) > 1 else x
+    p0 = R.profile(xs, sr, window=(0.0, xs.shape[0] / sr), cutoff=cutoff)
     d0 = R.distance(p0, target)
-    roles = {t: (a.roles or {}).get(t) or C.role_of(t) for t in rep.get("tracks", {})}
-    powers = {t: m["band_pow"] for t, m in rep.get("tracks", {}).items() if m.get("audible") and m.get("band_pow")}
+    roles = {}
+    for r_i, _ in spans:
+        roles.update({t: (a.roles or {}).get(t) or C.role_of(t) for t in r_i.get("tracks", {})})
+    powers = R.pool_powers([({t: m["band_pow"] for t, m in r_i.get("tracks", {}).items()
+                              if m.get("audible") and m.get("band_pow")}, xx.shape[0] / sr)
+                            for r_i, xx in spans])
     moves = R.source_moves(powers, p0, target, roles, amount=a.tonal_amount)
     out = {"target": target.get("name", a.reference), "before": {k: d0[k] for k in ("tonal_db", "outside_db")},
            "regions_before": R.region_gaps(p0, target), "moves": [], "_actions": []}
+    if len(spans) > 1:
+        out["spans_beats"] = [r_i["range_beats"] for r_i, _ in spans]
     if not moves:
         out["note"] = "no region is more than 1.5 dB over the reference, or no part can take the cut"
         return out, None
@@ -685,7 +717,18 @@ def source_tone(ctx, a, rep, state, scope_end):
                              "gain_db": g, "ok": ok, **({} if ok else {"error": str(r.get("error"))[:200]})})
     rep2 = do_listen(ctx, a.start_beat, a.end_beat, a.tracks, None, a.style, a.roles, tag="source_tone")
     rebal = []
+    # (2026-11-06) the parts that carry a region still over the reference are
+    # not brought back up by the balance rules: in v4's first pass the hit
+    # balance put the hats (63% of the extra 8-16 kHz) 12 dB up, and the air
+    # went from +4.9 to +7.5 dB over the reference.
+    carriers = R.region_carriers(powers, p0, target)
+    held = []
     for f in rep2["findings"]:
+        fx = f.get("fix") or {}
+        if (f.get("kind") == "balance" and fx and float(fx.get("delta_db") or 0) > 0
+                and fx.get("track") in carriers):
+            held.append({"finding": f["message"], "why": carriers[fx["track"]]})
+            continue
         if f.get("kind") == "balance" and f.get("fix"):
             res = apply_fix(ctx, f["fix"], state, scope_end)
             out["_actions"] += [i for _, _, rr in res["calls"] for i in _ids(rr)]
@@ -693,8 +736,15 @@ def source_tone(ctx, a, rep, state, scope_end):
     if rebal:
         rep2 = do_listen(ctx, a.start_beat, a.end_beat, a.tracks, None, a.style, a.roles, tag="source_tone_bal")
     x2, sr2 = A.load(rep2["files"]["mix"])
-    p1 = R.profile(x2, sr2, window=(0.0, x2.shape[0] / sr2), cutoff=target.get("cutoff_hz", R.REF_CUTOFF_HZ))
+    if len(spans) > 1:                       # the other spans again, mix only
+        d = render_dir(None)
+        more = [A.load(ctx.bridge.render_audio(s0, s1, str(d), f"tone_span{i}_after")["file"])[0]
+                for i, (s0, s1) in enumerate(a.tonal_spans or [])]
+        x2 = np.concatenate([x2] + more, axis=0)
+    p1 = R.profile(x2, sr2, window=(0.0, x2.shape[0] / sr2), cutoff=cutoff)
     d1 = R.distance(p1, target)
+    if held:
+        out["held"] = held
     out.update({"rebalance": rebal, "after": {k: d1[k] for k in ("tonal_db", "outside_db")},
                 "regions_after": R.region_gaps(p1, target), "score_after": rep2["score"],
                 "closer": d1["tonal_db"] < d0["tonal_db"]})

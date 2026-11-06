@@ -253,6 +253,8 @@ def _plugin_words(plugins) -> str:
     for p in plugins or []:
         if isinstance(p, dict):
             w = str(p.get("name") or p.get("id") or "?")
+            if p.get("preset"):                   # a swapped preset reads as one
+                w += f" [{p['preset']}]"
             if p.get("active") is False:
                 w += " (bypassed)"
         else:

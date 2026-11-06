@@ -916,7 +916,11 @@ local function mkproc(uri, instrument, pname)
           rec("program " .. tostring(buf and buf[2])) return true end,
       plugin=function() return { isnil=function() return false end,
                                  name=function() return nm end,
-                                 get_info=function() return { is_instrument=function() return is_inst end } end,
+                                 get_info=function() return { is_instrument=function() return is_inst end,
+                                     get_presets=function() return { iter=function()
+                                         local i, ps = 0, UNFLAGGED[uri] or {}
+                                         return function() i = i + 1 if ps[i] then return { label = ps[i] } end end
+                                     end } end } end,
                                  unique_id=function() return uri end,
                                  preset_by_label=function(self, label)
                                     for _, l in ipairs(UNFLAGGED[uri] or {}) do

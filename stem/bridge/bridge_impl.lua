@@ -5090,6 +5090,110 @@ function handlers.set_plugin_parameter (args)
              plugin_index = tg.index, parameter = e.name, previous = before, value = now }
 end
 
+-- set_instrument_preset (2026-11-06): load another preset on a track's
+-- instrument (or the plugin named), live. A preset is matched by its label:
+-- exactly, then without case, then as the patch after "role: " in Stem's
+-- "Stem <role>: <patch>" Surge XT presets (stem/surge.py), then contained.
+-- Undo loads the preset that was loaded before; with none known (a plugin
+-- that never had a preset loaded) the swap is not undoable and says so.
+function handlers.set_instrument_preset (args)
+    local PRESET = {}
+    function PRESET.labels (pl)
+        local out = {}
+        pcall (function ()
+            for pr in pl:get_info ():get_presets ():iter () do out[#out + 1] = pr.label end
+        end)
+        return out
+    end
+
+    function PRESET.match (labels, want)
+        local lw = string.lower (want)
+        for _, l in ipairs (labels) do if l == want then return l end end
+        for _, l in ipairs (labels) do if string.lower (l) == lw then return l end end
+        for _, l in ipairs (labels) do
+            local ll = string.lower (l)
+            if #ll > #lw + 1 and string.sub (ll, -(#lw + 2)) == ": " .. lw then return l end
+        end
+        for _, l in ipairs (labels) do
+            if lw ~= "" and string.find (string.lower (l), lw, 1, true) then return l end
+        end
+        return nil
+    end
+    local route = find_route (args.track_id)
+    if not route or route:isnil () then fail ("no such track: " .. tostring (args.track_id)) end
+    local want = tostring (args.preset or "")
+    if want == "" then fail ("preset must name a preset") end
+    local proc, index
+    if args.plugin ~= nil then
+        proc, index = find_plugin (route, args.plugin)
+    else
+        for i, p in ipairs (route_plugin_list (route)) do
+            local _, pl = plugin_of (p)
+            if pl and plugin_is_instrument (pl) then proc, index = p, i - 1 break end
+        end
+        if not proc then fail (route:name () .. " has no instrument plugin; name one with plugin") end
+    end
+    local _, pl = plugin_of (proc)
+    if not pl then fail ("plugin " .. tostring (index) .. " on " .. route:name () .. " is not a plugin insert") end
+    local labels = PRESET.labels (pl)
+    local pr = try (function () return pl:preset_by_label (want) end)
+    if not (pr and pr.valid) then
+        local hit = PRESET.match (labels, want)
+        if hit then pr = try (function () return pl:preset_by_label (hit) end) end
+    end
+    if not (pr and pr.valid) then
+        local shown = {}
+        for i = 1, math.min (#labels, 40) do shown[i] = labels[i] end
+        fail (string.format ("no preset \"%s\" on %s (it has %d: %s)", want,
+              try (function () return pl:name () end) or "that plugin", #labels,
+              #labels > 0 and table.concat (shown, ", ") or "none listed"))
+    end
+    assert_no_open_command ()
+    local lp = try (function () return pl:last_preset () end)
+    local before = (lp and lp.valid and lp.label and lp.label ~= "") and lp.label or nil
+    local loaded = try (function () return pl:load_preset (pr) end)
+    if not loaded then fail ("Ardour did not load preset \"" .. tostring (pr.label) .. "\"") end
+    local now = pr.label
+    local key, pkey = object_key (route), object_key (proc)
+    local pname = try (function () return proc:display_name () end) or try (function () return pl:name () end)
+    local function same_plugin ()
+        local r = route_by_key (key)
+        if not r then return nil, "the track is gone" end
+        for _, p in ipairs (route_plugin_list (r)) do
+            if object_key (p) == pkey then
+                local _, q = plugin_of (p)
+                if q then return q end
+            end
+        end
+        return nil, "that plugin is no longer on the track"
+    end
+    local label = string.format ("preset %s on %s", now, tostring (args.track_id))
+    local entry = {
+        check = function ()
+            local q, why = same_plugin ()
+            if not q then return false, why end
+            local cur = try (function () return q:last_preset () end)
+            if not (cur and cur.valid and cur.label == now) then
+                return false, "another preset has been loaded since"
+            end
+            return true
+        end,
+        inverse = function ()
+            local q = same_plugin ()
+            if q and before then
+                local bp = q:preset_by_label (before)
+                if bp and bp.valid then q:load_preset (bp) end
+            end
+        end,
+    }
+    if not before then
+        entry.check = function () return false, "no preset was loaded before, so there is none to go back to" end
+    end
+    local action_id = journal_push (label, entry)
+    return { ok = true, action_id = action_id, undoable = before ~= nil, plugin = pname,
+             plugin_index = index, preset = now, previous = before }
+end
+
 local AUTO_NAMES = { [0] = "manual", [1] = "write", [2] = "touch", [4] = "play", [8] = "latch" }
 local GAIN_SILENCE_DB = -90.0
 local GAIN_MAX_DB = 6.0

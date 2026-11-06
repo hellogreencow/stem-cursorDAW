@@ -107,3 +107,33 @@ Measured v2 -> v3 (mp3s, 16 kHz-capped metric): distance in the loudest 30 s 5.1
 crest 9.1 -> 10.7/10.8 dB; drops -9.8/-9.5 -> -10.7/-11.0 LUFS; true peak -1.5 -> -1.2 dBTP.
 Not verified by ear. Live, the swap of the lead patch was done with a Lua eval (`load_preset` on the
 Surge insert); a Stem tool for swapping an instrument preset does not exist yet.
+
+
+## v4: swap a sound live, the keys' mud, louder drops (2026-11-06)
+
+- `set_instrument_preset(track_id, preset, plugin=None)`: loads another preset on a track's instrument
+  live (bridge `set_instrument_preset`; matched exactly, without case, as the patch after "role: " in
+  Stem's Surge presets, or contained; "Keys/EP 1" finds "Stem keys: EP 1"). Undo loads the preset that
+  was loaded before. Live on 9.8: DX EP -> EP 1 -> Soft Suitcase on the hit's keys, each read back from
+  the overview and rendered differently, and undo put EP 1 back. Verification now names the preset
+  ("Surge XT [Stem keys: DX EP] -> Surge XT [Stem keys: EP 1]"). A Surge factory patch that is not in
+  Stem's preset bundle yet needs `python -m stem.surge install --extra role=Category/Patch` and a restart.
+- `auto_mix(tonal_spans=[[a, b], ...])`: the source-tone pass pools each part's solo band powers over
+  more stretches (by duration), so a part that plays only there is cut too. The hit's keys play under
+  drop 1 only; with drop 1 added they carried 25% of the extra 315-800 Hz and got -6 dB at 500 Hz.
+- A role's cap in `SOURCE_CAPS` is now a part's whole cut in a region (`cap_db` on each move;
+  `_eq_cut` never stacks past it and never makes a deeper hand-made cut shallower).
+- `region_carriers`: the balance re-run after the source cuts no longer brings up a part that carries
+  >= 20% of a region still over the reference (the first v4 pass put the hats up 12 dB; air +4.9 -> +7.5).
+- `stem/ears/loudness.py`: `next_drive` / `pick_drive` search the limiter drive on every drop, measured
+  after the mp3 encode, for the loudest setting that keeps a crest floor and the true-peak ceiling.
+
+Measured v3 -> v4 (mp3s, `live/drops.py` method): drops -10.71/-11.02 -> -10.43/-10.58 LUFS; crest
+10.67/10.80 -> 10.55/10.51 dB; true peak -1.23 -> -1.02 dBTP; 315-800 Hz vs reference: loudest 30 s
++6.81 -> +5.79, drop 1 +6.72 -> +5.77, drop 2 +4.94 -> +4.85, verse +8.48 -> +6.10; distance in the
+loudest 30 s 4.18 -> 3.96 dB (drop 2 3.95 -> 4.06). A small step, not the fix: the lead (Surge Nice
+Pluck 1, 95% of its power in 315-800 Hz even after -9 dB at 500 Hz) carries about half of the region.
+Tried and backed out: Saw Pluck on the lead (centroid 1.0 vs 0.5 kHz) took little off 315-800 Hz once
+level-matched and put 8-16 kHz up ~2 dB. Muting the reverb bus moved 315-800 Hz by 0.03 dB: not the
+source. Renders of the same session differ by about 0.1-0.5 dB per region from run to run, so single
+before/after reads inside auto_mix are noisy. Not verified by ear.

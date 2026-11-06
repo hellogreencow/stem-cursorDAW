@@ -166,6 +166,42 @@ SOURCE_CAPS = {
 }
 
 
+def pool_powers(spans) -> dict:
+    """Band powers of several stretches as one: spans = [({track: [power per
+    band]}, seconds), ...]; each part's power is the duration-weighted mean, a
+    part absent from a stretch counting as silent there."""
+    total = sum(float(sec) for _, sec in spans)
+    if total <= 0:
+        return {}
+    out = {}
+    for powers, sec in spans:
+        w = float(sec) / total
+        for t, p in powers.items():
+            acc = out.setdefault(t, [0.0] * len(p))
+            for i, v in enumerate(p):
+                acc[i] += w * float(v)
+    return out
+
+
+def region_carriers(powers: dict, prof: dict, target: dict, min_gap=1.5, min_share=0.2) -> dict:
+    """{track: why} for the parts carrying at least `min_share` of a region
+    that is more than `min_gap` dB over the target: bringing one up would
+    put the excess back."""
+    gaps = region_gaps(prof, target)
+    out = {}
+    for region, (lo, hi) in REGIONS.items():
+        if gaps[region] < min_gap:
+            continue
+        idx = [i for i, c in enumerate(CENTRES) if lo <= c <= hi]
+        pr = {t: float(sum(p[i] for i in idx)) for t, p in powers.items()}
+        total = sum(pr.values())
+        for t, v in pr.items():
+            if total > 0 and v / total >= min_share and t not in out:
+                out[t] = (f"carries {100 * v / total:.0f}% of {lo}-{hi} Hz, "
+                          f"{gaps[region]:+.1f} dB over the reference")
+    return out
+
+
 def source_moves(powers: dict, prof: dict, target: dict, roles: Optional[dict] = None,
                  amount=0.8, min_gap=1.5, min_move=0.5) -> list:
     """Per-track EQ cuts that take a region's excess out where it comes from.
@@ -204,7 +240,8 @@ def source_moves(powers: dict, prof: dict, target: dict, roles: Optional[dict] =
             if g > -min_move:
                 continue
             mv = dict(REGION_EQ[region])
-            mv.update({"track": t, "region": region, "gain_db": round(g, 1), "share": round(pr[t] / total, 2),
+            mv.update({"track": t, "region": region, "gain_db": round(g, 1), "cap_db": cap,
+                       "share": round(pr[t] / total, 2),
                        "why": f"{lo}-{hi} Hz is {gap:+.1f} dB vs the reference; {t} carries "
                               f"{100 * pr[t] / total:.0f}% of it"})
             moves.append(mv)

@@ -342,6 +342,14 @@ class Bridge(ABC):
         ``plugin`` (index or name) is given."""
         raise NotImplementedError("this bridge cannot read plugins")
 
+    def set_instrument_preset(self, track_id: str, preset: str,
+                              plugin=None) -> dict:
+        """Load another preset on the track's instrument (or the plugin
+        named, by index or name), live. ONE undoable action when a preset
+        was loaded before (undo loads it again). Returns action_id, plugin,
+        plugin_index, preset (the label loaded), previous and undoable."""
+        raise NotImplementedError("this bridge cannot swap instrument presets")
+
     def set_plugin_parameter(self, track_id: str, plugin, parameter: str,
                              value: float) -> dict:
         """Set one plugin parameter (its own units). ONE undoable action.

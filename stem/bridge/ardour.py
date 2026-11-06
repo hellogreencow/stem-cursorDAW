@@ -645,6 +645,16 @@ class ArdourBridge(Bridge):
             out["plugins"] = []
         return out
 
+    def set_instrument_preset(self, track_id: str, preset: str,
+                              plugin=None) -> dict:
+        args = {"track_id": track_id, "preset": preset}
+        if plugin is not None:
+            args["plugin"] = plugin
+        r = self._mutate("set_instrument_preset", args)
+        out = dict(r)
+        out["action_id"] = self._record_action(r)
+        return out
+
     def set_plugin_parameter(self, track_id: str, plugin, parameter: str,
                              value: float) -> dict:
         r = self._mutate("set_plugin_parameter", {

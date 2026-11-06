@@ -1228,6 +1228,46 @@ class MockBridge(Bridge):
                 "plugins": [self._plugin_entry(p, i, parameters)
                             for i, p in enumerate(self._routes()[track_id].plugins)]}
 
+    # Presets the mock's instruments list (Surge XT: Stem's role presets).
+    MOCK_INSTRUMENT_PRESETS = {
+        "mock.piano": ["Grand", "Felt Piano", "Bright Grand"],
+        "mock.synth": ["Init", "Warm Pad", "Saw Lead"],
+    }
+
+    def _instrument_presets(self, plugin_id) -> list:
+        if plugin_id in self.MOCK_INSTRUMENT_PRESETS:
+            return list(self.MOCK_INSTRUMENT_PRESETS[plugin_id])
+        from .. import surge
+        if plugin_id == surge.SURGE_URI:
+            return [lab for _r, _p, lab in surge.presets()]
+        return []
+
+    def set_instrument_preset(self, track_id: str, preset: str,
+                              plugin=None) -> dict:
+        if track_id not in self._routes():
+            raise KeyError(f"no such track: {track_id}")
+        plugins = self._routes()[track_id].plugins
+        if plugin is not None:
+            i, p = self._find_plugin(track_id, plugin)
+        else:
+            found = [(i, p) for i, p in enumerate(plugins) if not p.get("effect")]
+            if not found:
+                raise ValueError(f"{track_id} has no instrument plugin; name one with plugin")
+            i, p = found[0]
+        labels = self._instrument_presets(p.get("id"))
+        hit = match_preset_label(labels, str(preset))
+        if not hit:
+            raise ValueError(f"no preset {preset!r} on {p.get('name') or p.get('id')} "
+                             f"(it has {len(labels)}: {', '.join(labels[:40]) or 'none listed'})")
+        before = p.get("preset") or None
+        action_id = self._checkpoint()
+        # a new dict: the overview hands out these entries, so a reader holding
+        # the old one (verification's "before") keeps the old preset
+        self._routes()[track_id].plugins[i] = dict(p, preset=hit)
+        return {"action_id": action_id, "plugin": p.get("name") or p.get("id"),
+                "plugin_index": i, "preset": hit, "previous": before,
+                "undoable": True}
+
     def set_plugin_parameter(self, track_id: str, plugin, parameter: str,
                              value: float) -> dict:
         if track_id not in self._routes():
@@ -1305,3 +1345,17 @@ class MockBridge(Bridge):
                 "current_snapshot": self.name, "is_snapshot": snap is not None,
                 "replaced": existed, "file": f"{self.name}/{name}.ardour",
                 "undo_entries": len(self._undo_stack)}
+
+
+def match_preset_label(labels, want: str):
+    """The bridge's preset match (bridge_impl.lua match_preset_label): exact,
+    then without case, then the patch after "role: " in Stem's "Stem <role>:
+    <patch>" Surge presets, then contained."""
+    lw = want.lower()
+    for rule in (lambda l: l == want, lambda l: l.lower() == lw,
+                 lambda l: l.lower().endswith(": " + lw) and len(l) > len(lw) + 1,
+                 lambda l: bool(lw) and lw in l.lower()):
+        for l in labels:
+            if rule(l):
+                return l
+    return None

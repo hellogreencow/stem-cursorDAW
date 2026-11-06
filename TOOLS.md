@@ -63,6 +63,7 @@ Every tool the agent can call, by area. Tools that change the session say what c
 - `add_sidechain_pump`: Sidechain-style pumping: the track ducks on every kick and breathes back in, the deep house 'pump' that makes bass and chords move with the drums and keeps the kick clear.
 - `get_plugins`: Read a track's plugin chain (instrument and effects, in order).
 - `list_effects`: List installed effect plugins (reverb, delay, filter, compressor, chorus, EQ...) with their ids, for add_effect.
+- `set_instrument_preset`: Swap the sound of a track's instrument live: load another preset on it (a Surge XT factory patch Stem installed as 'Stem <role>: <patch>', a drum kit, any plugin preset), keeping its notes, effects and fader.
 - `set_plugin_parameter`: Set one plugin parameter to a fixed value (a reverb's size, a delay's mix, a filter's mode).
 
 ## Buses, sends, drive, compression, mastering, risers

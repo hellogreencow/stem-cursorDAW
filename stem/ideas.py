@@ -317,7 +317,7 @@ HIT_DRIVE = {"pre": 2.0, "build": 5.0, "drop": 12.0, "break": 3.5}
 #: the Surge sound (2026-11-04) is calibrated so the drop measures about
 #: -9.5 LUFS (the reference house drops average -9.9) with the limiter at -1.5
 #: (2026-11-05) drop drive lowered for punch: 8.5 dB measured crest 10.7 dB at -10.7 LUFS on v3
-HIT_DRIVE_SURGE = {"pre": 1.0, "build": 4.0, "drop": 8.5, "break": 2.5}
+HIT_DRIVE_SURGE = {"pre": 1.0, "build": 4.0, "drop": 8.9, "break": 2.5}   # v4 (2026-11-06): 8.5 -> 8.9, measured
 #: the hit's instruments when sound="surge": Surge XT roles (stem/surge.py)
 #: and Stem's synthesized drum kit (stem/drumsynth.py)
 HIT_SURGE_ROLES = {"bass": "bass", "keys": "keys", "stabs": "stabs", "pad": "pad", "lead": "pluck_lead"}
@@ -361,6 +361,9 @@ HIT_TONE_EQ = {
     "Lead Hi": [{"kind": "bell", "freq_hz": 500, "gain_db": -3, "bandwidth_oct": 1.3},
                 {"kind": "bell", "freq_hz": 1800, "gain_db": -6, "bandwidth_oct": 1.6}],
     "Stabs": [{"kind": "bell", "freq_hz": 500, "gain_db": -6, "bandwidth_oct": 1.3}],
+    # (2026-11-06, v4) the keys play under drop 1, not drop 2: auto_mix with
+    # tonal_spans=[drop 1] found them carrying 25% of the extra 315-800 Hz
+    "Keys": [{"kind": "bell", "freq_hz": 500, "gain_db": -6, "bandwidth_oct": 1.3}],
     "Pad": [{"kind": "bell", "freq_hz": 500, "gain_db": -6, "bandwidth_oct": 1.3}],
     "Vocal Chops": [{"kind": "bell", "freq_hz": 3000, "gain_db": -3, "bandwidth_oct": 1.5},
                     {"kind": "bell", "freq_hz": 500, "gain_db": -3, "bandwidth_oct": 1.3}],
