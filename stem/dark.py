@@ -57,6 +57,11 @@ DARK_GAINS = {"Drums": 0, "Hats": -17, "Sub": -15, "Bass": -9, "Bass Grit": -13,
 #: reference at 40 Hz with a crest of 8.3 dB. The bass parts are written an
 #: octave up so they sound at A1 (55 Hz) / D2 (73 Hz).
 DARK_BASS_OCTAVE = 1
+#: (2026-11-07, live) the sub's note length: 1.35 beats (to the next kick)
+#: left the second render's drops at crest 9.1 dB; shorter notes leave the
+#: kick room between them
+DARK_SUB_BEATS = 0.8
+DARK_BASS_BEATS = 0.42
 #: the limiter's drive: held back before the drops (verse >= 3 LU under them)
 DARK_DRIVE = {"pre": 1.0, "build": 3.5, "drop": 7.5, "break": 2.0}
 #: the Music bus low-pass (Hz): pads and stabs never open past this in a drop
@@ -95,8 +100,12 @@ def dark_bass(tonic_pc: int, start: float, until: float, octave: int = 0) -> lis
     and the iv bars walk back down to the root."""
     out = []
     bar, b = 0, start
-    pat = [(0.5, 0.42, 0, 112), (1.5, 0.42, 0, 104), (2.25, 0.2, 0, 92), (2.5, 0.42, 0, 108), (3.5, 0.4, 0, 100)]
-    pat2 = [(0.5, 0.42, 0, 112), (1.5, 0.42, 0, 104), (2.25, 0.2, 0, 92), (2.5, 0.42, 0, 108), (3.5, 0.2, 12, 104),
+    # (2026-11-07, live) 0.3-beat notes (with the bass 2.5 LU under the kick)
+    # measured crest 9.0 / 9.2 against 9.1 / 9.2 at 0.42 and drop 1 brighter
+    # (1-6 kHz -16.2 vs -16.9 dB): not kept
+    L = DARK_BASS_BEATS
+    pat = [(0.5, L, 0, 112), (1.5, L, 0, 104), (2.25, 0.2, 0, 92), (2.5, L, 0, 108), (3.5, L, 0, 100)]
+    pat2 = [(0.5, L, 0, 112), (1.5, L, 0, 104), (2.25, 0.2, 0, 92), (2.5, L, 0, 108), (3.5, 0.2, 12, 104),
             (3.75, 0.2, 0, 96)]
     while b < until - 1e-6:
         chord = (bar // 2) % 2                     # 0: i, 1: iv
@@ -117,7 +126,7 @@ def dark_sub(tonic_pc: int, start: float, until: float, octave: int = 0) -> list
         r = bass_root(tonic_pc, 0 if (bar // 2) % 2 == 0 else 5) + 12 * octave
         for off in (0.5, 2.5):
             if b + off < until - 1e-6:
-                out.append({"pitch": r, "start_beat": b + off, "length_beats": 1.35, "velocity": 104})
+                out.append({"pitch": r, "start_beat": b + off, "length_beats": DARK_SUB_BEATS, "velocity": 104})
         b += 4
         bar += 1
     return out
@@ -345,7 +354,7 @@ def build_dark(execute: Callable, hook: Optional[list], tonic_pc: int, groove: O
     S("add_send", tracks=["Chords", "Pad"] + memo_tracks, bus_id="Reverb", level_db=-10)
 
     # weight and grit: the reese saturated and its filter moving
-    S("add_drive", track_id="Bass", amount="gritty")
+    S("add_drive", track_id="Bass", amount="warm")       # gritty measured crest 9.1 (2026-11-07)
     S("add_drive", track_id="Bass Grit", amount="heavy", distort=True)
     S("add_filter_sweep", track_id="Bass", kind="lowpass", resonance=2.0, sweeps=(
         bass_filter_sweeps(H_VERSE + 16, H_BUILD, 220, 600) + bass_filter_sweeps(H_BUILD, H_DROP, 300, 900)

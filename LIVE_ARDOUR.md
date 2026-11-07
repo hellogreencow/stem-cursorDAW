@@ -2178,3 +2178,30 @@ source EQs measured 5.48, i.e. no better). The reference mp3s roll off above ~16
 which inflates the top-band gap. The limiter (ceiling -1.8, drop drive 11.9 dB) reaches
 -9.8/-9.5 LUFS in the drops with -1.5 dBTP after the 256k mp3; louder than ~-10.3 at a
 -2.5 ceiling was not reachable (0.2 LU per 1.7 dB drive: the limiter was saturated).
+
+## Dark drop, live (2026-11-07, stock Ardour 9.8, Oli's memo)
+
+`scripts/memo_to_track.py --structure hit --mood dark --auto-mix --reference house_drop` end to end,
+six runs on a fresh session each.
+
+Surge audition (one 4-bar A/D bass line or Am9/Dm9 chord per patch, solo export, 123 bpm; share of
+the patch's own total): Evilous below 120 Hz -0.4 dB, 1-6 kHz -15.5, centroid moving 376 Hz
+(picked); Dist Bass 1 120-500 Hz -5.4, 1-6 kHz -16.6 (the drop-2 grit layer); Wide Bassline
+-24.3 dB RMS and 1-6 kHz -8.9 (too quiet, brighter); Rumble / Behemoth almost pure sub at +7-8 dBFS
+peaks. Soft Suitcase centroid 324 Hz (stabs), Moody Statement 359 Hz (pad).
+
+| live failure | cause | fix |
+|---|---|---|
+| "needs Surge XT with Stem's presets" with 39 installed | `list_instruments` shows an instrument's first 30 presets without a query; "Stem sub: Sub 1" was cut off | `surge.installed_presets(S, role)` asks with a query per role; the hit's `surge_instruments` uses it too |
+| add_filter_sweep refused (52 sweeps, max 32) | one sweep per bar of bass | the bass filter opens/closes over two bars each |
+| drop +11 dB over the reference at 40 Hz, crest 8.3 | Sub 1 and Evilous sound an octave under the note (solo Sub peaked at 36.7 Hz for D2, Evilous at 27 Hz) | `DARK_BASS_OCTAVE = 1` |
+| drums made the most 1-3 kHz in the drop | the kick's 1.1 kHz knock, the clap at 2.3 kHz | Deep Dark Kit knock 0.12, clap at 0.9 kHz, Drums bell 2.3 kHz -4 dB |
+| calibrate printed a drive nobody measured | it moved after its 2nd render and stopped | up to 3 renders, the last move measured |
+| engine dialog left open on `-N` | the launch clicks missed it | go_new.py clicks Start (1166, 715) |
+
+Runs (drop 1 / drop 2, mp3): run 4 -9.8 / -9.3 LUFS, crest 9.2 / 9.1, TP -0.95 (ceiling -1.3: too
+hot); run 5 (shipped, ceiling -1.6, sub notes 0.8 beats, bass "warm") -10.0 / -9.7, crest 9.1 /
+9.2, TP -1.39; run 6 (bass notes 0.3 beats, bass 2.5 LU under the kick) -9.9 / -9.7, crest 9.0 /
+9.2, drop 1's 1-6 kHz -16.2 (brighter than run 5's -16.9): not kept. The v4 lead-cut riddle: the
+EQ readback is not stale (a set then an immediate read gives the new value, live); `_eq_cut` now
+records why it did not merge (`merge`, `merge_error`) instead of swallowing it.

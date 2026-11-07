@@ -40,6 +40,7 @@ BALANCE = {
             "pad": -9.0, "keys": -7.0},
     # the dark drop (structure="hit", mood="dark", 2026-11-07): the kick and the bass carry it,
     # the chops' hook sits under them, chords and pad further down, hats a texture
+    # (bass at -2.5 LU measured no more crest and a brighter drop 1, live 2026-11-07)
     "dark": {"kick": 0.0, "bass": -1.0, "perc": -6.0, "tops": -10.0, "vocal": -4.0, "lead": -6.0,
              "pad": -11.0, "keys": -7.0},
 }

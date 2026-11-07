@@ -50,10 +50,12 @@ def test_dark_bass_is_root_heavy_off_the_kick_and_low():
     assert len([n for n in b if n["start_beat"] < 4]) <= 6
     # bars 1-2 on the i (A), bars 3-4 on the iv (D)
     assert {n["pitch"] for n in b if n["start_beat"] < 8} <= {33, 45}
+    assert max(n["length_beats"] for n in b) <= DK.DARK_BASS_BEATS              # gaps for the kick
     assert 38 in {n["pitch"] for n in b if n["start_beat"] >= 8}
     assert {n["pitch"] - 12 for n in DK.dark_bass(9, 0, 4, octave=1)} <= {33, 45}
     s = DK.dark_sub(9, 0, 8)
     assert [n["start_beat"] for n in s] == [0.5, 2.5, 4.5, 6.5] and {n["pitch"] for n in s} == {33}
+    assert all(n["length_beats"] <= 1.0 for n in s)          # room for the kick between them
 
 
 def test_dark_motif_is_three_notes_minor_and_under_three_khz():
@@ -161,6 +163,7 @@ def test_dark_balance_and_kit():
     from stem.ears import critic as C
     b = C.BALANCE["dark"]
     assert C.style_key("dark") == "dark" and b["bass"] > C.BALANCE["hit"]["bass"]
+    assert b["vocal"] - b["bass"] <= -1.0                                        # the bass over the hook
     assert b["vocal"] < C.BALANCE["hit"]["vocal"] and b["tops"] < C.BALANCE["hit"]["tops"]
     k = DS.kit()
     m = DS.measure(np.asarray(k["stem_dark_kick.wav"]))

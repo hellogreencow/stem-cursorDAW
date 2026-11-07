@@ -137,3 +137,30 @@ Tried and backed out: Saw Pluck on the lead (centroid 1.0 vs 0.5 kHz) took littl
 level-matched and put 8-16 kHz up ~2 dB. Muting the reverb bus moved 315-800 Hz by 0.03 dB: not the
 source. Renders of the same session differ by about 0.1-0.5 dB per region from run to run, so single
 before/after reads inside auto_mix are noisy. Not verified by ear.
+
+## The dark drop: --mood dark (2026-11-07)
+
+Oli on the bright hit (v1-v4): "The drop sucks it sounds like Mario kart music". The cause: a bright
+pluck playing a busy six-note melody over i-VI-III-VII (the video-game "victory" move), a bouncy
+offbeat bass, clean dry synths. `track_from_idea(structure="hit", mood="dark")` (stem/dark.py) is a
+new song in the same sections: A minor (any minor key), 123 bpm, Am9 Am9 Dm9 Dm9 (breakdown Am11
+Fmaj7 Dm9 Em7) voiced C3-G4 on Soft Suitcase + Moody Statement, low-passed (Music bus, never above
+3.2 kHz) and pumping; the drop carried by a kick tuned to A1 (Stem Deep Dark Kit) and Surge
+"Evilous" rolling five notes a bar off the kick, saturated, its low-pass opening every two bars, a
+sub under it; clap 2 and 4, soft offbeat hats, a snare roll only in the builds; the memo's
+syllables on a 3-note minor call (A4 C5 A4 / A4 C5 E4 / A4 C5 D5 / C5 A4 F4); a beat of silence
+before each drop; drop 2 adds the bass an octave up distorted and a second chop answer. No lead.
+
+    python scripts/memo_to_track.py ~/oli_beatbox_nov4.m4a stem_dark_drop.mp3 --structure hit \
+        --mood dark --auto-mix --reference house_drop --drop-lufs -10.2 --ceiling -1.6 \
+        --clip stem_dark_drop_clip.mp3 --render-dir /home/user/ardtest/exp --host-prefix /srv/c9
+
+`--clip` writes the 8 s before drop 1 and 17 s of it (`--clip-before`, `--clip-length`).
+Measured on the 256k mp3 (run 5, the one shipped; drop 1 / drop 2): -10.0 / -9.7 LUFS, crest
+9.1 / 9.2 dB, true peak -1.39 dBTP; spectral centroid 166 / 211 Hz (v4 282 / 301); share of
+20-120 Hz -1.1 / -1.8 dB (v4 -2.1 / -2.1); 1-6 kHz -16.9 / -15.9 (v4 -16.3 / -14.4); 6-16 kHz
+-26.1 / -25.4 (v4 -20.2 / -20.2); distance to house_drop 3.1 / 3.5 dB (v4 3.9 / 4.1). Sections:
+intro -16.7, verse -14.3, build -12.0, breakdown -19.0, build 2 -11.9, outro -12.0 LUFS.
+Live bugs fixed: see LIVE_ARDOUR.md "Dark drop". Open: crest misses 9.5 (the limiter does ~5 dB
+at -10 LUFS on this dense, saturated low end; shorter bass notes and the bass 2.5 LU under the
+kick measured no better), and nobody has listened by ear.
