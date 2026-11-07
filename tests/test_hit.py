@@ -160,4 +160,4 @@ def test_memo_to_track_passes_structure_and_phrase(monkeypatch, tmp_path):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     src = open(spec.origin).read()
-    assert '"--structure"' in src and 'kw["structure"] = "hit"' in src and '"style": "hit"' in src
+    assert '"--structure"' in src and 'kw["structure"] = "hit"' in src and '"dark" if r.get("mood") == "dark" else "hit"' in src

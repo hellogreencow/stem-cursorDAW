@@ -318,7 +318,7 @@ def test_synth_fx_writes_crash_reverse_crash_and_impact(tmp_path):
             b = os.path.basename(p)
             assert w.getnframes() > (48000 if b in (
                 "stem_impact.wav", "stem_noise_crash.wav", "stem_reverse_crash.wav")
-                else 5000 if b.startswith("stem_punch_hat") else 7000)
+                else 5000 if b.startswith(("stem_punch_hat", "stem_dark_hat")) else 7000)
     with wave.open(os.path.join(str(tmp_path), "stem_reverse_crash.wav")) as w:
         assert abs(w.getnframes() / 48000 - 1.95) < 0.01
 

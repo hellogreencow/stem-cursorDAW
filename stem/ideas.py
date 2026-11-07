@@ -397,13 +397,11 @@ def surge_instruments(S) -> Optional[dict]:
     from stem import surge as SG
     from stem.kits import DRUMKV1_URI
     inst = (S("list_instruments") or {}).get("instruments") or []
-    sx = next((e for e in inst if e.get("id") == SG.SURGE_URI), None)
-    if not sx:
+    if not any(e.get("id") == SG.SURGE_URI for e in inst):
         return None
-    have = set(sx.get("presets") or [])
     out = {}
     for role, srole in HIT_SURGE_ROLES.items():
-        p = SG.pick(srole, have, prefer=HIT_SURGE_PREFER.get(role))
+        p = SG.pick(srole, SG.installed_presets(S, srole), prefer=HIT_SURGE_PREFER.get(role))
         if not p:
             return None
         out[role] = {"instrument_id": p[0], "preset": p[1]}

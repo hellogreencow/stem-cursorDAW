@@ -66,6 +66,26 @@ ROLE_PATCHES = {
     "keys": [("Keys/DX EP", "FM electric piano: most of it 0.5-2 kHz, chords read clearly"),
              ("Keys/EP 1", "darker electric piano"),
              ("Keys/Soft Suitcase", "soft suitcase Rhodes, darkest")],
+    # (2026-11-07) the dark / deep house drop: Oli heard v4's bright pluck over
+    # major-sounding chords as "Mario Kart music". These roles carry a drop on
+    # weight instead of brightness; the order is the live audition's (LIVE_ARDOUR.md,
+    # "Dark drop").
+    "dark_bass": [("Basses/Evilous", "audition 2026-11-07: weight and motion with little top: below 120 Hz "
+                                     "-0.4 dB of the total, 1-6 kHz -15.5, centroid moves 376 Hz"),
+                  ("Basses/Dist Bass 1", "gritty mids for a layer: 120-500 Hz -5.4 dB, 1-6 kHz -16.6"),
+                  ("Basses/Doomsday", "big dark bass, 120-500 Hz -4.5 dB"),
+                  ("Basses/Wide Bassline", "moving reese, but quiet (-24 dB RMS) and brighter (1-6 kHz -8.9)"),
+                  ("Basses/Rumble", "almost pure sub (-0.1 dB below 120 Hz), very hot (+8.4 dBFS peak)"),
+                  ("Basses/Behemoth", "sub with some low mids, hot")],
+    "dark_stab": [("Keys/Soft Suitcase", "audition 2026-11-07: centroid 324 Hz, 1-6 kHz -20 dB, nothing under 120 Hz"),
+                  ("Keys/EP 1", "darker electric piano"),
+                  ("Keys/House Organ", "deep house organ stab"),
+                  ("Polysynths/Smooth Stabs", "short polyphonic saw stab")],
+    "dark_pad": [("Pads/Moody Statement", "audition 2026-11-07: centroid 359 Hz, 1-6 kHz -23.5 dB"),
+                 ("Pads/Ghost Pad", "airy, haunted pad"),
+                 ("Pads/Semihaunt", "haunted pad"),
+                 ("Pads/Winter Warmer", "soft evolving pad"),
+                 ("Pads/Distant", "distant pad")],
     "vox": [("Pads/Synth Choir MW O-Ah", "synth choir, vowel-like"),
             ("Leads/Vocal Lead", "formant lead that reads as a voice")],
 }
@@ -193,6 +213,17 @@ def install(dest=None, factory=None, extra=None):
         with open(os.path.join(bundle, "manifest.ttl"), "w") as f:
             f.write("\n".join(manifest) + "\n")
     return {"bundle": bundle if written else None, "presets": written, "skipped": skipped}
+
+
+def installed_presets(S, role: str) -> set:
+    """The installed Stem presets of a role, through list_instruments with a
+    query ("Stem <role>:"). (2026-11-07, live) list_instruments shows only an
+    instrument's first 30 presets without a query, and Stem installs 39 for
+    Surge XT, so a role late in the alphabet (sub, vox) looked missing."""
+    prefix = preset_label(role, "x")[:-1]
+    inst = (S("list_instruments", query=prefix) or {}).get("instruments") or []
+    sx = next((e for e in inst if e.get("id") == SURGE_URI), None)
+    return {p for p in (sx or {}).get("presets") or [] if p.startswith(prefix)}
 
 
 def pick(role: str, available=None, prefer: Optional[str] = None):

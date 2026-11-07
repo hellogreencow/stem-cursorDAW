@@ -467,8 +467,9 @@ def test_kits_install_writes_a_bundle_and_skips_incomplete_kits(tmp_path):
     roots = _fake_hydrogen(tmp_path / "h")
     r = kits.install(dest=str(tmp_path / "lv2"), roots=roots)
     # the Punch House Kit is Stem's own synthesized drums plus the shared
-    # percussion, so it installs wherever the Deep House Kit does
-    assert r["kits"] == ["Stem Deep House Kit", "Stem Punch House Kit"]
+    # percussion, so it installs wherever the Deep House Kit does; so does the
+    # dark drop's Deep Dark Kit (2026-11-07)
+    assert r["kits"] == ["Stem Deep House Kit", "Stem Punch House Kit", "Stem Deep Dark Kit"]
     assert "Stem Classic House Kit" in r["skipped"]
     man = (tmp_path / "lv2" / kits.BUNDLE / "manifest.ttl").read_text()
     assert "stem-deep-house-kit.ttl" in man and "classic" not in man

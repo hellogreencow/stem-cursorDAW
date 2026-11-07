@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field
 
 from .core import registry
 from ..ears import hum as H
-from .. import ideas
+from .. import ideas, dark
 
 
 def _x(ctx):
@@ -291,6 +291,11 @@ class TrackFromIdeaArgs(BaseModel):
         "structure=hit: the instruments. surge: Surge XT factory patches picked by role "
         "(stem/surge.py) and Stem's synthesized Punch House Kit; stock: the MDA/Calf/Zyn "
         "instruments; auto: surge when its Stem presets are installed"))
+    mood: Literal["bright", "dark"] = Field(default="bright", description=(
+        "structure=hit: bright: the pop hit (pluck lead hook, i-VI-III-VII); dark: a deep / "
+        "afro-tech house drop carried by the kick and a rolling saturated bass, dark minor 9th "
+        "chords filtered and pumping, your memo's syllables on a 3-note minor hook, no lead "
+        "(stem/dark.py; A minor at 123 bpm unless key/bpm are given; always minor)"))
     vocal: Literal["auto", "chops", "robot", "none"] = Field(default="auto", description=(
         "structure=hit: what sings the hook. chops: your memo's syllables tuned to it "
         "(render_memo_chops); robot: Stem's formant voice; none: the lead carries it; auto: "
@@ -339,7 +344,11 @@ def track_from_idea(args, ctx):
     tonic = H.NAMES_SHARP.index(k["key"])
     bpm = args.bpm or 121.0
     log = []
-    if args.structure == "hit":
+    if args.structure == "hit" and args.mood == "dark":
+        t = tonic if k["scale"] == "minor" else (tonic + 9) % 12      # a major hum: its relative minor
+        res = dark.build_dark(_x(ctx), a["notes"], t, None, args.bpm or dark.DARK_BPM, log,
+                              memo_path=args.hum_path if args.vocal != "none" else None)
+    elif args.structure == "hit":
         vocal = args.vocal if args.vocal != "auto" else "chops"
         res = ideas.build_hit(_x(ctx), a["notes"], tonic, k["scale"], None, bpm, log,
                               phrase=args.phrase or ideas.HIT_PHRASE, sound=args.sound, vocal=vocal,
@@ -371,11 +380,13 @@ def _track_from_groove(args, ctx):
     drums = g["drums"]
     if not any(d["part"] == "pon" for d in drums):
         return {"error": "the groove has no low hits ('pon', 'dum', 'boom') to build the hook from"}
-    tonic = H.NAMES_SHARP.index(H._sharp(args.key)) if args.key else 5
-    scale = args.scale or "minor"
+    dark_mood = args.structure == "hit" and args.mood == "dark"
+    default_tonic = dark.DARK_KEY[0] if dark_mood else 5
+    tonic = H.NAMES_SHARP.index(H._sharp(args.key)) if args.key else default_tonic
+    scale = "minor" if dark_mood else (args.scale or "minor")
     motif = H.brightness_motif(drums, tonic, scale)
     hook = ideas.groove_hook(drums, motif)
-    bpm = args.bpm or 121.0
+    bpm = args.bpm or (dark.DARK_BPM if dark_mood else 121.0)
     clip = None
     if args.use_memo_audio:
         hits = g["hits"]
@@ -383,7 +394,12 @@ def _track_from_groove(args, ctx):
                 "end_s": min(g["seconds"], hits[-1]["end"] + 0.25), "align_s": hits[0]["start"],
                 "source_bpm": g["tempo"]["bpm"], "target_lufs": -17.0}
     log = []
-    if args.structure == "hit":
+    if dark_mood:
+        if clip:
+            clip["target_lufs"] = -16.0
+        res = dark.build_dark(_x(ctx), hook, tonic, groove=drums, bpm=bpm, log=log, memo_clip=clip,
+                              memo_path=args.groove_path if args.vocal != "none" else None)
+    elif args.structure == "hit":
         if clip:
             clip["target_lufs"] = -16.0
         vocal = args.vocal if args.vocal != "auto" else ("chops" if args.use_memo_audio else "robot")

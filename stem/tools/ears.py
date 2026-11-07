@@ -666,8 +666,14 @@ def _eq_cut(ctx, track, mv) -> tuple:
             floor = float(mv.get("cap_db", -18.0))
             g = max(-18.0, min(g_old, max(floor, g + g_old)))
             r = _run_add_eq({"track_id": track, "bands": [dict(band, gain_db=g)]}, ctx)
-    except Exception:
-        pass
+        elif isinstance(r, dict) and not r.get("error"):
+            # (2026-11-07) say why no older cut was merged: v4's live pass twice
+            # left a fresh -4.8 dB lead cut over a -9 dB one (the mock merges to
+            # -9) and nothing on record said which condition failed
+            r = {**r, "merge": {"section": sec, "old_freq_hz": f_old, "old_gain_db": g_old,
+                                "merged": False}}
+    except Exception as e:                    # recorded, not swallowed
+        r = {**(r if isinstance(r, dict) else {}), "merge_error": f"{type(e).__name__}: {e}"}
     return r, round(g, 1)
 
 
@@ -714,7 +720,8 @@ def source_tone(ctx, a, rep, state, scope_end):
         ok = _ok(r)
         out["_actions"] += _ids(r)
         out["moves"].append({**{k: mv[k] for k in ("track", "region", "kind", "freq_hz", "share", "why")},
-                             "gain_db": g, "ok": ok, **({} if ok else {"error": str(r.get("error"))[:200]})})
+                             "gain_db": g, "ok": ok, **({} if ok else {"error": str(r.get("error"))[:200]}),
+                             **{k: r[k] for k in ("merge", "merge_error") if isinstance(r, dict) and k in r}})
     rep2 = do_listen(ctx, a.start_beat, a.end_beat, a.tracks, None, a.style, a.roles, tag="source_tone")
     rebal = []
     # (2026-11-06) the parts that carry a region still over the reference are

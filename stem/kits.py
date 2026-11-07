@@ -159,6 +159,27 @@ KITS["Stem Punch House Kit"] = {
     },
 }
 
+#: The dark drop's kit (2026-11-07, stem/dark.py): the Punch House Kit's
+#: design made heavier and darker for a deep house drop: a kick tuned to A1
+#: (55 Hz) with a longer body (decay 0.22 s), half the click and a third of
+#: the 1.1 kHz knock, a clap centred at 0.9 kHz with a longer tail and room, a snare at 165 Hz for
+#: the build rolls, a softer closed hat.
+KITS["Stem Deep Dark Kit"] = {
+    "about": "dark deep house kit, synthesized by Stem: heavy kick tuned to A1, dark roomy "
+             "clap, low snare for rolls, soft hats",
+    "notes": {
+        **_PERC,
+        36: (SYNTH, "stem_dark_kick.wav", {}),
+        35: (SYNTH, "stem_punch_kick_low.wav", {}),
+        38: (SYNTH, "stem_dark_snare.wav", {}),
+        39: (SYNTH, "stem_dark_clap.wav", {}),
+        40: (SYNTH, "stem_punch_clap_wide.wav", {}),
+        42: (SYNTH, "stem_dark_hat.wav", HAT),
+        44: (SYNTH, "stem_punch_hat_soft.wav", HAT),
+        46: (SYNTH, "stem_punch_hat_open.wav", HAT),
+    },
+}
+
 #: Afro house (2026-11-03): the hand drums are Hydrogen's "circAfrique v4"
 #: kit (GPL, real West African djembes and the three dunun drums, recorded
 #: dry): djembe tone / slap / bass on the conga notes, a second djembe on the

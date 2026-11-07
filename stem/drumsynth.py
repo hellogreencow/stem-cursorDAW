@@ -113,11 +113,17 @@ def snare(seed=4, f0=190.0):
 
 
 def kit():
-    """{filename: samples} for the Punch House Kit."""
+    """{filename: samples} for the Punch House Kit and the Deep Dark Kit."""
     return {"stem_punch_kick.wav": kick(), "stem_punch_kick_low.wav": kick(f_end=43.65, decay=0.22),
             "stem_punch_clap.wav": clap(), "stem_punch_clap_wide.wav": clap(seed=5, tail=0.14, room=0.45),
             "stem_punch_hat.wav": hat(), "stem_punch_hat_open.wav": hat(True),
-            "stem_punch_hat_soft.wav": hat(seed=6) * 0.6, "stem_punch_snare.wav": snare()}
+            "stem_punch_hat_soft.wav": hat(seed=6) * 0.6, "stem_punch_snare.wav": snare(),
+            # (2026-11-07) the Deep Dark Kit: a heavier kick tuned to A1 (the tonic of the
+            # dark drop's A minor), a softer click; a darker, roomier clap; a lower snare
+            "stem_dark_kick.wav": kick(f_end=55.0, decay=0.22, hold=0.04, knock=0.12, click=0.15, drive=1.8),
+            "stem_dark_clap.wav": clap(seed=7, tail=0.16, room=0.50, center=900.0),
+            "stem_dark_snare.wav": snare(seed=8, f0=165.0),
+            "stem_dark_hat.wav": hat(seed=9) * 0.7}
 
 
 def measure(x, sr=SR):
