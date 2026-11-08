@@ -1019,6 +1019,17 @@ local ALL_EFFECTS = {
       { "Input Gain", 0.015625, 64, 1 },
       { "Output Gain", 0.015625, 64, 1 },
   } },
+  -- read live on 9.8, 2026-11-08 (the name's typo is Calf's)
+  { uri = "http://calf.sourceforge.net/plugins/PsyClipper", name = "Calf Psychoachoustic Clipper", params = {
+      { "Bypass", 0, 1, 0, toggle=true },
+      { "Input Gain", 0.015625, 64, 1 },
+      { "Output Gain", 0.015625, 64, 1 },
+      { "Clip Level", 0.0625, 1, 1 },
+      { "Hear Difference", 0, 1, 0, toggle=true },
+      { "Adaptive Distortion", 0, 1, 0.5 },
+      { "Iterations", 0, 20, 10, int=true },
+      { "Auto-level", 0, 1, 1, toggle=true },
+  } },
   { uri = "http://calf.sourceforge.net/plugins/Saturator", name = "Calf Saturator", params = {
       { "Bypass", 0, 1, 0, toggle=true },
       { "Input Gain", 0.015625, 64, 1 },

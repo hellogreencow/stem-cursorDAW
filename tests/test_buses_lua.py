@@ -343,3 +343,27 @@ def test_make_tracks_audible_leaves_a_kit_track_alone(tmp_path):
     fixed = steps[1].result["fixed"]
     assert all(f["track_id"] != "Kit" for f in (fixed if isinstance(fixed, list) else []))
     assert route(steps[1].state, "Kit")["instrument"] == KIT
+
+
+@pytest.mark.parametrize("ardour", VERSIONS)
+def test_master_chain_soft_clipper_sits_before_the_compressor_and_limiter(session, ardour):
+    # 2026-11-08 (dark drop punch): clip_db puts Calf PsyClipper after the air
+    # shelf and before the glue compressor and the limiter, auto-level off
+    b, ctx = session(ardour, effects=True)
+    r = run(ctx, "add_master_chain", clip_db=-3)
+    m = b.state()["master"]["effects"]
+    assert [e["name"] for e in m] == ["ACE EQ", "Calf Psychoachoustic Clipper", "ACE Compressor (stereo)",
+                                      "x42-dpl - Digital Peak Limiter Stereo"]
+    cp = m[1]["params"]
+    assert cp["Clip Level"]["value"] == pytest.approx(10 ** (-3 / 20), abs=1e-4)
+    assert cp["Auto-level"]["value"] == 0 and cp["Input Gain"]["value"] == 1 and cp["Output Gain"]["value"] == 1
+    assert r["clipper"]["clip_db"] == -3
+    u = run(ctx, "undo")
+    assert u["undone"] and b.state()["master"]["effects"] == []
+
+
+@pytest.mark.parametrize("ardour", VERSIONS)
+def test_master_chain_without_a_clipper_installed_says_so_and_still_limits(session, ardour):
+    b, ctx = session(ardour)          # no effects profile: nothing installed
+    r = registry.execute("add_master_chain", {"clip_db": -3}, ctx)
+    assert r.get("error") or r["clipper"].get("skipped")

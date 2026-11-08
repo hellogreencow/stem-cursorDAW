@@ -131,6 +131,13 @@ MOCK_EFFECTS = {
         "params": [("Input Gain", 0.015625, 64.0, 1.0, True), ("Output Gain", 0.015625, 64.0, 1.0, True),
                    ("Mix", 0.0, 1.0, 1.0, False), ("Saturation", 0.1, 10.0, 5.0, True),
                    ("Blend", -10.0, 10.0, 10.0, False), ("Tone", 80.0, 8000.0, 2000.0, True)]},
+    # read live on 9.8, 2026-11-08 (the name's typo is Calf's)
+    "http://calf.sourceforge.net/plugins/PsyClipper": {
+        "name": "Calf Psychoachoustic Clipper", "creator": "Calf Studio Gear", "category": "Dynamics Plugin",
+        "params": [("Bypass", 0.0, 1.0, 0.0, False), ("Input Gain", 0.015625, 64.0, 1.0, True),
+                   ("Output Gain", 0.015625, 64.0, 1.0, True), ("Clip Level", 0.0625, 1.0, 1.0, False),
+                   ("Adaptive Distortion", 0.0, 1.0, 0.5, False), ("Iterations", 0.0, 20.0, 10.0, False),
+                   ("Auto-level", 0.0, 1.0, 1.0, False)]},
     "http://zynaddsubfx.sourceforge.net/fx#Distortion": {
         "name": "ZynDistortion", "creator": "ZynAddSubFX", "category": "Distortion Plugin",
         "params": [("L/R Cross", 0.0, 127.0, 35.0, False), ("Drive", 0.0, 127.0, 56.0, False),

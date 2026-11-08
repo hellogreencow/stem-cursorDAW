@@ -100,6 +100,9 @@ def main(argv=None):
                     help="hit: also write a short mp3 here: --clip-before seconds before drop 1 and the drop after it")
     ap.add_argument("--clip-before", type=float, default=8.0)
     ap.add_argument("--clip-length", type=float, default=25.0)
+    ap.add_argument("--no-punch", action="store_true",
+                    help="hit --mood dark: skip the punch moves after auto_mix (a cleaner low end: "
+                         "the reese off the sub's octave, the sub 4 dB down; stem/dark.py DARK_PUNCH_EQ)")
     ap.add_argument("--auto-mix", action="store_true",
                     help="hit: let auto_mix listen to the first drop and fix the balance before the render")
     ap.add_argument("--sound", choices=["auto", "surge", "stock"], default="auto",
@@ -153,6 +156,10 @@ def main(argv=None):
         if a.reference:
             am["reference"] = a.reference
         mixed = registry.execute("auto_mix", am, ctx)
+    punch = None
+    if a.structure == "hit" and r.get("mood") == "dark" and not a.no_punch:
+        from stem import dark
+        punch = dark.apply_punch(lambda t, kw: registry.execute(t, kw, ctx))
     drive = None
     if a.structure == "hit" and (a.drop_lufs is not None or a.ceiling is not None):
         drive = calibrate(ctx, r, a, registry, A)
@@ -174,7 +181,7 @@ def main(argv=None):
                       "progression": r.get("progression"), "hook": r.get("hook"), "mode": mode, "calls": r["calls"], "sections": r["sections"],
                       "structure": a.structure,
                       "auto_mix": mixed and {k: mixed.get(k) for k in ("score_before", "score_after", "stopped", "tonal")},
-                      "drive": drive, "sound": r.get("sound"), "vocal": r.get("vocal"),
+                      "drive": drive, "punch": punch, "sound": r.get("sound"), "vocal": r.get("vocal"),
                       "lufs": round(A.integrated_lufs(x, sr), 1), "true_peak_db": round(A.true_peak_db(x, sr), 2),
                       "groove": r.get("groove") and {k: r["groove"].get(k) for k in ("tempo", "counts", "motif")}},
                      indent=1, default=str))

@@ -350,6 +350,8 @@ def add_compressor(args, ctx):
 
 LIMITERS = ["x42-dpl - Digital Peak Limiter Stereo", "Calf Limiter", "MDA Limiter"]
 EQS = ["ACE EQ"]
+#: soft clippers for add_master_chain(clip_db=...) (the name's typo is Calf's)
+CLIPPERS = ["Calf Psychoachoustic Clipper"]
 #: The master's air shelf. Measured 2026-10-24 on the Diplo drop (LIVE_ARDOUR.md
 #: "Top end"), which sat 14.8 dB under its total from 3 to 10 kHz: 4 dB at
 #: 6 kHz lifted 3-10 kHz by 1.5 dB and 10-20 kHz by 2.7 dB while 2-5 kHz (the
@@ -373,6 +375,12 @@ class MasterChain(BaseModel):
                                           "top overshoots 1.1 dB in the encoder), so "
                                           "-2.5")
     glue: bool = Field(default=True, description="A gentle 2:1 compressor before the limiter")
+    clip_db: Optional[float] = Field(default=None, ge=-24, le=0, description=(
+        "A soft clipper (Calf PsyClipper, auto-level off, unity gain) at this level in dBFS "
+        "after the air shelf, before the glue compressor and the limiter, so the "
+        "limiter works less on the loudest transients. None = no clipper. Measured "
+        "2026-11-08 on the dark drop at -10 LUFS: clipping 3 dB under the mix's peak "
+        "bought +0.15 dB crest, 6 dB none (LIVE_ARDOUR.md 'Dark drop punch')"))
     glue_threshold_db: float = Field(default=-12.0, ge=-60, le=0)
     air_db: float = Field(default=AIR_DB, ge=0, le=8,
                           description="High shelf (ACE EQ) before the compressor: lifts "
@@ -387,7 +395,8 @@ class MasterChain(BaseModel):
     "add_master_chain",
     "Master the session inside Ardour: an air shelf (ACE EQ high shelf, "
     "air_db at air_hz; 0 turns it off), an optional glue compressor and a "
-    "true-peak limiter on the Master bus, driven by drive_db with a ceiling "
+    "true-peak limiter on the Master bus (clip_db adds a soft clipper before them), "
+    "driven by drive_db with a ceiling "
     "under -1 dBTP, so the export is loud and never clips. Raise drive_db "
     "for a louder drop (measure the export: each dB of drive is ~1 LU on "
     "material that is already being limited, less on quiet parts, which is "
@@ -407,6 +416,17 @@ def add_master_chain(args, ctx):
                 out["air"] = {"plugin": q[1], "plugin_index": q[0], "settings": applied}
             else:
                 out["air"] = {"skipped": "ACE EQ not found"}
+        if args.clip_db is not None:
+            applied = {}
+            k = _add(ctx, "Master", CLIPPERS, actions, reuse=False)
+            if k is not None:
+                _set(ctx, "Master", k[0], {"Auto-level": 0, "Input Gain": 1.0, "Output Gain": 1.0,
+                                           "Clip Level": max(0.0625, 10 ** (args.clip_db / 20.0))},
+                     actions, applied)
+                out["clipper"] = {"plugin": k[1], "plugin_index": k[0], "clip_db": args.clip_db,
+                                  "settings": applied}
+            else:
+                out["clipper"] = {"skipped": "no soft clipper installed (Calf PsyClipper: apt install calf-plugins)"}
         if args.glue:
             applied = {}
             c = _add(ctx, "Master", COMPRESSORS, actions, reuse=False)

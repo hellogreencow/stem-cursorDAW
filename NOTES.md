@@ -164,3 +164,14 @@ intro -16.7, verse -14.3, build -12.0, breakdown -19.0, build 2 -11.9, outro -12
 Live bugs fixed: see LIVE_ARDOUR.md "Dark drop". Open: crest misses 9.5 (the limiter does ~5 dB
 at -10 LUFS on this dense, saturated low end; shorter bass notes and the bass 2.5 LU under the
 kick measured no better), and nobody has listened by ear.
+
+### Dark drop punch (2026-11-08)
+
+`memo_to_track --mood dark` now runs `dark.apply_punch` after auto_mix (`--no-punch` skips it):
+the reese and its grit layer get a low shelf -10 dB at 100 Hz (they leave the sub's octave to the
+sub), the sub comes down 4 dB at 60 Hz. Drop 2 drives 0.8 dB under drop 1 (`drop2_offset`).
+`add_master_chain(clip_db=-3)` adds a Calf PsyClipper before the compressor and limiter; off in the
+dark build (measured: +0.15 dB crest alone, and it took back the low-end gain when stacked).
+Rebuilt with it (stem_dark_drop_v2): crest 9.1 / 9.2 -> 9.6 / 9.7 dB at -10.1 / -9.9 LUFS, -1.31 dBTP,
+but a lighter low end (distance to house_drop 3.1 / 3.5 -> 3.6 / 4.3 dB). Why crest was low, the
+experiment table and the rebuild's numbers: LIVE_ARDOUR.md "Dark drop punch".

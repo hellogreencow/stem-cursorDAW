@@ -62,8 +62,16 @@ DARK_BASS_OCTAVE = 1
 #: kick room between them
 DARK_SUB_BEATS = 0.8
 DARK_BASS_BEATS = 0.42
-#: the limiter's drive: held back before the drops (verse >= 3 LU under them)
-DARK_DRIVE = {"pre": 1.0, "build": 3.5, "drop": 7.5, "break": 2.0}
+#: the limiter's drive: held back before the drops (verse >= 3 LU under them).
+#: drop2_offset (2026-11-08, live): at the same drive drop 2 (the grit layer on
+#: top) measured 0.44 LU louder than drop 1, at ~0.5 LU per dB of drive
+DARK_DRIVE = {"pre": 1.0, "build": 3.5, "drop": 7.5, "break": 2.0, "drop2_offset": -0.8}
+#: (2026-11-08) a soft clipper before the master's compressor and limiter
+#: (add_master_chain clip_db); None = off. Live at -10 LUFS on drop 1, 3 dB
+#: under the mix's peak: crest 9.00 -> 9.19 dB alone, and 9.44 -> 9.21 on top
+#: of the punch moves below (it took back what they gained), 6 dB under: no
+#: gain. Kept as an option, off.
+DARK_CLIP_DB = None
 #: the Music bus low-pass (Hz): pads and stabs never open past this in a drop
 DARK_MUSIC_LP = 3200.0
 #: tone at the source: no part carries melody above ~3 kHz
@@ -176,12 +184,48 @@ def snare_roll(start: float, until: float, pitch: int = 38) -> list:
 
 
 def dark_drive_points(D: dict) -> list:
-    """The master limiter's drive over the dark drop (same sections as the hit)."""
+    """The master limiter's drive over the dark drop (same sections as the hit);
+    drop 2 at D["drop"] + D["drop2_offset"] (0 when absent)."""
+    d2 = round(D["drop"] + float(D.get("drop2_offset", 0.0)), 2)
     return [{"beat": 0, "value": D["pre"]}, {"beat": H_BUILD, "value": D["pre"]},
             {"beat": H_DROP - 0.05, "value": D["build"]}, {"beat": H_DROP, "value": D["drop"]},
             {"beat": H_BREAK - 0.05, "value": D["drop"]}, {"beat": H_BREAK, "value": D["break"]},
-            {"beat": H_DROP2 - 0.05, "value": D["build"]}, {"beat": H_DROP2, "value": D["drop"]},
-            {"beat": H_OUTRO - 0.05, "value": D["drop"]}, {"beat": H_OUTRO, "value": D["build"]}]
+            {"beat": H_DROP2 - 0.05, "value": D["build"]}, {"beat": H_DROP2, "value": d2},
+            {"beat": H_OUTRO - 0.05, "value": d2}, {"beat": H_OUTRO, "value": D["build"]}]
+
+
+#: (2026-11-08) the punch moves: a cleaner low end. The dark drops measured
+#: crest 9.1 / 9.2 dB against a 9.5 target. With the limiter holding the peaks
+#: at its ceiling, crest is the ceiling minus the drop's RMS, and at a given
+#: loudness (LUFS, which K-weights the lows down) the RMS is set by how much
+#: of the drop sits under ~90 Hz: 69% of drop 1's power was at 50-90 Hz, where
+#: the kick (tuned A1), the sub AND the reese's fundamental all sat on 55 Hz,
+#: and the 50 Hz third-octave was +4.8 dB over the house reference. So the
+#: reese and its grit layer leave the sub's octave to the sub (low shelf
+#: -10 dB at 100 Hz) and the sub comes down 4 dB. Live on drop 1 at -10 LUFS:
+#: crest 9.00 -> 9.32 (reese shelf) -> 9.44 (sub -2.5) -> 9.51 (sub -4).
+#: Applied after auto_mix (its balance would put a quieter sub back up).
+DARK_PUNCH_EQ = {
+    "Bass": [{"kind": "low_shelf", "freq_hz": 100, "gain_db": -10}],
+    "Bass Grit": [{"kind": "low_shelf", "freq_hz": 100, "gain_db": -10}],
+    "Sub": [{"kind": "bell", "freq_hz": 60, "gain_db": -4.0, "bandwidth_oct": 2.0}],
+}
+
+
+def apply_punch(execute: Callable, tracks: Optional[list] = None) -> dict:
+    """The punch moves (DARK_PUNCH_EQ) on a built dark drop, through the
+    tools: add_eq per part (reusing the part's ACE EQ). Call it after
+    auto_mix. tracks: the parts that exist (default: all three)."""
+    done, errors = [], []
+    for t, bands in DARK_PUNCH_EQ.items():
+        if tracks is not None and t not in tracks:
+            continue
+        r = execute("add_eq", {"track_id": t, "bands": bands})
+        if isinstance(r, dict) and r.get("error"):
+            errors.append({"track_id": t, "error": r["error"]})
+        else:
+            done.append(t)
+    return {"punch": done, "errors": errors}
 
 
 def gap_points(base: float, drops=(H_DROP, H_DROP2), beats: float = 1.0) -> list:
@@ -394,7 +438,10 @@ def build_dark(execute: Callable, hook: Optional[list], tonic_pc: int, groove: O
     S("add_compressor", track_id="Drums", character="punch")
     for t, db in gains.items():
         S("set_track_gain", track_id=t, gain_db=db)
-    S("add_master_chain", drive_db=DARK_DRIVE["pre"])
+    mc = {"drive_db": DARK_DRIVE["pre"]}
+    if DARK_CLIP_DB is not None:
+        mc["clip_db"] = DARK_CLIP_DB
+    S("add_master_chain", **mc)
     S("write_automation", track_id="Master", parameter="plugin", plugin=HIT_LIMITER,
       plugin_parameter="Input Gain", points=dark_drive_points(DARK_DRIVE))
     S("write_automation", track_id="Master", parameter="gain", points=[

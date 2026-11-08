@@ -2205,3 +2205,46 @@ hot); run 5 (shipped, ceiling -1.6, sub notes 0.8 beats, bass "warm") -10.0 / -9
 9.2, drop 1's 1-6 kHz -16.2 (brighter than run 5's -16.9): not kept. The v4 lead-cut riddle: the
 EQ readback is not stale (a set then an immediate read gives the new value, live); `_eq_cut` now
 records why it did not merge (`merge`, `merge_error`) instead of swallowing it.
+
+
+## Dark drop punch (2026-11-08, stock Ardour 9.8, Oli's memo)
+
+The dark drops measured crest 9.1 / 9.2 dB (target 9.5). Why, measured: with the limiter holding
+the peaks at its ceiling (the drop-1 WAV's sample peak was the -1.6 ceiling in every render below),
+crest is the ceiling minus the drop's RMS, and at a fixed LUFS the RMS is set by the spectrum
+(LUFS K-weights the lows down). 69% of drop 1's power was at 50-90 Hz; the kick (tuned A1), the
+sub and the reese's fundamental all sat on 55 Hz, and the 50 Hz third-octave was +4.8 dB over the
+house reference. So a clipper can only move crest a little; a cleaner low end moves it more.
+
+Experiments on the 2026-11-07 session (drop 1 only, 64 beats, rendered by Ardour, encoded to a 256k
+mp3, drive moved until the drop measured about -10 LUFS):
+
+| change (cumulative unless noted) | drop 1 LUFS | crest dB | true peak |
+|---|---|---|---|
+| as shipped | -9.90 | 9.00 | -1.47 |
+| Calf PsyClipper before comp + limiter, 3 dB under the mix's peak (alone) | -9.97 | 9.19 | -1.44 |
+| same, 6 dB under (alone) | -9.26 | 8.42 | -1.54 |
+| reese + grit: low shelf -10 dB at 100 Hz | -10.03 | 9.32 | -1.40 |
+| + sub bell -2.5 dB at 60 Hz | -10.02 | 9.44 | -1.32 |
+| + clipper 3 dB under | -9.90 | 9.21 | -1.41 |
+| sub -4 dB instead (no clipper) | -10.08 | 9.51 | -1.38 |
+| same, ceiling -1.45 | -9.96 | 9.47 | -1.25 |
+
+At the same drive drop 2 (with the grit layer) measured 0.44 LU louder than drop 1 (-9.64 vs
+-10.08), at ~0.5 LU per dB of drive in this range, so `DARK_DRIVE["drop2_offset"] = -0.8`.
+Kept: `dark.DARK_PUNCH_EQ` / `dark.apply_punch` (run by memo_to_track after auto_mix, `--no-punch`
+to skip) and the drop-2 offset; `add_master_chain(clip_db=...)` is an option, off in the dark
+build (`DARK_CLIP_DB = None`). The PsyClipper's Ardour name is "Calf Psychoachoustic Clipper"
+(Calf's typo). Not verified by ear.
+
+The rebuild (one recorded run, fresh session, `memo_to_track ... --mood dark --auto-mix --reference
+house_drop --drop-lufs -10.3 --ceiling -1.6`, punch on): track_from_idea 120 s, the whole command
+~520 s; calibration 7.5 -> 6.73 dB drive (drop 1 -9.76 -> -10.14). Measured on the 256k mp3 (drop 1 /
+drop 2; v1 = 2026-11-07 run 5): -10.12 / -9.85 LUFS (v1 -10.0 / -9.7), crest 9.62 / 9.65 dB (9.1 /
+9.2), true peak -1.31 dBTP (-1.39); sections intro -17.5, verse -14.9, build -12.5, breakdown -18.7,
+build 2 -12.8, outro -12.6, whole -11.6. The cost: 20-120 Hz share -1.6 / -2.5 dB (v1 -1.1 / -1.8),
+1-6 kHz -15.3 / -14.9 (v1 -16.9 / -15.9), distance to house_drop 3.63 / 4.25 dB (v1 3.08 / 3.5); the
+"sub" region is -2.5 dB under the reference (v1 -0.9). Punchier, lighter. A -2.5 dB sub cut (9.44 at
+-10.0 on the old session) is the middle ground to try. The build video was recorded from this run
+(x11grab 6 fps to MPEG-TS; its keyframes are 41 s apart, so it is re-encoded with -g 6 before any
+cut; plugin pop-ups were unmapped by a watcher thread; sync from the editor/mixer switches).
