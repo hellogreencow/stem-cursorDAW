@@ -129,3 +129,40 @@ def test_memo_to_track_punches_after_auto_mix_and_before_calibration(monkeypatch
     bright = dict(DARK, mood="bright")
     names, _ = _run_main(monkeypatch, argv[:4] + ["--auto-mix"], bright)
     assert "add_eq" not in names
+
+
+def test_sub_cut_is_a_parameter_default_unchanged():
+    assert DK.DARK_SUB_CUT_DB == DK.DARK_PUNCH_EQ["Sub"][0]["gain_db"] == -4.0
+    assert DK.punch_eq() == DK.DARK_PUNCH_EQ
+    mid = DK.punch_eq(-2.5)
+    assert mid["Sub"][0]["gain_db"] == -2.5
+    assert mid["Bass"] == DK.DARK_PUNCH_EQ["Bass"] and mid["Bass Grit"] == DK.DARK_PUNCH_EQ["Bass Grit"]
+    assert DK.DARK_PUNCH_EQ["Sub"][0]["gain_db"] == -4.0      # the table is not mutated
+    assert "Sub" not in DK.punch_eq(0)
+    for bad in (1.0, -30):
+        with pytest.raises(ValueError):
+            DK.punch_eq(bad)
+
+
+def test_apply_punch_sub_cut_reaches_add_eq():
+    calls = []
+    r = DK.apply_punch(lambda t, kw: calls.append(kw) or {"ok": True}, sub_cut_db=-2.5)
+    sub = [kw for kw in calls if kw["track_id"] == "Sub"][0]
+    assert sub["bands"][0]["gain_db"] == -2.5 and r["sub_cut_db"] == -2.5
+    calls.clear()
+    r = DK.apply_punch(lambda t, kw: calls.append(kw) or {"ok": True}, sub_cut_db=0)
+    assert [kw["track_id"] for kw in calls] == ["Bass", "Bass Grit"] and r["punch"] == ["Bass", "Bass Grit"]
+
+
+def test_memo_to_track_sub_cut_flag(monkeypatch, tmp_path):
+    memo = tmp_path / "m.m4a"
+    memo.write_bytes(b"x")
+    argv = [str(memo), str(tmp_path / "o.mp3"), "--structure", "hit", "--mood", "dark", "--auto-mix"]
+    _, order = _run_main(monkeypatch, argv + ["--sub-cut-db", "-2.5"], dict(DARK))
+    sub = [kw for t, kw in order if t == "add_eq" and kw["track_id"] == "Sub"][0]
+    assert sub["bands"][0]["gain_db"] == -2.5
+    _, order = _run_main(monkeypatch, argv, dict(DARK))
+    sub = [kw for t, kw in order if t == "add_eq" and kw["track_id"] == "Sub"][0]
+    assert sub["bands"][0]["gain_db"] == -4.0
+    with pytest.raises(SystemExit):
+        _run_main(monkeypatch, argv + ["--sub-cut-db", "3"], dict(DARK))

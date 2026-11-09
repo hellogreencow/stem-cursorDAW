@@ -103,6 +103,9 @@ def main(argv=None):
     ap.add_argument("--no-punch", action="store_true",
                     help="hit --mood dark: skip the punch moves after auto_mix (a cleaner low end: "
                          "the reese off the sub's octave, the sub 4 dB down; stem/dark.py DARK_PUNCH_EQ)")
+    ap.add_argument("--sub-cut-db", type=float, default=None,
+                    help="hit --mood dark: the punch moves' sub cut in dB (default -4, the most punch; "
+                         "-2.5 is the middle ground with more low end; 0 leaves the sub alone)")
     ap.add_argument("--auto-mix", action="store_true",
                     help="hit: let auto_mix listen to the first drop and fix the balance before the render")
     ap.add_argument("--sound", choices=["auto", "surge", "stock"], default="auto",
@@ -118,6 +121,8 @@ def main(argv=None):
     ap.add_argument("--render-dir", default=os.path.expanduser("~/.stem/renders"))
     ap.add_argument("--host-prefix", default="")
     a = ap.parse_args(argv)
+    if a.sub_cut_db is not None and not (-24 <= a.sub_cut_db <= 0):
+        ap.error("--sub-cut-db is a cut: between -24 and 0")
 
     from stem.agent.loop import ToolContext
     from stem.bridge.ardour import ArdourBridge
@@ -159,7 +164,7 @@ def main(argv=None):
     punch = None
     if a.structure == "hit" and r.get("mood") == "dark" and not a.no_punch:
         from stem import dark
-        punch = dark.apply_punch(lambda t, kw: registry.execute(t, kw, ctx))
+        punch = dark.apply_punch(lambda t, kw: registry.execute(t, kw, ctx), sub_cut_db=a.sub_cut_db)
     drive = None
     if a.structure == "hit" and (a.drop_lufs is not None or a.ceiling is not None):
         drive = calibrate(ctx, r, a, registry, A)

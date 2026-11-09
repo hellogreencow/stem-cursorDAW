@@ -212,12 +212,36 @@ DARK_PUNCH_EQ = {
 }
 
 
-def apply_punch(execute: Callable, tracks: Optional[list] = None) -> dict:
+#: the sub's cut in DARK_PUNCH_EQ (dB): -4 measured the most punch (crest 9.51
+#: on drop 1); -2.5 is the middle ground (9.44) that keeps more weight.
+DARK_SUB_CUT_DB = -4.0
+
+
+def punch_eq(sub_cut_db: Optional[float] = None) -> dict:
+    """DARK_PUNCH_EQ with the sub's bell at `sub_cut_db` (None: the default
+    -4). A cut only: 0 leaves the sub alone (no Sub band), a boost is refused."""
+    if sub_cut_db is None:
+        return {t: [dict(b) for b in bands] for t, bands in DARK_PUNCH_EQ.items()}
+    sub_cut_db = float(sub_cut_db)
+    if sub_cut_db > 0 or sub_cut_db < -24:
+        raise ValueError(f"sub_cut_db must be a cut between -24 and 0 dB, got {sub_cut_db}")
+    eq = {t: [dict(b) for b in bands] for t, bands in DARK_PUNCH_EQ.items()}
+    if sub_cut_db == 0:
+        eq.pop("Sub")
+    else:
+        for b in eq["Sub"]:
+            b["gain_db"] = sub_cut_db
+    return eq
+
+
+def apply_punch(execute: Callable, tracks: Optional[list] = None,
+                sub_cut_db: Optional[float] = None) -> dict:
     """The punch moves (DARK_PUNCH_EQ) on a built dark drop, through the
     tools: add_eq per part (reusing the part's ACE EQ). Call it after
-    auto_mix. tracks: the parts that exist (default: all three)."""
+    auto_mix. tracks: the parts that exist (default: all three).
+    sub_cut_db: the sub's cut (default -4; -2.5 keeps more low end)."""
     done, errors = [], []
-    for t, bands in DARK_PUNCH_EQ.items():
+    for t, bands in punch_eq(sub_cut_db).items():
         if tracks is not None and t not in tracks:
             continue
         r = execute("add_eq", {"track_id": t, "bands": bands})
@@ -225,7 +249,10 @@ def apply_punch(execute: Callable, tracks: Optional[list] = None) -> dict:
             errors.append({"track_id": t, "error": r["error"]})
         else:
             done.append(t)
-    return {"punch": done, "errors": errors}
+    out = {"punch": done, "errors": errors}
+    if sub_cut_db is not None:
+        out["sub_cut_db"] = float(sub_cut_db)
+    return out
 
 
 def gap_points(base: float, drops=(H_DROP, H_DROP2), beats: float = 1.0) -> list:
