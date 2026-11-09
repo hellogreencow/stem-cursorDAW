@@ -1,5 +1,39 @@
 # NOTES
 
+## A new memo: the memo check (2026-11-09)
+
+Every threshold in stem/ears/hum.py is relative to the memo's loudest moment
+(syllables 20 dB under it are breath, notes 35 dB under it are room), so one
+loud non-voice event broke them: an 8 ms tap on the phone (starting the
+recording, a knock) on a synthetic sung beatbox took `syllable_onsets` from 17
+syllables (F1 1.0) to 1 (F1 0.0 with the tap at 0.05 s, 0.11 at 3.0 s).
+
+`hum.condition(y)` (inside `load_audio`, so import_hum, track_from_idea and
+render_memo_chops all get it) fixes what it finds and names each fix: a DC
+offset, rumble under 60 Hz (handling / wind; a 70 Hz high-pass), and bumps (a
+run of 20 ms frames 12 dB over the voice's level lasting at most 50 ms, brought
+down to the voice's level). It warns about what it can't fix: short (under 1 s
+of sound), quiet (recorded peak under -40 dBFS), noisy (voice under 20 dB over
+the background). `load_memo(path)` returns the report too.
+
+Measured on synthetic memos with ground truth (seeds 3-5, tests/test_memo_check.py):
+- a tap at 0.05 s / 3.0 s: syllable F1 0.0 / 0.11 -> 0.97 / 1.0;
+- a hummed melody with a tap: 1.0 before and after (melody notes use a 35 dB
+  window, so a tap didn't break them);
+- white noise at 10 dB SNR: F1 0.94-0.97 with no fix (the onset detector copes),
+  so there's no denoiser; it's flagged "noisy";
+- DC +0.2 and 12 Hz rumble: removed, F1 unchanged at 1.0.
+
+Oli's memo (Nov 4) passes through bit-identical (nothing applied, no warnings,
+33.5 dB over the background, 5.2 s of sound), so every song built from it is
+unchanged.
+
+memo_to_track prints the check to stderr, carries it in its summary
+(`memo_check`), and refuses a memo with under 0.25 s of sound (exit 2, with
+the reason). `--check` checks a memo without Ardour:
+
+    python scripts/memo_to_track.py new_memo.m4a out.mp3 --check
+
 ## Build video: one script (2026-11-09)
 
 "Watch Stem build a song in Ardour" is reproducible from the repo now:

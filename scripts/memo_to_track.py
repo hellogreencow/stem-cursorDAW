@@ -23,6 +23,10 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
 
+
+#: under this many seconds of sound a memo is refused (hum.condition / voice_level)
+MIN_ACTIVE_S = 0.25
+
 def calibrate(ctx, r, a, registry, A, D=None):
     """Set the limiter ceiling, render the first drop, move the drop's drive
     so it measures --drop-lufs, and say what was measured."""
@@ -103,6 +107,8 @@ def main(argv=None):
     ap.add_argument("--no-punch", action="store_true",
                     help="hit --mood dark: skip the punch moves after auto_mix (a cleaner low end: "
                          "the reese off the sub's octave, the sub 4 dB down; stem/dark.py DARK_PUNCH_EQ)")
+    ap.add_argument("--check", action="store_true",
+                    help="only check the memo (what Stem fixes in it, what it warns about) and exit; no Ardour")
     ap.add_argument("--sub-cut-db", type=float, default=None,
                     help="hit --mood dark: the punch moves' sub cut in dB (default -4, the most punch; "
                          "-2.5 is the middle ground with more low end; 0 leaves the sub alone)")
@@ -131,9 +137,21 @@ def main(argv=None):
     from stem.tools import registry
 
     memo = os.path.abspath(a.memo)
+    # the memo check (hum.condition): what was fixed before Stem listens, and
+    # what could not be (short, quiet, noisy); a memo with no sound stops here
+    y, check = H.load_memo(memo)
+    print("memo check: " + json.dumps(check, default=str), file=sys.stderr, flush=True)
+    if a.check:
+        print(json.dumps({"memo": memo, "memo_check": check}, indent=1, default=str))
+        return 0
+    if check["active_s"] < MIN_ACTIVE_S:
+        print(json.dumps({"error": f"the memo has no usable sound ({check['active_s']} s of it; "
+                                   f"{'; '.join(check['warnings']) or 'nothing over the background'})",
+                          "memo_check": check}, indent=1, default=str))
+        return 2
     mode = a.mode
     if mode == "auto":
-        mode = "melody" if H.voiced_share(H.load_audio(memo)) >= 0.35 else "groove"
+        mode = "melody" if H.voiced_share(y) >= 0.35 else "groove"
     kw = {("hum_path" if mode == "melody" else "groove_path"): memo}
     for k in ("key", "scale", "bpm"):
         if getattr(a, k):
@@ -187,6 +205,7 @@ def main(argv=None):
                       "structure": a.structure,
                       "auto_mix": mixed and {k: mixed.get(k) for k in ("score_before", "score_after", "stopped", "tonal")},
                       "drive": drive, "punch": punch, "sound": r.get("sound"), "vocal": r.get("vocal"),
+                      "memo_check": {k: check.get(k) for k in ("applied", "warnings", "snr_db", "active_s")},
                       "lufs": round(A.integrated_lufs(x, sr), 1), "true_peak_db": round(A.true_peak_db(x, sr), 2),
                       "groove": r.get("groove") and {k: r["groove"].get(k) for k in ("tempo", "counts", "motif")}},
                      indent=1, default=str))

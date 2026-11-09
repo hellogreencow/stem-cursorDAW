@@ -40,8 +40,9 @@ def _librosa():
         raise RuntimeError("hum transcription needs librosa: pip install -r requirements-audio.txt") from e
 
 
-def load_audio(path: str, sr: int = SR) -> np.ndarray:
-    """Any audio file ffmpeg can read (m4a, caf, wav, mp3, ...) as mono float."""
+def decode(path: str, sr: int = SR) -> np.ndarray:
+    """Any audio file ffmpeg can read (m4a, caf, wav, mp3, ...) as mono float,
+    at its recorded level."""
     ff = shutil.which("ffmpeg")
     if not ff:
         raise RuntimeError("ffmpeg is needed to read voice memos")
@@ -52,8 +53,128 @@ def load_audio(path: str, sr: int = SR) -> np.ndarray:
     y = np.frombuffer(r.stdout, dtype=np.float32).astype(np.float64)
     if y.size == 0:
         raise RuntimeError(f"{path} decoded to no audio")
-    peak = np.max(np.abs(y))
-    return y / peak * 0.9 if peak > 0 else y
+    return y
+
+
+# A new memo is not a studio take (2026-11-09). Every threshold in this file
+# is relative to the memo's loudest moment (syllables 20 dB under it are
+# breath, notes 35 dB under it are room), so ONE loud non-voice event breaks
+# them: an 8 ms tap on the phone (starting/stopping the recording, a knock)
+# on a synthetic sung beatbox took syllable_onsets from 17 syllables to 1.
+# condition() fixes what it can before anything listens, and says what it did;
+# a clean memo (Oli's of Nov 4) passes through untouched.
+FRAME_S = 0.02
+BUMP_DB = 12.0          # a bump stands this far over the voice's level ...
+BUMP_MAX_S = 0.05       # ... for no longer than this (a sung syllable lasts longer)
+RUMBLE_SHARE = 0.5      # energy share under 60 Hz that means handling / wind
+NOISY_DB = 20.0         # voice over background (voice_level's estimate) under this: noisy
+DC_SHARE = 0.01         # |mean| over this share of the peak is an offset
+
+
+def _frames_db(y, sr, frame_s=FRAME_S):
+    n = max(1, int(frame_s * sr))
+    k = y.size // n
+    if k == 0:
+        return np.array([20 * np.log10(max(np.sqrt(np.mean(y ** 2)), 1e-9))]), n
+    f = y[: k * n].reshape(k, n)
+    return 20 * np.log10(np.maximum(np.sqrt(np.mean(f ** 2, axis=1)), 1e-9)), n
+
+
+def voice_level(y, sr=SR) -> dict:
+    """Frame levels (20 ms RMS, dBFS): the floor (10th percentile), the
+    voice (90th percentile of frames 6 dB over the floor), the gap between
+    them (an SNR estimate) and the seconds of sound within 20 dB of the
+    voice (and over the floor)."""
+    db, n = _frames_db(y, sr)
+    floor = float(np.percentile(db, 10))
+    act = db[db > floor + 6]
+    voice = float(np.percentile(act, 90)) if act.size else float(np.max(db))
+    active = int(np.sum(db > max(floor + 6, voice - 20)))
+    return {"floor_db": round(floor, 1), "voice_db": round(voice, 1), "snr_db": round(voice - floor, 1),
+            "active_s": round(active * n / sr, 2), "frames_db": db, "frame_n": n}
+
+
+def find_bumps(y, sr=SR, bump_db=BUMP_DB, max_s=BUMP_MAX_S) -> list:
+    """[(start, end) samples] of short events far louder than the voice:
+    taps, knocks, mic hits. A run of frames over voice + bump_db that is no
+    longer than max_s."""
+    lv = voice_level(y, sr)
+    db, n = lv["frames_db"], lv["frame_n"]
+    over = db > lv["voice_db"] + bump_db
+    out, i = [], 0
+    while i < over.size:
+        if not over[i]:
+            i += 1
+            continue
+        j = i
+        while j + 1 < over.size and over[j + 1]:
+            j += 1
+        if (j - i + 1) * n <= max_s * sr + 1e-9:
+            out.append((max(0, i * n - n // 4), min(y.size, (j + 1) * n + n // 4)))
+        i = j + 1
+    return out
+
+
+def condition(y, sr=SR) -> tuple:
+    """(y, report): a decoded memo made safe for the ears, normalised to a
+    0.9 peak. Fixes only what it finds (each fix named in report["applied"]):
+    a DC offset, handling rumble under 60 Hz, short bumps (brought down to the
+    voice's level). Warns (report["warnings"]) about what it cannot fix: a
+    very short, very quiet or noisy memo."""
+    y = np.asarray(y, dtype=np.float64).copy()
+    peak = float(np.max(np.abs(y))) if y.size else 0.0
+    rep = {"seconds": round(y.size / sr, 2), "peak_dbfs": round(float(20 * np.log10(max(peak, 1e-9))), 1),
+           "applied": [], "warnings": []}
+    if peak <= 0:
+        rep["warnings"].append("silent: the memo has no sound in it")
+        rep.update({"floor_db": None, "voice_db": None, "snr_db": None, "active_s": 0.0})
+        return y, rep
+    m = float(np.mean(y))
+    if abs(m) > DC_SHARE * peak:
+        y -= m
+        rep["applied"].append(f"dc offset removed ({m:+.4f})")
+    if y.size > 4096:
+        S = np.abs(np.fft.rfft(y)) ** 2
+        f = np.fft.rfftfreq(y.size, 1 / sr)
+        share = float(S[f < 60].sum() / max(S.sum(), 1e-20))
+        if share > RUMBLE_SHARE:
+            from scipy import signal
+            y = signal.sosfiltfilt(signal.butter(2, 70, "high", fs=sr, output="sos"), y)
+            rep["applied"].append(f"rumble under 60 Hz cut ({share:.0%} of the energy)")
+    bumps = find_bumps(y, sr)
+    if bumps:
+        lv = voice_level(y, sr)
+        target = 10 ** ((lv["voice_db"]) / 20) * 1.41        # a sine-like peak at the voice's RMS
+        for a, b in bumps:
+            seg = y[a:b]
+            pk = float(np.max(np.abs(seg)))
+            if pk > target:
+                y[a:b] = seg * (target / pk)
+        rep["applied"].append(f"{len(bumps)} bump(s) brought down to the voice's level at "
+                              + ", ".join(f"{(a + b) / 2 / sr:.2f} s" for a, b in bumps))
+    peak2 = float(np.max(np.abs(y)))
+    if peak2 > 0:
+        y = y / peak2 * 0.9
+    lv = voice_level(y, sr)
+    rep.update({k: lv[k] for k in ("floor_db", "voice_db", "snr_db", "active_s")})
+    if lv["active_s"] < 1.0:
+        rep["warnings"].append(f"short: {lv['active_s']} s of sound (a few syllables at most)")
+    if rep["peak_dbfs"] < -40:
+        rep["warnings"].append(f"quiet: the recording peaks at {rep['peak_dbfs']} dBFS (normalised up)")
+    if lv["snr_db"] < NOISY_DB:
+        rep["warnings"].append(f"noisy: the voice is only {lv['snr_db']} dB over the background")
+    return y, rep
+
+
+def load_memo(path: str, sr: int = SR) -> tuple:
+    """(audio, report): decode + condition."""
+    return condition(decode(path, sr), sr)
+
+
+def load_audio(path: str, sr: int = SR) -> np.ndarray:
+    """Any audio file ffmpeg can read (m4a, caf, wav, mp3, ...) as mono float,
+    conditioned (condition()) and normalised to a 0.9 peak."""
+    return load_memo(path, sr)[0]
 
 
 # ------------------------------------------------------------ tempo

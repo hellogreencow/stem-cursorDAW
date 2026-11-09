@@ -345,3 +345,15 @@ Phase 0/1 build lives in this repo (~/Desktop/stem), agent-first as planned:
   +9.5 dB only +0.3 dB while the drop loses 0.5 LU to the limiter. No default changed
   (LIVE_ARDOUR.md). Still open: trimming the kick/808 (or the limiter's drive) in the
   drop, so the existing top can come up
+- ✅ (2026-11-09) A new memo, made safe: `hum.condition` (in `load_audio`) removes a DC
+  offset, handling rumble and short bumps (a tap on the phone took a sung beatbox from
+  17 syllables to 1; now F1 0.97-1.0) and warns short / quiet / noisy; memo_to_track
+  prints the check, has `--check`, refuses a memo with no sound. Oli's memo unchanged
+  (bit-identical). Mock only (NOTES.md "A new memo"). Still open: a real second memo
+  from someone else, live; a denoiser if a real memo needs one (white noise at 10 dB
+  SNR didn't)
+- ✅ (2026-11-09) Build video from the repo: `scripts/record_build.py record` / `cut`
+  (NOTES.md "Build video: one script"). `cut` checked on the 11-08 run's trace; `record`
+  not yet run live since the port
+- ✅ (2026-11-09) Dark punch's sub cut is a flag: `--sub-cut-db` (default -4, -2.5 the
+  middle ground). Not rendered

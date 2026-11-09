@@ -75,6 +75,14 @@ def test_master_chain_schema_takes_clip_db():
         MasterChain(clip_db=2)
 
 
+def _memo_like(sr):
+    """Two seconds of a tone in bursts over quiet noise: a memo the check
+    passes."""
+    t = np.arange(2 * sr) / sr
+    return 0.3 * np.sin(2 * np.pi * 220 * t) * (np.sin(2 * np.pi * 2 * t) > 0) + \
+        1e-4 * np.random.default_rng(0).standard_normal(t.size)
+
+
 def _run_main(monkeypatch, argv, track):
     mod = _mtt()
     from stem.bridge import ardour as AR
@@ -97,7 +105,7 @@ def _run_main(monkeypatch, argv, track):
             return {"file": "/x.wav"}
     monkeypatch.setattr(registry, "execute", ex)
     monkeypatch.setattr(AR, "ArdourBridge", FakeBridge)
-    monkeypatch.setattr(H, "load_audio", lambda p: np.zeros(10))
+    monkeypatch.setattr(H, "decode", lambda p, sr=H.SR: _memo_like(sr))
     monkeypatch.setattr(H, "voiced_share", lambda y: 0.0)
     monkeypatch.setattr(A, "load", lambda p: (np.zeros((10, 2)), 48000))
     monkeypatch.setattr(A, "integrated_lufs", lambda x, sr: -10.3)
