@@ -2077,6 +2077,9 @@ ffmpeg x11grab at 6 fps inside the chroot, while the replay drove it.
     `open_gui_after_adding_plugin` off; `xdotool windowunmap` hides them.
   - Stopping ffmpeg with SIGINT through sudo left the mkv unfinalized, with its
     last ~15 s lost. Record the playback clip separately with `-t`.
+- **In the repo (2026-11-09):** `scripts/record_build.py record` / `cut` does all
+  of the above (seeding, launch, camera work, pop-up hiding, both recordings, the
+  captioned cut); NOTES.md "Build video: one script".
 
 
 ## Hum to track, live on Oli's memo (2026-11-04, stock Ardour 9.8)

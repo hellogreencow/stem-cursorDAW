@@ -1,5 +1,54 @@
 # NOTES
 
+## Build video: one script (2026-11-09)
+
+"Watch Stem build a song in Ardour" is reproducible from the repo now:
+`scripts/record_build.py` (the steps) and `stem/buildvideo.py` (the pure parts:
+stage captions, sync, cut list, every ffmpeg command line). Two commands:
+
+    python scripts/record_build.py record --workdir /tmp/bv --root /srv/c9 \
+        --home /home/user/ardtest/h9 --session /home/user/ardtest/sess/dark_rec \
+        -- ~/oli_beatbox_nov4.m4a /tmp/bv/song.mp3 --structure hit --mood dark --auto-mix \
+           --reference house_drop --render-dir /home/user/ardtest/exp --host-prefix /srv/c9
+    python scripts/record_build.py cut --workdir /tmp/bv --memo ~/oli_beatbox_nov4.m4a \
+        --song /tmp/bv/song.mp3 --out /tmp/bv/stem_build.mp4
+
+`record` seeds a dialog-free headless Ardour (no first-run wizard, Dummy engine
+autostart, real-level export preset), installs the bridge behind the recording's
+eval side channel (`scripts/record_build_eval.lua`, used only for camera work:
+show-editor / show-mixer / fit / zoom, and to keep plugin GUIs closed), launches
+Ardour on Xvfb, grabs the display (x11grab, 6 fps, `.ts` so a stopped recording
+stays readable), runs memo_to_track with every Stem call traced (one JSON line
+per call, nested calls marked `top: false`), hides plugin pop-up windows as they
+appear, then records the drop's playback separately (12 fps, ffmpeg's own `-t`)
+and kills Ardour. `--root` is the chroot (leave it out when Ardour runs on the
+machine itself); `--home`/`--session` are paths as Ardour sees them; the home
+must already have Stem's loader registered (LIVE_ARDOUR.md, "Bridge loading").
+`--dry-run` prints the plan.
+
+`cut` lines the trace up with the video (the editor <-> mixer switches are
+full-frame changes; with none matched it falls back to the recorder's start
+time and says so), then cuts: 4 s of the memo with its sound under a title, the
+build (22 s), auto_mix (7.5 s), the finish (4.5 s), 12 s of the drop with
+sound. Caption texts default to the dark build's; `--captions x.json` overrides
+any (keys in `buildvideo.DEFAULT_CAPTIONS`, e.g. `chords`, `title`).
+
+Checked 2026-11-09, without Ardour: `cut` on the 2026-11-08 recording's real
+trace (the stem_dark_build.mp4 run) wrote captions byte-identical to that
+video's, and with stand-in recordings (ffmpeg test patterns, the raw ones were
+deleted) produced a 50.0 s 1280x720 h264 + aac file like the original, the memo
+under the title, silence over the build, the drop at the end (mean -11.5 dB).
+`record` itself has not been run since the port: its steps are the 11-08 run's,
+moved into one script, and only its plan and pure parts are tested
+(tests/test_record_build.py).
+
+## Dark punch: the sub cut is a flag (2026-11-09)
+
+`--sub-cut-db` (memo_to_track, hit --mood dark) / `dark.apply_punch(sub_cut_db=)`
+sets the punch moves' sub cut: default -4 (crest 9.51 on drop 1, the lightest low
+end), `-2.5` the middle ground (9.44 live on 11-08, more weight), `0` leaves the
+sub alone. A boost or a cut past -24 is refused. Not rendered.
+
 ## Hum to track: one command (2026-11-04)
 
 From a voice memo to an mp3, with a stock Ardour 9.8 running Stem's bridge on an
@@ -16,9 +65,9 @@ plus save, Ardour's own export, a 256k mp3 and a loudness / true-peak print.
 The build video (optional) is the same run under Xvfb with ffmpeg x11grab on the
 display (6 fps), captions written from a per-call trace (tool, args, time), then
 cut: ~4 s of the raw memo, the build at 2.5x, ~11 s of the result over the final
-arrangement. The scripts used on 2026-11-04 (launch, trace driver, caption
-writer) are in the task's live/ folder; the recipe is in LIVE_ARDOUR.md
-("Screen recording").
+arrangement. Since 2026-11-09 that is `scripts/record_build.py` ("Build video:
+one script", above); the recipe and gotchas are in LIVE_ARDOUR.md ("Screen
+recording").
 
 Python deps for the ears / hum tools: numpy, scipy, librosa (pYIN, onsets),
 soundfile; ffmpeg on PATH.
