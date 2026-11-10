@@ -112,6 +112,18 @@ def snare(seed=4, f0=190.0):
     return _norm(np.tanh(1.5 * y), -1.0)
 
 
+#: (2026-11-10) the warm palette's kick (Stem Deep Round Kit): centred on
+#: 52 Hz but short, so the fundamental does not sustain a note
+#: (2026-11-10, live) a first take (hold 12 ms, decay 70 ms, knock 0.18,
+#: click 0.2) had 3.9 dB less energy under 120 Hz than the dark kick and 1.8
+#: dB more at 0.8-4 kHz: auto_mix and the drive raised the drums to make up
+#: the low end and the drop measured +5 to +8 dB over the reference at
+#: 0.8-4 kHz (Drums made 99% of it in a solo render). This one holds longer
+#: and falls faster (same ~205 ms ring), with half the knock and less click.
+DEEP_KICK = dict(f_end=52.0, f_start=180.0, sweep=0.012, hold=0.045, decay=0.055, seconds=0.35,
+                 knock=0.08, click=0.12, drive=2.2)
+
+
 def kit():
     """{filename: samples} for the Punch House Kit and the Deep Dark Kit."""
     return {"stem_punch_kick.wav": kick(), "stem_punch_kick_low.wav": kick(f_end=43.65, decay=0.22),
@@ -123,7 +135,13 @@ def kit():
             "stem_dark_kick.wav": kick(f_end=55.0, decay=0.22, hold=0.04, knock=0.12, click=0.15, drive=1.8),
             "stem_dark_clap.wav": clap(seed=7, tail=0.16, room=0.50, center=900.0),
             "stem_dark_snare.wav": snare(seed=8, f0=165.0),
-            "stem_dark_hat.wav": hat(seed=9) * 0.7}
+            "stem_dark_hat.wav": hat(seed=9) * 0.7,
+            # (2026-11-10) the warm palette's kick: barely pitched. The dark kick's
+            # A1 body rings ~470 ms (within 20 dB of its peak, nearly the whole beat
+            # at 122 bpm) and read as a held A under the F, D and E bars; this one
+            # sweeps in 12 ms, holds 45 ms and decays 55 ms: ~205 ms of ring and
+            # -16 dB at 150 ms (dark -2.9), a thump with no note
+            "stem_deep_kick.wav": kick(**DEEP_KICK)}
 
 
 def measure(x, sr=SR):
@@ -149,3 +167,30 @@ def measure(x, sr=SR):
             "low_share_db": round(10 * math.log10(low + 1e-12), 1),
             "click_db": round(10 * math.log10(click + 1e-12), 1),
             "peak_db": round(20 * math.log10(pk), 1), "rms_db": round(20 * math.log10(rms), 1)}
+
+
+def tonal_ring(x, sr=SR):
+    """How much a kick sustains a note: {f0_hz, ring_ms, at_150ms_db}. f0 is
+    the strongest 30-120 Hz partial 40-300 ms in; ring_ms how long the
+    f0 band (+-1/3 octave) stays within 20 dB of its peak; at_150ms_db its
+    level 150 ms in against that peak. A long ring at a fixed pitch is a
+    held bass note under every chord (the dark kick: A1, 470 ms, -2.9 dB)."""
+    from scipy.signal import butter, sosfiltfilt
+    x = np.asarray(x, dtype=float)
+    if x.ndim > 1:
+        x = x.mean(axis=1)
+    a, b = int(0.04 * sr), int(0.30 * sr)
+    seg = x[a:b]
+    X = np.abs(np.fft.rfft(seg * np.hanning(len(seg)), 1 << 16))
+    f = np.fft.rfftfreq(1 << 16, 1 / sr)
+    m = (f > 30) & (f < 120)
+    f0 = float(f[m][np.argmax(X[m])])
+    sos = butter(2, [f0 / 1.25, f0 * 1.25], btype="band", fs=sr, output="sos")
+    y = sosfiltfilt(sos, x)
+    h = int(0.005 * sr)
+    n = len(y) // h
+    e = 20 * np.log10(np.sqrt((y[:n * h].reshape(n, h) ** 2).mean(1)) + 1e-9)
+    pk = float(e.max())
+    ring = int(np.where(e > pk - 20)[0][-1]) * 5
+    i150 = min(int(0.15 / 0.005), n - 1)
+    return {"f0_hz": round(f0, 1), "ring_ms": ring, "at_150ms_db": round(float(e[i150]) - pk, 1)}

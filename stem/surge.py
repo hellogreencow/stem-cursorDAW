@@ -105,8 +105,17 @@ ROLE_PATCHES = {
                  ("Pads/Safety", "centroid 356 Hz, 0.8 s attack, 1.5 s release"),
                  ("Pads/Still", "centroid 507 Hz, 0.3 s attack"),
                  ("Keys/Organ 1", "warm organ, centroid 271 Hz, but no release (0.02 s)")],
-    "warm_hook": [("Leads/Sine Lead", "audition 2026-11-09: harmonic (0.0), 0.19 s attack, holds, "
-                                      "0.44 s release, 1-6 kHz -60 dB"),
+    # (2026-11-10) harmonics of a held E4 against its fundamental (H2..H8 summed):
+    # Sine Lead -28 dB and Smoothness World Cup -25 dB are near-pure sines at
+    # 330-520 Hz, a whistle (Calf Saturator "warm" moved them to -30 / -19);
+    # Owl sounds an octave under the note with harmonics falling from -9 dB
+    # (H2) to -28 (H8): -7 dB in all, centroid 226 Hz, 50 ms attack, 0.5 s release
+    "warm_hook": [("Leads/Owl", "audition 2026-11-10: round and harmonic (H2 -9, H3 -17 dB; -7 dB in all, "
+                                "inharm 0.003), holds (-1.6), 50 ms attack, 0.5 s release; sounds an "
+                                "octave under the note"),
+                  ("Leads/Sine Lead", "audition 2026-11-09: harmonic (0.0), 0.19 s attack, holds, "
+                                      "0.44 s release, 1-6 kHz -60 dB; a near-pure sine (H2..H8 -28 dB): "
+                                      "reads as a whistle up high"),
                   ("Leads/Smoothness World Cup", "harmonic, holds, 1-6 kHz -49 dB, 0.5 s release; hot"),
                   ("Leads/Butter", "harmonic, holds, 1-6 kHz -34 dB, fast attack, no release")],
     "vox": [("Pads/Synth Choir MW O-Ah", "synth choir, vowel-like"),

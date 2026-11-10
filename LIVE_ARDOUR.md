@@ -2320,3 +2320,35 @@ met; tonal 2.82 -> 2.77 dB: 60 Hz shelf -2.9, 500 Hz -1.1, 10 kHz shelf -2.4), c
 7.0 -> 7.72 (drop 1 -10.70 -> -10.26). The same onset detector on run 2's auto_mix solos: Bass 1,
 Chords 0, Hook 0 note starts in the drop window (Shaker 255, Drums 63). The mp3's numbers are in
 NOTES.md "The warm palette". Not verified by ear.
+
+
+## Warm palette v2, live (2026-11-10, stock Ardour 9.8, Oli's memo)
+
+Hook audition (one Surge track, a held E4 then E4 D4 C4, 123 bpm, solo export; harmonics = H2..H8
+summed against the sounding fundamental, held part of the note):
+
+| patch | sounding f0 | H2 | harmonics | centroid | attack | release | verdict |
+|---|---|---|---|---|---|---|---|
+| Leads/Sine Lead | 329.6 | -28.3 | -28.2 | 277 | 190 ms | 0.44 s | whistle |
+| Leads/Smoothness World Cup | 329.6 | -24.8 | -24.8 | 278 | 120 ms | 0.49 s | whistle |
+| Sine Lead + Calf Saturator warm | 329.6 | -34.6 | -29.5 | | | | whistle |
+| World Cup + Calf Saturator warm | 329.6 | -19.1 | -18.7 | | | | borderline |
+| Leads/Butter | 329.6 | -22.9 | -21.8 | 282 | 10 ms | 0.02 s | no release |
+| Leads/Owl | 164.8 (octave under) | -9.2 | -7 | 226 | 50 ms | 0.5 s | picked, written +1 octave |
+| Leads/Fundament | 164.8 (octave under) | -8.7 | -5 | 223 | 0 ms | 0.03 s | no release |
+
+(Moogy Saw, Koala 1, Classic Lead 1, Play Nice, Mundane: centroid 430-814 Hz or inharmonic or no
+release.) Kits: `python -m stem.kits install` adds the Stem Deep Round Kit (restart Ardour).
+
+Runs (fresh session each, the warm command, `calibrate_quiet` on):
+
+| run | kick | pre-drive drop LUFS | drop drive | intro / verse / breakdown | drops LUFS | crest | TP | house_drop (30 s / d1 / d2) |
+|---|---|---|---|---|---|---|---|---|
+| v1 (Nov 9) | dark A1 | -10.7 | 7.72 | -22.0 / -16.2 / -22.5 | -10.3 / -10.4 | 9.50 / 9.64 | -1.47 | 2.76 / 2.76 / 3.01 |
+| 1 | deep, 12 ms hold | -14.1 | 13.57 | -16.3 / -15.2 / -15.5 | -10.3 / -10.5 | 9.54 / 9.80 | -1.44 | 4.09 / 4.14 / 4.30 |
+| 2 (shipped) | deep, 45 ms hold | -13.4 | 12.41 | -16.3 / -14.8 / -15.5 | -10.3 / -10.5 | 9.55 / 9.77 | -1.37 | 3.39 / 3.44 / 3.57 |
+| 3 | run 2 + wider drums/shaker cuts | -13.7 | 12.92 | -16.3 / -15.0 / -15.5 | -10.3 / -10.4 | 9.49 / 9.59 | -1.41 | 3.42 / 3.44 / 3.64 |
+
+`calibrate_quiet` on run 2: intro 4.0 -> 7.38 dB drive (-19.4 -> -16.3), verse 2.0 -> 4.31 (-16.8 ->
+-15.1), breakdown 5.0 -> 7.28 (-17.8 -> -15.5); one move, one check, six short renders. Run 1's solo
+renders of drop 1's first half: Drums 99% of 0.8-4 kHz, Shaker 59% of 4-16 kHz, Bass 71% under 120 Hz.

@@ -47,7 +47,30 @@ DEEP_SURGE_ROLES = {"bass": "warm_bass", "pad": "warm_pad", "hook": "warm_hook"}
 #: (120-500 Hz -12 dB) and no top (1-6 kHz -41 dB); MKS-70 Warm Pad the
 #: lowest centroid of the sustained pads (199 Hz), 1-6 kHz -27 dB, 0.6 s
 #: attack, 1.3 s release; Sine Lead harmonic, 0.19 s attack, holds, 1-6 kHz -60 dB
-DEEP_PREFER = {"bass": "Basses/Sub 3", "pad": "Pads/MKS-70 Warm Pad", "hook": "Leads/Sine Lead"}
+#: (2026-11-10) the hook is Owl, not Sine Lead: Sine Lead's held E4 has
+#: harmonics 28 dB under its fundamental, a whistle (reads_as_whistle)
+DEEP_PREFER = {"bass": "Basses/Sub 3", "pad": "Pads/MKS-70 Warm Pad", "hook": "Leads/Owl"}
+#: patches that sound an octave under the written note: the hook is written
+#: this many octaves up so it sounds at E4-C5 (Owl's written E4 measured
+#: 164.8 Hz, E3, inside the pad's G3-E4)
+DEEP_HOOK_OCTAVE = {"Owl": 1}
+#: a sustained line above this fundamental (Hz) with its harmonics (H2..H8,
+#: summed) under this many dB reads as a whistle: Sine Lead -28, Smoothness
+#: World Cup -25; Owl -7
+WHISTLE = {"f0_hz": 250.0, "harm_db": -20.0}
+
+
+def reads_as_whistle(m: dict) -> bool:
+    """m: {f0 (sounding Hz), harm_db (H2..H8 over H1)}: a near-pure sine up high."""
+    if m.get("f0") is None or m.get("harm_db") is None:
+        return False
+    return m["f0"] > WHISTLE["f0_hz"] and m["harm_db"] < WHISTLE["harm_db"]
+
+
+def hook_octave(preset: Optional[str]) -> int:
+    """How many octaves the hook is written up for its patch (DEEP_HOOK_OCTAVE)."""
+    name = (preset or "").split(": ")[-1]
+    return DEEP_HOOK_OCTAVE.get(name, 0)
 #: the patch must measure warm to be used (audition limits): a sound that
 #: decays more than this while the key is held is struck (bell, mallet,
 #: Rhodes tine, pluck), and inharmonic partials over this read metallic
@@ -80,7 +103,45 @@ DEEP_BASS_BASE = 45             # A2 written
 #: the roots of DEEP_LOOP in semitones from DEEP_BASS_BASE: A2 F2 D3 E3 (sounding A1 F1 D2 E2)
 DEEP_BASS_ROOTS = (0, -4, 5, 7)
 DEEP_GAINS = {"Drums": 0, "Shaker": -20, "Bass": -12, "Chords": -16, "Hook": -22}
-DEEP_DRIVE = {"pre": 1.0, "build": 3.5, "drop": 7.0, "break": 2.0, "drop2_offset": -0.5}
+#: the master limiter's drive (dB) per section (deep_drive_points). "intro"
+#: holds over the intro, "break" over the whole breakdown (the dark curve ramps
+#: break -> build across breakdown + build 2), "build2" starts build 2.
+#: (2026-11-10) stem_flow measured intro -22.0, breakdown -22.5 LUFS against
+#: drops at -10.3: 12 LU under, a dropout. The intro and breakdown now carry
+#: the shaker and the bass, the pad opens wider, and memo_to_track's quiet
+#: calibration (DEEP_QUIET_LUFS) sets these drives from a render of each.
+DEEP_DRIVE = {"intro": 4.0, "pre": 2.0, "build": 3.5, "drop": 7.0, "break": 5.0, "build2": 2.0,
+              "drop2_offset": -0.5}
+#: (2026-11-10) the quiet sections' targets (LUFS), set by memo_to_track's
+#: calibrate_quiet: (drive key, start beat, end beat, target). Drops sit at
+#: ~-10: the intro ~6 LU under, the verse ~4.5, the breakdown ~5.5.
+DEEP_QUIET_LUFS = [("intro", H_INTRO, H_VERSE, -16.0), ("pre", H_VERSE, H_BUILD, -14.5),
+                   ("break", H_BREAK, H_BUILD2, -15.5)]
+#: the Music bus low-pass (Hz) over the intro: was 500 -> 1000, a pad so
+#: filtered it measured -22 LUFS; now it opens 900 -> 1400
+DEEP_INTRO_LP = (900.0, 1400.0)
+#: (2026-11-10) the warm palette's kit: the dark kick (A1, rings ~470 ms)
+#: held an A under the F, D and E bars; the Deep Round Kit's kick is
+#: centred on 52 Hz and rings ~205 ms (drumsynth.tonal_ring)
+DEEP_KIT = "Stem Deep Round Kit"
+
+
+def deep_drive_points(D: dict) -> list:
+    """The limiter drive over the deep song: like dark.dark_drive_points, but
+    the intro holds D["intro"] (default D["pre"]) and the breakdown holds
+    D["break"] to its end; build 2 ramps from D["build2"] (default the old
+    curve's start, D["break"]) to D["build"]."""
+    pre = D["pre"]
+    intro = D.get("intro", pre)
+    d2 = round(D["drop"] + float(D.get("drop2_offset", 0.0)), 2)
+    b2 = D.get("build2", D["break"])
+    return [{"beat": 0, "value": intro}, {"beat": H_VERSE - 0.05, "value": intro},
+            {"beat": H_VERSE, "value": pre}, {"beat": H_BUILD, "value": pre},
+            {"beat": H_DROP - 0.05, "value": D["build"]}, {"beat": H_DROP, "value": D["drop"]},
+            {"beat": H_BREAK - 0.05, "value": D["drop"]}, {"beat": H_BREAK, "value": D["break"]},
+            {"beat": H_BUILD2 - 0.05, "value": D["break"]}, {"beat": H_BUILD2, "value": b2},
+            {"beat": H_DROP2 - 0.05, "value": D["build"]}, {"beat": H_DROP2, "value": d2},
+            {"beat": H_OUTRO - 0.05, "value": d2}, {"beat": H_OUTRO, "value": D["build"]}]
 DEEP_MUSIC_LP = 2600.0
 DEEP_TONE_EQ = {
     "Drums": [{"kind": "bell", "freq_hz": 2300, "gain_db": -4, "bandwidth_oct": 1.2}],
@@ -160,17 +221,19 @@ def legato(notes: list, gap: float = 0.02) -> list:
     return out
 
 
-def deep_bass(tonic_pc: int, start: float, until: float) -> list:
+def deep_bass(tonic_pc: int, start: float, until: float, loop_start: Optional[float] = None) -> list:
     """The bass: round and legato. Per chord (two bars): the root on the &
     of 1 held to the & of 2, again to the & of 3 and held over the bar
     line; bar 2 ends on a passing tone a whole step from the next root (G
     into F or A, C into D in A minor), none when the next root is a step
     away. Each note overlaps the next by a hair so a gliding patch slides.
-    Roots (written; Sub 3 sounds an octave under): A2 F2 D3 E3."""
+    Roots (written; Sub 3 sounds an octave under): A2 F2 D3 E3.
+    loop_start: the beat the chord loop under it started (default `start`),
+    so a bass entering mid-loop plays the chord that is sounding."""
     base = DEEP_BASS_BASE + ((tonic_pc - 9 + 6) % 12) - 6
     roots = [base + o for o in DEEP_BASS_ROOTS]
     tie = round(DEEP_TIE * 0.4, 3)
-    out, b, i = [], start, 0
+    out, b, i = [], start, loop_index(start, loop_start)
     while b < until - 1e-6:
         r, nxt = roots[i % 4], roots[(i + 1) % 4]
         last = (nxt - 2 if nxt > r else nxt + 2) if abs(nxt - r) > 2 else r
@@ -186,14 +249,22 @@ def deep_bass(tonic_pc: int, start: float, until: float) -> list:
     return legato(out)
 
 
-def deep_hook(tonic_pc: int, start: float, until: float) -> list:
+def loop_index(start: float, loop_start: Optional[float]) -> int:
+    """Which chord of DEEP_LOOP (two bars each) sounds at `start` when the
+    loop started at `loop_start` (None: it starts at `start`)."""
+    if loop_start is None:
+        return 0
+    return int(round((start - loop_start) / 8.0)) % len(DEEP_LOOP)
+
+
+def deep_hook(tonic_pc: int, start: float, until: float, loop_start: Optional[float] = None) -> list:
     """The one smooth line: over each chord a short pickup into a long held
     note (5.5 beats) that is a chord tone, tied into the next."""
     # stepwise, per chord: E4 G4 -> A4 (Am9's root), A4 B4 -> C5 (Fmaj9's
     # 5th), C5 B4 -> A4 (Dm9's 5th), B4 A4 -> G4 (Em11's 3rd), back to E4
     land = [0, 2, 0, -1]
     pick = [(-3, -1), (0, 1), (2, 1), (1, 0)]
-    out, b, i = [], start, 0
+    out, b, i = [], start, loop_index(start, loop_start)
     while b < until - 1e-6:
         p1, p2 = pick[i % 4]
         for off, ln, st in ((0.0, 1.5, p1), (1.5, 1.0, p2), (2.5, 5.75, land[i % 4])):
@@ -221,7 +292,7 @@ def deep_instruments(S) -> Optional[dict]:
         out[role] = {"instrument_id": p[0], "preset": p[1]}
     kits = next((e for e in inst if e.get("id") == DRUMKV1_URI), None)
     names = (kits or {}).get("presets") or []
-    for k in (dark.DARK_KIT, "Stem Punch House Kit"):
+    for k in (DEEP_KIT, dark.DARK_KIT, "Stem Punch House Kit"):
         if k in names:
             out["kit"] = {"instrument_id": DRUMKV1_URI, "preset": k}
             break
@@ -281,20 +352,30 @@ def build_deep(execute: Callable, tonic_pc: int, bpm: float = DEEP_BPM, log: Opt
              + dd(H_DROP2, H_OUTRO) + dd(H_OUTRO, H_OUTRO + 24, vel=100)
              + dark.snare_roll(H_BUILD + 16, H_DROP) + dark.snare_roll(H_BUILD2 + 16, H_DROP2))
     S("insert_midi_notes", track_id="Drums", notes=drums)
-    sh = (shaker(H_VERSE + 16, H_BUILD + 16, 60) + shaker(H_DROP, H_BREAK) + shaker(H_BUILD2, H_BUILD2 + 16, 58)
+    # (2026-11-10) the shaker and the bass carry the intro and the breakdown
+    # too (stem_flow: pad alone, -22 LUFS, a dropout before each drop)
+    sh = (shaker(H_INTRO, H_VERSE + 16, 50) + shaker(H_VERSE + 16, H_BUILD + 16, 60) + shaker(H_DROP, H_BREAK)
+          + shaker(H_BREAK + 8, H_BUILD2, 50) + shaker(H_BUILD2, H_BUILD2 + 16, 58)
           + shaker(H_DROP2, H_OUTRO) + shaker(H_OUTRO, H_OUTRO + 16, 62))
     S("insert_midi_notes", track_id="Shaker", notes=sh)
 
-    bass = (deep_bass(tonic_pc, H_VERSE + 16, H_BUILD + 28) + deep_bass(tonic_pc, H_DROP, H_BREAK)
-            + deep_bass(tonic_pc, H_BUILD2 + 16, H_DROP2 - 4) + deep_bass(tonic_pc, H_DROP2, H_OUTRO + 16))
+    # (2026-11-10) loop_start: stem_flow's build-2 bass started its loop on A
+    # at beat 192 while the pad (looping since the breakdown, beat 144) was on
+    # Dm9: two bars of A under Dm9, F under Em11; the breakdown hook likewise
+    bass = (deep_bass(tonic_pc, H_INTRO + 8, H_BUILD + 28, loop_start=H_INTRO) + deep_bass(tonic_pc, H_DROP, H_BREAK)
+            + deep_bass(tonic_pc, H_BREAK, H_BUILD2)
+            + deep_bass(tonic_pc, H_BUILD2 + 16, H_DROP2 - 4, loop_start=H_BREAK)
+            + deep_bass(tonic_pc, H_DROP2, H_OUTRO + 16))
     S("insert_midi_notes", track_id="Bass", notes=bass)
     chords = (deep_chords(tonic_pc, H_INTRO, H_DROP - 1, 76) + deep_chords(tonic_pc, H_DROP, H_BREAK, 84)
               + deep_chords(tonic_pc, H_BREAK, H_DROP2 - 1, 80) + deep_chords(tonic_pc, H_DROP2, H_END, 84))
     S("insert_midi_notes", track_id="Chords", notes=chords)
     hook_notes = []
     if hook:
-        hook_notes = (deep_hook(tonic_pc, H_DROP + 32, H_BREAK) + deep_hook(tonic_pc, H_BREAK + 16, H_BUILD2)
+        hook_notes = (deep_hook(tonic_pc, H_DROP + 32, H_BREAK) + deep_hook(tonic_pc, H_BREAK + 16, H_BUILD2, loop_start=H_BREAK)
                       + deep_hook(tonic_pc, H_DROP2, H_OUTRO))
+        up = 12 * hook_octave((I.get("hook") or {}).get("preset"))
+        hook_notes = [{**n, "pitch": n["pitch"] + up} for n in hook_notes]
         S("insert_midi_notes", track_id="Hook", notes=hook_notes)
 
     memo_tracks = []
@@ -328,8 +409,8 @@ def build_deep(execute: Callable, tonic_pc: int, bpm: float = DEEP_BPM, log: Opt
     music = ["Chords"] + (["Hook"] if hook else [])
     S("create_bus", name="Music", tracks=music)
     S("add_filter_sweep", track_id="Music", kind="lowpass", resonance=0.8, sweeps=[
-        {"start_beat": H_INTRO, "end_beat": H_VERSE, "from_hz": 500, "to_hz": 1000},
-        {"start_beat": H_VERSE, "end_beat": H_BUILD, "from_hz": 1000, "to_hz": 1600},
+        {"start_beat": H_INTRO, "end_beat": H_VERSE, "from_hz": DEEP_INTRO_LP[0], "to_hz": DEEP_INTRO_LP[1]},
+        {"start_beat": H_VERSE, "end_beat": H_BUILD, "from_hz": DEEP_INTRO_LP[1], "to_hz": 1600},
         {"start_beat": H_BUILD, "end_beat": H_DROP - 1, "from_hz": 800, "to_hz": DEEP_MUSIC_LP, "curve": "ease_in"},
         {"start_beat": H_BREAK, "end_beat": H_BREAK + 8, "from_hz": DEEP_MUSIC_LP, "to_hz": 1800},
         {"start_beat": H_BUILD2, "end_beat": H_DROP2 - 1, "from_hz": 900, "to_hz": DEEP_MUSIC_LP, "curve": "ease_in"},
@@ -352,9 +433,9 @@ def build_deep(execute: Callable, tonic_pc: int, bpm: float = DEEP_BPM, log: Opt
     S("add_compressor", track_id="Drums", character="punch")
     for t, db in gains.items():
         S("set_track_gain", track_id=t, gain_db=db)
-    S("add_master_chain", drive_db=DEEP_DRIVE["pre"])
+    S("add_master_chain", drive_db=DEEP_DRIVE["intro"])
     S("write_automation", track_id="Master", parameter="plugin", plugin=HIT_LIMITER,
-      plugin_parameter="Input Gain", points=dark.dark_drive_points(DEEP_DRIVE))
+      plugin_parameter="Input Gain", points=deep_drive_points(DEEP_DRIVE))
     S("write_automation", track_id="Master", parameter="gain", points=[
         {"beat": H_END - 12, "value": 0}, {"beat": H_END, "value": -14}, {"beat": H_END + 4, "value": -90}])
     for name, beat in HIT_SECTIONS:
@@ -367,6 +448,7 @@ def build_deep(execute: Callable, tonic_pc: int, bpm: float = DEEP_BPM, log: Opt
             "calls": len(calls), "errors": errors, "first_action_id": first_action[0] if first_action else None,
             "voicings": [[nm(p) for p in v] for _, v in vs], "held_per_change": held_changes(vs),
             "hook": [nm(n["pitch"]) for n in deep_hook(tonic_pc, 0, 32)],
+            "hook_written_octave_up": hook_octave((I.get("hook") or {}).get("preset")) if hook else 0,
             "bass_line": [nm(n["pitch"]) for n in deep_bass(tonic_pc, 0, 32)],
             "bass_notes": len(bass), "chord_notes": len(chords), "hook_notes": len(hook_notes),
             "sound": "surge", "vocal": "none", "vocal_tracks": [],

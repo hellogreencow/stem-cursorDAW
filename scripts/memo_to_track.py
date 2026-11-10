@@ -40,9 +40,11 @@ def calibrate(ctx, r, a, registry, A, D=None):
     if a.drop_lufs is None:
         return out
     # D: the drive the session has now (default: what build_hit wrote)
-    from stem import dark
+    from stem import dark, deep
     is_dark = r.get("mood") in ("dark", "deep")
     points = dark.dark_drive_points if is_dark else ideas.hit_drive_points
+    if r.get("mood") == "deep":
+        points = deep.deep_drive_points
     D = dict(D or r.get("drive") or (ideas.HIT_DRIVE_SURGE if r.get("sound") == "surge" else ideas.HIT_DRIVE))
     # (2026-11-07) up to 3 renders, and the last move is measured too: the dark
     # drop's first live run moved the drive after its second render and printed
@@ -58,6 +60,40 @@ def calibrate(ctx, r, a, registry, A, D=None):
         registry.execute("write_automation", {"track_id": "Master", "parameter": "plugin", "plugin": lim,
                                               "plugin_parameter": "Input Gain",
                                               "points": points(D)}, ctx)
+    out["drive"] = D
+    return out
+
+
+def calibrate_quiet(ctx, r, a, registry, A, D, targets=None, passes=2):
+    """(2026-11-10) --mood deep: bring the quiet sections to their targets.
+    stem_flow's intro and breakdown measured -22 LUFS against -10 drops.
+    Below the limiter's threshold its drive is plain gain, so each section's
+    drive moves by (target - measured) dB, clamped to 0..20; each section is
+    rendered alone (seconds, not the song) and measured again after a move.
+    targets: [(drive key, start beat, end beat, LUFS)] (deep.DEEP_QUIET_LUFS,
+    shifted by --quiet-offset). Returns {"targets", "measured", "drive"}."""
+    from stem import deep
+    lim = __import__("stem.ideas", fromlist=["HIT_LIMITER"]).HIT_LIMITER
+    targets = targets if targets is not None else deep.DEEP_QUIET_LUFS
+    D = dict(D)
+    out = {"targets": {k: t for k, _, _, t in targets}, "measured": []}
+    for k in range(passes):
+        moved = False
+        row = {}
+        for key, b0, b1, target in targets:
+            rr = ctx.bridge.render_audio(b0, b1, a.render_dir, f"quiet_{key}{k}")
+            x, sr = A.load(a.host_prefix + rr["file"])
+            got = A.integrated_lufs(x, sr)
+            row[key] = {"drive": D.get(key), "lufs": round(got, 2)}
+            if abs(got - target) >= 0.5 and k < passes - 1:
+                D[key] = round(min(20.0, max(0.0, float(D.get(key, D["pre"])) + (target - got))), 2)
+                moved = True
+        out["measured"].append(row)
+        if not moved:
+            break
+        registry.execute("write_automation", {"track_id": "Master", "parameter": "plugin", "plugin": lim,
+                                              "plugin_parameter": "Input Gain",
+                                              "points": deep.deep_drive_points(D)}, ctx)
     out["drive"] = D
     return out
 
@@ -131,6 +167,12 @@ def main(argv=None):
                     help="hit: render the first drop, then move the limiter drive so it measures this "
                          "(e.g. -9.5), before the final render")
     ap.add_argument("--ceiling", type=float, default=None, help="hit: the master limiter's ceiling (dB)")
+    ap.add_argument("--quiet-offset", type=float, default=0.0,
+                    help="hit --mood deep (with --drop-lufs): move the intro / verse / breakdown loudness "
+                         "targets (stem/deep.py DEEP_QUIET_LUFS: -16 / -14.5 / -15.5 LUFS) by this many dB; "
+                         "--no-quiet skips that calibration")
+    ap.add_argument("--no-quiet", dest="quiet_offset", action="store_const", const=None,
+                    help="hit --mood deep: leave the intro, verse and breakdown drives as built")
     ap.add_argument("--render-dir", default=os.path.expanduser("~/.stem/renders"))
     ap.add_argument("--host-prefix", default="")
     a = ap.parse_args(argv)
@@ -193,6 +235,13 @@ def main(argv=None):
     drive = None
     if a.structure == "hit" and (a.drop_lufs is not None or a.ceiling is not None):
         drive = calibrate(ctx, r, a, registry, A)
+    quiet = None
+    if (a.structure == "hit" and r.get("mood") == "deep" and a.quiet_offset is not None
+            and a.drop_lufs is not None):
+        from stem import deep
+        D = (drive or {}).get("drive") or r.get("drive") or dict(deep.DEEP_DRIVE)
+        targets = [(k, b0, b1, t + a.quiet_offset) for k, b0, b1, t in deep.DEEP_QUIET_LUFS]
+        quiet = calibrate_quiet(ctx, r, a, registry, A, D, targets)
     registry.execute("save_session", {}, ctx)
     end = r["end_beat"] + 6
     rr = ctx.bridge.render_audio(0, end, a.render_dir, "memo_to_track")
@@ -212,7 +261,7 @@ def main(argv=None):
                       "voicings": r.get("voicings"), "instruments": r.get("instruments"), "mode": mode, "calls": r["calls"], "sections": r["sections"],
                       "structure": a.structure,
                       "auto_mix": mixed and {k: mixed.get(k) for k in ("score_before", "score_after", "stopped", "tonal")},
-                      "drive": drive, "punch": punch, "sound": r.get("sound"), "vocal": r.get("vocal"),
+                      "drive": drive, "quiet": quiet, "punch": punch, "sound": r.get("sound"), "vocal": r.get("vocal"),
                       "memo_check": {k: check.get(k) for k in ("applied", "warnings", "snr_db", "active_s")},
                       "lufs": round(A.integrated_lufs(x, sr), 1), "true_peak_db": round(A.true_peak_db(x, sr), 2),
                       "groove": r.get("groove") and {k: r["groove"].get(k) for k in ("tempo", "counts", "motif")}},

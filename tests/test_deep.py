@@ -108,7 +108,7 @@ def test_build_deep_has_few_parts_no_chops_no_pitched_memo():
     presets = {kw["name"]: kw["preset"] for t, kw in calls if t == "create_midi_track"}
     assert presets["Bass"] == SG.preset_label("warm_bass", "Basses/Sub 3")
     assert presets["Chords"] == SG.preset_label("warm_pad", "Pads/MKS-70 Warm Pad")
-    assert presets["Hook"] == SG.preset_label("warm_hook", "Leads/Sine Lead")
+    assert presets["Hook"] == SG.preset_label("warm_hook", "Leads/Owl")     # 2026-11-10: not the whistle
     assert presets["Drums"] == DK.DARK_KIT
     # no bell, mallet, pluck, Rhodes or FM anywhere
     bad = ("Bell", "Pluck", "Suitcase", "EP", "FM", "Mallet", "Steel", "Evilous")
@@ -145,7 +145,8 @@ def test_build_deep_needs_surge():
 def test_warm_roles_audition_order_and_limits():
     assert SG.ROLE_PATCHES["warm_bass"][0][0] == "Basses/Sub 3"
     assert SG.ROLE_PATCHES["warm_pad"][0][0] == "Pads/MKS-70 Warm Pad"
-    assert SG.ROLE_PATCHES["warm_hook"][0][0] == "Leads/Sine Lead"
+    assert SG.ROLE_PATCHES["warm_hook"][0][0] == "Leads/Owl"
+    assert SG.ROLE_PATCHES["warm_hook"][1][0] == "Leads/Sine Lead"
     for role in ("warm_bass", "warm_pad", "warm_hook"):
         assert not any("Bell" in p or "Pluck" in p or "Suitcase" in p for p, _ in SG.ROLE_PATCHES[role])
     assert DP.WARM_LIMITS["sustain_db"] < 0 and DP.WARM_LIMITS["inharm"] < 0.1

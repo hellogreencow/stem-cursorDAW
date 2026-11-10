@@ -256,6 +256,48 @@ build 2 -12.8, outro -13.5, whole -12.0. Open: nobody has listened; the intro an
 very soft (12 LU under the drops); whether a sine hook reads smooth or whistly is an ear call;
 the Deep Dark Kit's kick is still tuned to A1 under F, D and E bars.
 
+### Warm palette v2: no dropouts, an untuned kick, a hook that isn't a whistle (2026-11-10)
+
+Polish of `--mood deep` on its measured weak spots (stem_flow.mp3 -> stem_flow_v2.mp3, same command):
+
+- **No dropouts.** stem_flow's intro and breakdown were the pad alone at -22.0 / -22.5 LUFS, 12 LU
+  under the drops. Now the shaker (soft, velocity 50) and the legato bass play the intro (bass from
+  beat 8) and the breakdown, the intro's pad low-pass opens 900 -> 1400 Hz (was 500 -> 1000), and
+  `deep_drive_points` holds its own limiter drive over the intro and the whole breakdown (the dark
+  curve ramped break -> build across breakdown + build 2). `memo_to_track` then runs
+  `calibrate_quiet`: renders the intro, verse and breakdown alone (seconds each), moves each drive
+  by target - measured (clamped 0..20 dB; under the threshold the drive is plain gain) and measures
+  again. Targets `deep.DEEP_QUIET_LUFS`: -16 / -14.5 / -15.5; `--quiet-offset` shifts them,
+  `--no-quiet` skips it.
+- **Bass and hook in step with the pad.** The build-2 bass started its own loop on A at beat 192
+  while the pad (looping since the breakdown, 144) was on Dm9: two bars of A under Dm9 and F under
+  Em11. `deep_bass` / `deep_hook` take `loop_start`; the breakdown hook had the same slip.
+- **Untuned kick.** The Deep Dark Kit's kick is an A1 that rings ~470 ms (within 20 dB of its peak;
+  -2.9 dB at 150 ms), nearly the whole beat, a held A under F, D and E. The **Stem Deep Round Kit**
+  is the same kit with `stem_deep_kick.wav` (`drumsynth.DEEP_KICK`): 52 Hz, a 12 ms sweep, 45 ms
+  hold, 55 ms decay: ~205 ms ring, -16 dB at 150 ms (`drumsynth.tonal_ring`). A first take
+  (12 ms hold, 70 ms decay, more knock and click) had 3.9 dB less under 120 Hz and the drop went
+  +5 to +8 dB over the reference at 0.8-4 kHz (drive and auto_mix made up the low end with the
+  drums, which made 99% of that band in a solo render); the final one is within 1.5 dB of the dark
+  kick's low end.
+- **Hook: Owl, not Sine Lead.** On a held E4, Sine Lead's harmonics sum to -28 dB under the
+  fundamental and Smoothness World Cup's to -25: near-pure sines at 330-520 Hz, a whistle
+  (`deep.reads_as_whistle`: over 250 Hz with harmonics under -20 dB). Calf Saturator "warm" left
+  them at -30 / -19. Surge "Owl": harmonics from -9 (H2) down to -28 (H8), -7 dB in all, inharm
+  0.003, centroid 226 Hz, holds (-1.6), 50 ms attack, 0.5 s release; it sounds an octave under the
+  note, so the hook is written an octave up (`DEEP_HOOK_OCTAVE`) and sounds E4-C5 as before. Same
+  slow line. Without Owl installed it falls back to Sine Lead at its written octave.
+
+Measured on stem_flow_v2.mp3 (v1 -> v2; nobody has listened by ear): intro -22.0 -> -16.3, verse
+-16.2 -> -14.8, build -12.9 -> -13.1, drop 1 -10.3 -> -10.3, breakdown -22.5 -> -15.5, build 2
+-12.8 -> -13.2, drop 2 -10.4 -> -10.5, outro -13.5 -> -15.8 LUFS; true peak -1.47 -> -1.37 dBTP; crest
+9.50 / 9.64 -> 9.55 / 9.77 dB. Distance to house_drop got **worse**: loudest 30 s 2.76 -> 3.39, drop 1
+2.76 -> 3.44, drop 2 3.01 -> 3.57 dB. The shorter kick carries less low end: the drop needed 12.4 dB
+of limiter drive (v1 7.7) to reach -10.3, and 40 Hz (+8.3) and 0.8-4 kHz (+3.4 to +6.1) now take a
+bigger share. A wider Drums cut (1.8 kHz -6 dB, 2 oct) and a shaker 4.5 kHz cut measured no better
+(3.42) and were backed out. Open: the reference trade-off of the untuned kick; whether Owl reads
+smooth; the outro is now 5.5 LU under the drops.
+
 ## The dark drop: --mood dark (2026-11-07)
 
 Oli on the bright hit (v1-v4): "The drop sucks it sounds like Mario kart music". The cause: a bright

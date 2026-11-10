@@ -180,6 +180,16 @@ KITS["Stem Deep Dark Kit"] = {
     },
 }
 
+#: The warm palette's kit (2026-11-10, stem/deep.py): the Deep Dark Kit with
+#: an untuned kick. The dark kick (A1, ~470 ms ring) held an A under the warm
+#: song's F, D and E bars; stem_deep_kick is centred on 52 Hz but rings ~205
+#: ms (drumsynth.tonal_ring), a thump rather than a note.
+KITS["Stem Deep Round Kit"] = {
+    "about": "warm deep house kit, synthesized by Stem: short round kick with no held pitch, "
+             "dark roomy clap, low snare for rolls, soft hats",
+    "notes": {**KITS["Stem Deep Dark Kit"]["notes"], 36: (SYNTH, "stem_deep_kick.wav", {})},
+}
+
 #: Afro house (2026-11-03): the hand drums are Hydrogen's "circAfrique v4"
 #: kit (GPL, real West African djembes and the three dunun drums, recorded
 #: dry): djembe tone / slap / bass on the conga notes, a second djembe on the
