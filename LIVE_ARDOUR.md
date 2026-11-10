@@ -2251,3 +2251,72 @@ build 2 -12.8, outro -12.6, whole -11.6. The cost: 20-120 Hz share -1.6 / -2.5 d
 -10.0 on the old session) is the middle ground to try. The build video was recorded from this run
 (x11grab 6 fps to MPEG-TS; its keyframes are 41 s apart, so it is re-encoded with -g 6 before any
 cut; plugin pop-ups were unmapped by a watcher thread; sync from the editor/mixer switches).
+
+
+## Warm palette, live (2026-11-09, stock Ardour 9.8, Oli's memo)
+
+**What was the steel drum.** The dark song's solo renders (auto_mix's ears, drop 1, 31 s each),
+one onset detector (a 6 dB rise in 21 ms frames) and a harmonic profile 30 ms after each onset:
+
+| part | note starts / 31 s | median attack | median fall to -20 dB | what it is |
+|---|---|---|---|---|
+| Vocal Chops | 20 | 48 ms | 493 ms | memo syllables struck through a tuned comb at A4-D5; H3/H4 often over H1 (C5: H1 -15, H3 0 dB) |
+| Chords (Soft Suitcase, gate 0.6) | 61 | 75 ms | 347 ms | struck Rhodes: falls 10.8 dB while held (audition) |
+| Bass (Evilous) | 62 | 115 ms | 149 ms | 0.42-beat staccato notes |
+| Drums | 63 | 16 ms | 981 ms | kick tuned to A1 + clap room |
+
+The chops are the steel pan (pitched, struck, ringing octave/twelfth partials in the pan's
+register); the stabs and the staccato bass make the rest of the drop plucked too.
+
+**Audition** (`surge.ROLE_PATCHES` warm_*: a held note 3.5 beats, then a held chord / legato
+line, 123 bpm, solo export through `set_instrument_preset` on one track per role; sustain =
+level 3 beats into the held note vs its peak; inharm = amplitude-weighted distance of the partials
+from the lowest one's harmonic series (a sub-octave layer inflates it); release = s to -30 dB
+after the phrase; verdict = `deep.is_warm`):
+
+| role | patch | centroid Hz | sustain dB | inharm | attack ms | release s | 1-6 kHz dB | verdict |
+|---|---|---|---|---|---|---|---|---|
+| warm_bass | Basses/Mellow | 76 | -21.3 | 0.038 | 20 | 0.05 | -68.7 | decays -21.3 dB while held (struck/plucked) |
+| warm_bass | Basses/Smoothie | 78 | -1.2 | 0.0 | 20 | 0.03 | -89.1 | ok |
+| warm_bass | Basses/Deep End | 53 | -0.8 | 0.024 | 10 | 0.04 | -76.4 | ok |
+| warm_bass | Basses/Slow | 150 | -3.6 | 0.147 | 10 | 0.03 | -28.1 | inharmonic partials (0.147) |
+| warm_bass | Basses/Sub 2 | 82 | -0.8 | 0.0 | 20 | 0.03 | -61.0 | ok |
+| warm_bass | Basses/Sub 3 | 86 | -0.1 | 0.001 | 10 | 0.04 | -40.6 | ok |
+| warm_bass | Basses/Plain | 82 | -0.4 | 0.036 | 220 | 0.03 | -53.3 | ok |
+| warm_bass | Basses/Stable | 175 | -3.8 | 0.125 | 0 | 0.02 | -17.6 | inharmonic partials (0.125) |
+| warm_bass | Basses/Fingered | 145 | -28.9 | 0.016 | 20 | 0.06 | -26.2 | decays -28.9 dB while held (struck/plucked) |
+| warm_bass | Basses/Bass 2 | 81 | -0.1 | 0.0 | 370 | 0.03 | -51.4 | ok |
+| warm_pad | Pads/MKS-70 Warm Pad | 199 | -1.7 | 0.015 | 610 | 1.29 | -26.6 | ok |
+| warm_pad | Pads/Pad 1 | 858 | -1.6 | 0.013 | 1370 | 1.0 | -4.8 | ok |
+| warm_pad | Pads/Pad 3 | 948 | -2.3 | 0.012 | 1350 | 1.13 | -3.6 | ok |
+| warm_pad | Pads/Pad 5 | 458 | -4.0 | 0.113 | 90 | 1.98 | -12.8 | inharmonic partials (0.113) |
+| warm_pad | Pads/Still | 507 | -1.2 | 0.008 | 320 | 0.83 | -14.1 | ok |
+| warm_pad | Pads/Sunday | 775 | -2.9 | 0.028 | 1540 | 1.28 | -6.6 | ok |
+| warm_pad | Pads/Safety | 356 | -1.5 | 0.036 | 760 | 1.45 | -16.4 | ok |
+| warm_pad | Pads/Verb Pad | 470 | -4.1 | 0.003 | 1510 | None | -19.5 | ok |
+| warm_pad | Pads/Moody Statement | 316 | -1.6 | 0.127 | 1480 | 1.87 | -21.8 | inharmonic partials (0.127) |
+| warm_pad | Pads/Pad 2 MW | 383 | -1.7 | 0.067 | 1470 | 1.09 | -19.2 | inharmonic partials (0.067) |
+| warm_pad | Pads/Ooh | 319 | -1.2 | 0.001 | 630 | 0.99 | -22.9 | ok |
+| warm_pad | Keys/Organ 1 | 271 | -1.2 | 0.008 | 140 | 0.02 | -30.2 | ok |
+| warm_pad | Keys/Organ 2 | 299 | -5.2 | 0.001 | 30 | 0.44 | -30.2 | ok |
+| warm_pad | Keys/EP 1 | 290 | -23.6 | 0.0 | 10 | 0.48 | -31.4 | decays -23.6 dB while held (struck/plucked) |
+| warm_hook | Leads/Butter | 282 | 0.0 | 0.001 | 10 | 0.02 | -33.7 | ok |
+| warm_hook | Leads/Sine Lead | 277 | -0.1 | 0.0 | 190 | 0.44 | -59.7 | ok |
+| warm_hook | Leads/Fluff | 1528 | -3.7 | 0.269 | 190 | 0.03 | -0.3 | inharmonic partials (0.269) |
+| warm_hook | Leads/Smoothness World Cup | 279 | -1.2 | 0.0 | 30 | 0.52 | -48.5 | ok |
+| warm_hook | Leads/Smoothy Hollow | 1229 | -2.0 | 0.252 | 180 | 0.18 | -2.5 | inharmonic partials (0.252) |
+| warm_hook | Leads/In The Distance | 2237 | -1.6 | 0.06 | 10 | 1.46 | -0.1 | inharmonic partials (0.06) |
+| warm_hook | Pads/Synth Choir MW O-Ah | 640 | -3.0 | 0.086 | 470 | 0.3 | -8.3 | inharmonic partials (0.086) |
+| warm_hook | Leads/Light | 585 | -1.7 | 0.018 | 0 | 0.09 | -7.5 | ok |
+
+Picked: Sub 3, MKS-70 Warm Pad (its ~110 Hz sub layer shelved -12 dB under 160 Hz), Sine Lead.
+`is_warm` passes some that were not picked on other grounds (Pad 1 / Pad 3 / Sunday bright at
+0.8-0.9 kHz with almost nothing under 120 Hz; Organ 1 has no release). The old parts on the same
+test: Soft Suitcase sustain -10.8 dB, attack 0 ms, release 0.12 s; Evilous inharm 0.084.
+
+**Runs.** Run 1 stopped on a live error: Dragonfly Room's Low Cut runs 0-200 Hz, the build asked
+250 (fixed, tested). Run 2 (fresh session): track_from_idea 67 calls, auto_mix 17.55 -> 0.5 (targets
+met; tonal 2.82 -> 2.77 dB: 60 Hz shelf -2.9, 500 Hz -1.1, 10 kHz shelf -2.4), calibration drive
+7.0 -> 7.72 (drop 1 -10.70 -> -10.26). The same onset detector on run 2's auto_mix solos: Bass 1,
+Chords 0, Hook 0 note starts in the drop window (Shaker 255, Drums 63). The mp3's numbers are in
+NOTES.md "The warm palette". Not verified by ear.

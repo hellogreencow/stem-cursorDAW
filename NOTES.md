@@ -221,6 +221,41 @@ level-matched and put 8-16 kHz up ~2 dB. Muting the reverb bus moved 315-800 Hz 
 source. Renders of the same session differ by about 0.1-0.5 dB per region from run to run, so single
 before/after reads inside auto_mix are noisy. Not verified by ear.
 
+## The warm palette: --mood deep (2026-11-09)
+
+Oli on the dark song (stem_dark_drop / _v2): "It's shit. Weird instruments that don't flow. The
+steel drums is not the way to go". What read as a steel drum, measured on the dark song's solo
+renders (drop 1, 31 s each; LIVE_ARDOUR.md "Warm palette"): the **Vocal Chops**. Stem's
+`ears/chops.py` strikes each memo syllable through a tuned Karplus-Strong comb (plus one an octave
+up) at A4-D5, the steel pan's tenor register: attack ~50 ms, 20 dB down in ~0.5 s, and in several
+notes the 3rd or 4th harmonic louder than the note (C5: H3 0 dB, H1 -15 dB), the pan's
+octave-and-twelfth tuning. Around them two more struck parts: the stabs (Soft Suitcase, a Rhodes
+that falls 10.8 dB while held, gated to 0.6) and the five-notes-a-bar staccato reese. The same
+onset detector counted 62 / 61 / 20 note starts in 31 s on the bass / chords / chops; nothing
+sustained carried the drop.
+
+`track_from_idea(structure="hit", mood="deep")` (stem/deep.py) keeps the hit's sections and
+calibration and swaps the palette: Drums (Deep Dark Kit kick + clap), Shaker (16ths on note 82 +
+offbeat hats), ONE round legato bass (Surge "Sub 3"; roots A F D E with a passing tone into each
+leap; overlapping only into a new pitch, see `legato`), ONE pad holding hand-voiced chords
+(MKS-70 Warm Pad: Am9 G3 B3 C4 E4 / Fmaj9 G3 A3 C4 E4 / Dm9 F3 A3 C4 E4 / Em11 G3 A3 D4 E4, two
+bars each, 3/3/2/2 notes held across the changes, E4 for the whole loop), ONE slow stepwise hook
+(Sine Lead: E G A | A B C | C B A | B A G, from drop 1's second half, all of drop 2). No chops; the
+memo only as itself, shelved -12 dB under 250 Hz and over 3 kHz at -22 LUFS. A minor, 122 bpm.
+Patches came from a live audition by measurement (`deep.is_warm`: refuse a sound that drops more
+than 6 dB while the key is held, inharmonicity over 0.05, centroid over 1 kHz).
+
+    python scripts/memo_to_track.py ~/oli_beatbox_nov4.m4a stem_flow.mp3 --structure hit --mood deep \
+        --auto-mix --reference house_drop --drop-lufs -10.2 --ceiling -1.6 --clip stem_flow_clip.mp3 \
+        --render-dir /home/user/ardtest/exp --host-prefix /srv/c9
+
+Measured (stem_flow.mp3; drop 1 / drop 2): -10.3 / -10.4 LUFS, crest 9.50 / 9.64 dB, true peak
+-1.47 dBTP; distance to house_drop 2.77 dB (dark v1 3.1, v2 3.6); 300 Hz-2 kHz onsets 1.21 / 0.51
+per s (dark v2 4.13 / 1.86). Sections: intro -22.0, verse -16.2, build -12.9, breakdown -22.5,
+build 2 -12.8, outro -13.5, whole -12.0. Open: nobody has listened; the intro and breakdown are
+very soft (12 LU under the drops); whether a sine hook reads smooth or whistly is an ear call;
+the Deep Dark Kit's kick is still tuned to A1 under F, D and E bars.
+
 ## The dark drop: --mood dark (2026-11-07)
 
 Oli on the bright hit (v1-v4): "The drop sucks it sounds like Mario kart music". The cause: a bright

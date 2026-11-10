@@ -43,6 +43,10 @@ BALANCE = {
     # (bass at -2.5 LU measured no more crest and a brighter drop 1, live 2026-11-07)
     "dark": {"kick": 0.0, "bass": -1.0, "perc": -6.0, "tops": -10.0, "vocal": -4.0, "lead": -6.0,
              "pad": -11.0, "keys": -7.0},
+    # the warm palette (mood="deep", 2026-11-09): kick and bass carry it; the one pad is the
+    # whole harmony, so it sits closer than the dark drop's; the hook under it; the shaker a texture
+    "deep": {"kick": 0.0, "bass": -1.5, "perc": -6.0, "tops": -10.0, "vocal": -6.0, "lead": -7.0,
+             "pad": -8.0, "keys": -8.0},
 }
 BALANCE_TOLERANCE_LU = 2.5
 
@@ -55,7 +59,7 @@ TARGETS = {
     "harsh_max_db": -12.0,         # 2-5 kHz share of the whole mix (median)
 }
 
-LOUDNESS_TARGET = {"afro_house": -13.5, "hit": -9.5, "dark": -10.0, "default": -13.0}
+LOUDNESS_TARGET = {"afro_house": -13.5, "hit": -9.5, "dark": -10.0, "deep": -10.0, "default": -13.0}
 
 
 def role_of(name: str) -> str:

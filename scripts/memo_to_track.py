@@ -41,7 +41,7 @@ def calibrate(ctx, r, a, registry, A, D=None):
         return out
     # D: the drive the session has now (default: what build_hit wrote)
     from stem import dark
-    is_dark = r.get("mood") == "dark"
+    is_dark = r.get("mood") in ("dark", "deep")
     points = dark.dark_drive_points if is_dark else ideas.hit_drive_points
     D = dict(D or r.get("drive") or (ideas.HIT_DRIVE_SURGE if r.get("sound") == "surge" else ideas.HIT_DRIVE))
     # (2026-11-07) up to 3 renders, and the last move is measured too: the dark
@@ -64,6 +64,11 @@ def calibrate(ctx, r, a, registry, A, D=None):
 
 def auto_mix_roles(r):
     """auto_mix's {track: role} for what track_from_idea built."""
+    if r.get("mood") == "deep":
+        roles = {"Drums": "kick", "Bass": "bass", "Chords": "pad", "Shaker": "tops"}
+        if "Hook" in (r.get("parts") or []):
+            roles["Hook"] = "lead"
+        return roles
     if r.get("mood") == "dark":
         roles = {"Drums": "kick", "Bass": "bass", "Sub": "bass", "Chords": "keys", "Pad": "pad",
                  "Hats": "tops"}
@@ -97,9 +102,11 @@ def main(argv=None):
     ap.add_argument("--structure", choices=["groove", "hit"], default="groove",
                     help="hit: a song (hook, chords, vocal, drop at 0:40) instead of the groove-first track")
     ap.add_argument("--phrase", default=None, help="hit: the 1-3 words Stem sings (default 'come a-live')")
-    ap.add_argument("--mood", choices=["bright", "dark"], default="bright",
-                    help="hit: bright (the pop hit: pluck hook, i-VI-III-VII) or dark (a deep house drop "
-                         "carried by kick + rolling bass, minor 9ths, your memo chopped as the hook)")
+    ap.add_argument("--mood", choices=["bright", "dark", "deep"], default="bright",
+                    help="hit: bright (the pop hit: pluck hook, i-VI-III-VII), dark (a deep house drop "
+                         "carried by kick + rolling bass, minor 9ths, your memo chopped as the hook) or "
+                         "deep (the warm palette: fewer parts that flow, one legato bass, one sustained "
+                         "voice-led pad, one smooth hook, the memo never pitched; stem/deep.py)")
     ap.add_argument("--clip", default=None,
                     help="hit: also write a short mp3 here: --clip-before seconds before drop 1 and the drop after it")
     ap.add_argument("--clip-before", type=float, default=8.0)
@@ -174,7 +181,7 @@ def main(argv=None):
     if a.auto_mix and a.structure == "hit":
         roles = auto_mix_roles(r)
         am = {"start_beat": 80, "end_beat": 144, "tracks": list(roles), "roles": roles,
-              "style": "dark" if r.get("mood") == "dark" else "hit",
+              "style": {"dark": "dark", "deep": "deep"}.get(r.get("mood"), "hit"),
               "max_rounds": 3, "song_end_beat": r["end_beat"]}
         if a.reference:
             am["reference"] = a.reference
@@ -201,7 +208,8 @@ def main(argv=None):
         clip = {"out": a.clip, "from_s": float(ca[1]), "seconds": a.clip_length}
     x, sr = A.load(wav)
     print(json.dumps({"out": a.out, "clip": clip, "mood": r.get("mood", "bright"), "key": r.get("key"),
-                      "progression": r.get("progression"), "hook": r.get("hook"), "mode": mode, "calls": r["calls"], "sections": r["sections"],
+                      "progression": r.get("progression"), "hook": r.get("hook"), "parts": r.get("parts"),
+                      "voicings": r.get("voicings"), "instruments": r.get("instruments"), "mode": mode, "calls": r["calls"], "sections": r["sections"],
                       "structure": a.structure,
                       "auto_mix": mixed and {k: mixed.get(k) for k in ("score_before", "score_after", "stopped", "tonal")},
                       "drive": drive, "punch": punch, "sound": r.get("sound"), "vocal": r.get("vocal"),

@@ -86,6 +86,29 @@ ROLE_PATCHES = {
                  ("Pads/Semihaunt", "haunted pad"),
                  ("Pads/Winter Warmer", "soft evolving pad"),
                  ("Pads/Distant", "distant pad")],
+    # (2026-11-09) the warm palette (track_from_idea mood="deep"): Oli on the dark song,
+    # "Weird instruments that don't flow. The steel drums is not the way to go". Live
+    # audition (LIVE_ARDOUR.md "Warm palette"; one held note, then a held chord / legato
+    # line, solo export): sustain = level 3 beats into a held note vs its peak, inharm =
+    # partials' weighted distance from the harmonic series. Refused: anything that decays
+    # while held (Mellow -21 dB, Fingered -29, EP 1 -24, Soft Suitcase -11: struck or
+    # plucked), inharmonic (Slow 0.15, Stable 0.13, Pad 5 0.11, Fluff 0.27, Smoothy Hollow
+    # 0.25) or bright (Pad 1 / Pad 3 / Sunday centroid 0.8-0.9 kHz, In The Distance 2.2 kHz).
+    "warm_bass": [("Basses/Sub 3", "audition 2026-11-09: holds (-0.1 dB at 3 beats), harmonic (0.001), "
+                                   "120-500 Hz -12 dB, 1-6 kHz -41; sounds an octave under the note"),
+                  ("Basses/Bass 2", "holds, harmonic, 1-6 kHz -51; a 370 ms swell"),
+                  ("Basses/Sub 2", "holds, harmonic, 1-6 kHz -61"),
+                  ("Basses/Smoothie", "pure and round: 1-6 kHz -89 dB (may vanish on phones)")],
+    "warm_pad": [("Pads/MKS-70 Warm Pad", "audition 2026-11-09: centroid 199 Hz, 1-6 kHz -27 dB, holds "
+                                          "(-1.7), harmonic (0.015), 0.6 s attack, 1.3 s release"),
+                 ("Pads/Ooh", "vocal 'ooh' pad: centroid 319 Hz, harmonic (0.001), 0.6 s attack, 1.0 s release"),
+                 ("Pads/Safety", "centroid 356 Hz, 0.8 s attack, 1.5 s release"),
+                 ("Pads/Still", "centroid 507 Hz, 0.3 s attack"),
+                 ("Keys/Organ 1", "warm organ, centroid 271 Hz, but no release (0.02 s)")],
+    "warm_hook": [("Leads/Sine Lead", "audition 2026-11-09: harmonic (0.0), 0.19 s attack, holds, "
+                                      "0.44 s release, 1-6 kHz -60 dB"),
+                  ("Leads/Smoothness World Cup", "harmonic, holds, 1-6 kHz -49 dB, 0.5 s release; hot"),
+                  ("Leads/Butter", "harmonic, holds, 1-6 kHz -34 dB, fast attack, no release")],
     "vox": [("Pads/Synth Choir MW O-Ah", "synth choir, vowel-like"),
             ("Leads/Vocal Lead", "formant lead that reads as a voice")],
 }
