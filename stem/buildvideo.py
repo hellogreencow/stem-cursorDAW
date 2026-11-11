@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import statistics
 from typing import Callable, Iterable, Optional, Sequence
 
@@ -56,6 +57,79 @@ DEFAULT_CAPTIONS = {
     "status_mix": "auto_mix renders + measures",
     "status_finish": "punch · loudness · export",
 }
+
+#: (2026-11-11) the warm deep build's captions (stem/deep.py, --mood deep).
+#: ``{Bass}``, ``{Chords}``, ``{Hook}``: the preset the trace's
+#: create_midi_track call loaded on that track (:func:`fill_presets`), so a
+#: caption names the patch the run actually used.
+DEEP_CAPTIONS = dict(DEFAULT_CAPTIONS, **{
+    "setup": "tracks · Surge XT patches · Stem Deep Round Kit",
+    "drums": "untuned kick + clap · 16th shaker",
+    "bass": "one round sub bass, legato: {Bass}",
+    "chords": "one warm pad, Am9 – Fmaj9 – Dm9 – Em11: {Chords}",
+    "hook": "one slow hook: {Hook}",
+    "memo": "your memo as itself, filtered, low",
+    "mix": "space · sidechain pump · warm EQ",
+    "loudness": "loudness: intro, verse, breakdown, drops to target",
+    "status_finish": "loudness · export",
+})
+
+#: captions by memo_to_track --mood (bright has no set of its own yet: the dark one)
+MOOD_CAPTIONS = {"dark": DEFAULT_CAPTIONS, "deep": DEEP_CAPTIONS}
+
+
+def trace_mood(trace: Sequence[dict]) -> Optional[str]:
+    """memo_to_track's --mood from the trace's start line (None: not given)."""
+    args = list(next((e for e in trace if e.get("kind") == "start"), {}).get("args") or [])
+    for i, x in enumerate(args):
+        if x == "--mood" and i + 1 < len(args):
+            return args[i + 1]
+        if x.startswith("--mood="):
+            return x.split("=", 1)[1]
+    return None
+
+
+def trace_bpm(trace: Sequence[dict]) -> Optional[float]:
+    """The tempo the build set (its first set_tempo call), None without one.
+    The deep build is 122 bpm, the dark one 123: the drop's time comes from
+    here, not from a default (2026-11-11: a 123 default put the deep song's
+    playback 0.65 s late)."""
+    e = next((e for e in trace if e.get("kind") == "call" and e.get("tool") == "set_tempo"), None)
+    bpm = ((e or {}).get("args") or {}).get("bpm")
+    return float(bpm) if bpm else None
+
+
+def track_presets(trace: Sequence[dict]) -> dict:
+    """{track name: preset short name} from the create_midi_track calls."""
+    out = {}
+    for e in trace:
+        if e.get("kind") == "call" and e.get("tool") == "create_midi_track":
+            a = e.get("args") or {}
+            if a.get("name") and a.get("preset"):
+                # "Basses/Sub 3", or a Stem role preset "Stem warm_bass: Sub 3" -> "Sub 3"
+                out[a["name"]] = str(a["preset"]).rsplit("/", 1)[-1].rsplit(": ", 1)[-1]
+    return out
+
+
+def fill_presets(caps: dict, trace: Sequence[dict]) -> dict:
+    """Captions with ``{Track}`` replaced by that track's preset; a caption
+    naming a track the run had no preset for loses its ``: {Track}`` tail."""
+    pre = track_presets(trace)
+    out = {}
+    for k, v in caps.items():
+        for name in re.findall(r"\{(\w[\w ]*)\}", v):
+            v = v.replace("{%s}" % name, pre[name]) if name in pre else re.sub(r":? *\{%s\}" % re.escape(name), "", v)
+        out[k] = v
+    return out
+
+
+def captions_for(trace: Sequence[dict], overrides: Optional[dict] = None) -> dict:
+    """The caption set for this run: by its --mood, the run's presets filled
+    in, then any overrides."""
+    caps = dict(MOOD_CAPTIONS.get(trace_mood(trace) or "", DEFAULT_CAPTIONS))
+    caps.update(overrides or {})
+    return fill_presets(caps, trace)
+
 
 #: arguments worth showing on a call's panel line
 PANEL_ARGS = ("name", "track_id", "preset", "style", "bpm", "reference", "chords", "kind", "amount")
@@ -94,13 +168,13 @@ def stage(e: dict, caps: dict = DEFAULT_CAPTIONS) -> Optional[str]:
     tid = str(a.get("track_id") or a.get("name") or "")
     if t in ("set_tempo", "create_midi_track", "list_instruments", "get_style_guide"):
         return caps["setup"]
-    if t == "insert_midi_notes" and tid in ("Drums", "Hats"):
+    if t == "insert_midi_notes" and tid in ("Drums", "Hats", "Shaker"):
         return caps["drums"]
     if t == "insert_midi_notes" and tid in ("Sub", "Bass", "Bass Grit"):
         return caps["bass"]
-    if t == "insert_chords":
+    if t == "insert_chords" or (t == "insert_midi_notes" and tid in ("Chords", "Pad")):
         return caps["chords"]
-    if t == "render_memo_chops":
+    if t == "render_memo_chops" or (t == "insert_midi_notes" and tid == "Hook"):
         return caps["hook"]
     if t == "import_audio_clip":
         return caps["memo"]
@@ -162,22 +236,59 @@ def frame_spikes(diffs: Iterable[float], fps: float, threshold: float = 15.0) ->
 
 def estimate_offset(switches: Sequence[float], spikes: Sequence[float], t_start: float,
                     lag: float = 2.0, tol: float = 2.5, settle: float = 0.15,
-                    fallback: Optional[float] = None) -> dict:
+                    fallback: Optional[float] = None, match_tol: float = 0.6, window: float = 30.0) -> dict:
     """The wall time of the video's first frame (``wall0``). Each view switch
-    (after the first) is matched to the screen change nearest to `lag` seconds
-    after it, within `tol`; wall0 is the median offset plus `settle`. With no
-    match it is `fallback` (the recorder's own start time) and says so."""
-    offs = []
-    for s in list(switches)[1:]:
-        near = [v for v in spikes if abs((s - t_start) - v - lag) < tol]
-        if near:
-            offs.append(s - min(near, key=lambda v: abs((s - t_start) - v - lag)))
-    if offs:
-        return {"wall0": float(statistics.median(offs)) + settle, "matched": len(offs),
-                "spread": float(max(offs) - min(offs)), "source": "view switches"}
+    (after the first) is a full-frame change in the video a moment later; the
+    offset ``switch - spike`` that the most switches agree on (within
+    `match_tol`) wins, searched within `window` s of the prior (the recorder's
+    own start time, `fallback`, when given; else ``t_start + lag``), and wall0
+    is the median of the agreeing offsets plus `settle`. With fewer than two
+    agreeing it is `fallback` and says so.
+
+    2026-11-11, the first live run of record_build: the old rule matched each
+    switch to the spike nearest ``t_start + lag`` within `tol` (2.5 s), which
+    assumed the video starts about when the driver does. Live the driver's
+    start mark came 4.2 s after the recorder (its imports), the true offset
+    was 0.2-0.6 s from the recorder's start for all 10 switches, and the old
+    rule matched 2 of them by accident (spread 2.49 s): wall0 5.6 s late.
+    `tol` is kept for callers; it no longer gates a match."""
+    sw = list(switches)[1:]
+    prior = float(fallback) if fallback is not None else t_start + lag
+    best = []
+    for c in sorted({s - v for s in sw for v in spikes if abs(s - v - prior) <= window}):
+        offs = []
+        for s in sw:
+            near = [v for v in spikes if abs(s - v - c) <= match_tol]
+            if near:
+                offs.append(s - min(near, key=lambda v: abs(s - v - c)))
+        if len(offs) > len(best) or (len(offs) == len(best) and offs and
+                                     abs(statistics.median(offs) - prior) < abs(statistics.median(best) - prior)):
+            best = offs
+    if len(best) >= 2:
+        return {"wall0": float(statistics.median(best)) + settle, "matched": len(best),
+                "of": len(sw), "spread": float(max(best) - min(best)), "source": "view switches"}
     if fallback is None:
         raise ValueError("no view switch matched a screen change, and no recorder start time to fall back on")
-    return {"wall0": float(fallback), "matched": 0, "spread": None, "source": "recorder start"}
+    return {"wall0": float(fallback), "matched": len(best), "of": len(sw), "spread": None, "source": "recorder start"}
+
+
+def clamp_segments(segs: Sequence[tuple], wall0: float, rec_seconds: Optional[float], margin: float = 0.25) -> tuple:
+    """The cut segments kept inside the recording: a segment running past
+    the video's last frame ends there instead (it plays a little faster; its
+    output length stays, so the drop's sound still lands on the drop).
+    Returns (segments, seconds cut off the last one)."""
+    if not rec_seconds:
+        return list(segs), 0.0
+    last = wall0 + rec_seconds - margin
+    out, lost = [], 0.0
+    for a, b, n in segs:
+        if b > last:
+            lost = max(lost, b - max(a, last))
+            b = last
+        if b <= a:
+            raise ValueError(f"the recording ends ({rec_seconds:.1f} s) before the cut segment at {a - wall0:.1f} s")
+        out.append((a, b, n))
+    return out, lost
 
 
 # ------------------------------------------------------------- cut list
@@ -190,6 +301,70 @@ def cut_segments(marks: dict, build_s: float = 22.0, mix_s: float = 7.5, finish_
         if b <= a or n <= 0:
             raise ValueError(f"empty cut segment {a:.2f}-{b:.2f} -> {n} s")
     return segs
+
+
+def build_spans(labels: Sequence[tuple], a: float, b: float) -> list:
+    """The build segment [a, b] cut at its stage changes: (wall from, wall
+    to, label). A call's stage starts at its end (as its caption does), an
+    unlabelled call keeps the stage before it, equal neighbours join."""
+    cps = []
+    for _, e_end, s, e in sorted(labels, key=lambda r: r[1]):
+        if s is None or not (a < e_end < b) or e["tool"] == "auto_mix":
+            continue
+        if not cps or cps[-1][1] != s:
+            cps.append((e_end, s))
+    spans, t0, cur = [], a, None
+    for t, s in cps:
+        if t > t0:
+            spans.append((t0, t, cur))
+        t0, cur = t, s
+    spans.append((t0, b, cur))
+    out = []
+    for x in spans:
+        if out and (out[-1][2] == x[2] or x[2] is None):
+            out[-1] = (out[-1][0], x[1], out[-1][2])
+        else:
+            out.append(x)
+    return out
+
+
+def warp_segment(seg: tuple, spans: Sequence[tuple], min_out: float = 1.4, min_speed: float = 0.7,
+                 fps: int = 24) -> list:
+    """(2026-11-11) The build segment as pieces, one per stage span, each
+    played at its own speed so a short stage still holds its caption: every
+    labelled span gets at least `min_out` s of output (no slower than
+    `min_speed`), the rest share what is left by wall time. Outputs are whole
+    frames and sum to the segment's. The first live run of the deep build
+    wrote the bass, the pad and the hook in about 1 s each: at the build's
+    2.6x their captions lasted 0.4 s and merge_stages folded all three into
+    the drums' caption."""
+    a, b, n = seg
+    spans = [x for x in spans if x[1] > x[0]] or [(a, b, None)]
+    W = sum(y - x for x, y, _ in spans)
+    fixed = {}
+    for _ in range(len(spans) + 1):
+        free = [i for i in range(len(spans)) if i not in fixed]
+        budget = n - sum(fixed.values())
+        Wf = sum(spans[i][1] - spans[i][0] for i in free) or 1.0
+        changed = False
+        for i in free:
+            x, y, s = spans[i]
+            share = budget * (y - x) / Wf
+            if s is not None and share < min_out:
+                fixed[i] = max(share, min(min_out, (y - x) / min_speed))
+                changed = True
+        if not changed:
+            break
+    budget = n - sum(fixed.values())
+    free = [i for i in range(len(spans)) if i not in fixed]
+    Wf = sum(spans[i][1] - spans[i][0] for i in free)
+    outs = [fixed[i] if i in fixed else (budget * (spans[i][1] - spans[i][0]) / Wf if Wf else 0.0)
+            for i in range(len(spans))]
+    if not free or budget <= 0:                     # all short: plain wall-time shares
+        outs = [n * (y - x) / W for x, y, _ in spans]
+    frames = [max(1, int(round(o * fps))) for o in outs]
+    frames[frames.index(max(frames))] += int(round(n * fps)) - sum(frames)
+    return [(x, y, f / fps) for (x, y, _), f in zip(spans, frames)]
 
 
 def out_time(wall: float, segs: Sequence[tuple], intro: float) -> Optional[float]:
@@ -287,8 +462,10 @@ def command_caption(args: Sequence[str]) -> str:
 
 def captions_ass(trace: Sequence[dict], segs: Sequence[tuple], intro: float, tail: float,
                  drop_label: str, out_name: str, command: Optional[str] = None,
-                 caps: dict = DEFAULT_CAPTIONS) -> str:
-    """The whole subtitle file for the cut."""
+                 caps: dict = DEFAULT_CAPTIONS, groups: Optional[Sequence[tuple]] = None) -> str:
+    """The whole subtitle file for the cut. `segs` are the video's pieces
+    (wall -> output); `groups` the three parts the status line names (build,
+    auto_mix, finish), the pieces themselves when not given."""
     labels = stage_labels(trace, caps)
     build_end = intro + sum(n for _, _, n in segs)
     end = build_end + tail
@@ -305,8 +482,9 @@ def captions_ass(trace: Sequence[dict], segs: Sequence[tuple], intro: float, tai
         if o is None or o < intro + 3.5:
             continue
         lines.append(dialogue(o, min(o + 0.45, build_end), "Panel", panel_text(e)))
-    sp = speeds(segs)
-    o1, o2 = intro + segs[0][2], intro + segs[0][2] + segs[1][2]
+    g = list(groups) if groups is not None else list(segs)
+    sp = speeds(g)
+    o1, o2 = intro + g[0][2], intro + g[0][2] + g[1][2]
     lines.append(dialogue(intro, o1, "Status", caps["status_build"] + " · ×%.1f" % sp[0]))
     lines.append(dialogue(o1, o2, "Status", caps["status_mix"] + " · ×%.0f" % sp[1]))
     lines.append(dialogue(o2, build_end, "Status", caps["status_finish"] + " · ×%.0f" % sp[2]))
@@ -349,9 +527,17 @@ def normalize_cmd(src: str, dst: str) -> list:
 
 def segment_cmd(src: str, ss: float, out_s: float, dst: str, speed: float = 1.0,
                 width: int = 1280, height: int = 720, fps: int = 24) -> list:
-    """`out_s` seconds of output from `src` at `ss`, played `speed` times fast."""
+    """`out_s` seconds of output from `src` at `ss`, played `speed` times fast.
+
+    The input is read for ``out_s * speed`` s (``-t`` before ``-i``) and the
+    output stops at whole frames of `out_s` (``-frames:v``). 2026-11-11, the
+    first live run: ``-t out_s * speed`` sat after ``-i``, an OUTPUT limit, so
+    a piece sped up 2.6x ran 2.6x too long (until the recording ran out), the
+    pieces summed to 89.8 s and the final ``-t 50`` hid it: the drop's sound
+    played over build footage. The Nov 8 cut_video.py had the same line."""
     vf = f"setpts=(PTS-STARTPTS)/{speed},fps={fps},scale={width}:{height}:flags=lanczos,format=yuv420p"
-    return ["ffmpeg", "-v", "error", "-y", "-ss", f"{ss:.3f}", "-i", src, "-t", f"{out_s * speed:.3f}", "-vf", vf,
+    return ["ffmpeg", "-v", "error", "-y", "-ss", f"{ss:.3f}", "-t", f"{out_s * speed + 1.0 / fps:.3f}", "-i", src,
+            "-vf", vf, "-frames:v", str(max(1, int(round(out_s * fps)))),
             "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", dst]
 
 
@@ -387,23 +573,27 @@ def final_cmd(video: str, memo: str, song: str, ass: str, out: str, intro: float
 
 def cut_plan(trace: Sequence[dict], rec: str, play: str, play_offset: float, wall0: float,
              workdir: str, intro: float = 4.0, tail: float = 12.0,
-             lens: Sequence[float] = (22.0, 7.5, 4.5)) -> dict:
+             lens: Sequence[float] = (22.0, 7.5, 4.5), rec_seconds: Optional[float] = None,
+             caps: dict = DEFAULT_CAPTIONS, warp: bool = True) -> dict:
     """Every segment command of the cut, in order, plus the timeline."""
     marks = trace_marks(trace)
-    segs = cut_segments(marks, *lens)
+    segs, lost = clamp_segments(cut_segments(marks, *lens), wall0, rec_seconds)
     cmds, parts = [], []
 
     def seg(i, src, ss, n, speed=1.0):
         p = os.path.join(workdir, f"vseg{i}.mp4")
         cmds.append(segment_cmd(src, ss, n, p, speed))
         parts.append(p)
+    pieces = list(segs)
+    if warp:
+        pieces = warp_segment(segs[0], build_spans(stage_labels(trace, caps), segs[0][0], segs[0][1])) + list(segs[1:])
     seg(0, rec, 0.5, intro)                       # the empty session, under the memo title
-    for i, (a, b, n) in enumerate(segs):
+    for i, (a, b, n) in enumerate(pieces):
         seg(i + 1, rec, a - wall0, n, speed=(b - a) / n)
-    seg(len(segs) + 1, play, play_offset, tail)
+    seg(len(pieces) + 1, play, play_offset, tail)
     build_end = intro + sum(n for _, _, n in segs)
-    return {"segments": segs, "commands": cmds, "parts": parts, "intro": intro,
-            "build_end": build_end, "end": build_end + tail, "marks": marks}
+    return {"segments": segs, "pieces": pieces, "commands": cmds, "parts": parts, "intro": intro,
+            "build_end": build_end, "end": build_end + tail, "marks": marks, "lost_s": round(lost, 2)}
 
 
 # ------------------------------------------------------- headless Ardour

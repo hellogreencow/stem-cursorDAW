@@ -72,9 +72,50 @@ trace (the stem_dark_build.mp4 run) wrote captions byte-identical to that
 video's, and with stand-in recordings (ffmpeg test patterns, the raw ones were
 deleted) produced a 50.0 s 1280x720 h264 + aac file like the original, the memo
 under the title, silence over the build, the drop at the end (mean -11.5 dB).
-`record` itself has not been run since the port: its steps are the 11-08 run's,
-moved into one script, and only its plan and pure parts are tested
-(tests/test_record_build.py).
+`record` was first run live on 2026-11-11 (below).
+
+### Build video: the first live run (2026-11-11)
+
+`record_build.py record` ran live for the first time (the deep song, the stem_flow_v2 command), three
+times. `record` itself worked first try (seed, launch, bridge up, x11grab, drive, playback, kill:
+exit 0, 4.5 min). `cut` had five bugs, all fixed with tests (tests/test_record_build.py):
+
+- **Sync matched 2 of 10 by accident.** `estimate_offset` looked for each switch's screen change near
+  `driver start + 2 s`; live the driver's start mark came 4.2 s after the recorder (imports) and the
+  real offset was 0.2-0.6 s after the recorder's start for all 10 switches. It now takes the offset
+  most switches agree on (within 0.6 s), searched around the recorder's start: 10/10, spread 0.55 s.
+- **Every sped-up piece ran too long.** `segment_cmd` put `-t out*speed` after `-i` (an output limit),
+  so a 2.6x piece ran 2.6x its length; the pieces summed to 89.8 s and the final `-t 50` hid it (the
+  drop's sound would have played over build footage). Now `-t` limits the input and `-frames:v` the
+  output; `cut` prints a note when the silent cut is >0.1 s off its plan. The Nov 8 cut_video.py had
+  the same line, and the Nov 9 test-pattern check could not see it.
+- **The recording lost its tail.** The stop's `pkill -INT -f "ffmpe[g] -loglevel ..."` also matched the
+  `timeout -k 5 N ffmpeg ...` wrapper, which forwards SIGINT: ffmpeg got two, "Immediate exit
+  requested", no trailer, ~5 s of frames gone. The pattern is anchored now (`^ffmpe[g] ...`), and
+  `cut` keeps its segments inside the recording (`clamp_segments`, `lost_s` in its output).
+- **Short stages lost their captions.** The deep build writes bass, pad and hook in ~1 s each; at one
+  build speed their captions lasted 0.4 s and `merge_stages` folded them away. The build segment is now
+  cut at its stage changes and each piece gets its own speed (`build_spans`, `warp_segment`: at least
+  1.4 s per labelled stage, never slower than 0.7x, whole frames, same total); `--no-warp` is the old way.
+- **Dark captions on a deep song, 123 bpm.** Captions now follow the trace's `--mood`
+  (`buildvideo.DEEP_CAPTIONS`, filled with the presets the run actually loaded: Sub 3, MKS-70 Warm Pad,
+  Owl), stages cover Shaker / Chords / Hook notes, and the drop's time comes from the trace's
+  `set_tempo` (122) unless `--bpm` is given.
+- Camera: six `create_midi_track` calls in 2.5 s sat inside the 4 s refit window, so the editor was
+  empty under the "tracks" caption; it refits after every call that adds a track now.
+
+Pop-ups: the hider unmapped the Riser's ZynAddSubFX GUI (and, in an earlier take, Ardour's Import
+dialog); stills around it in the cut show none.
+
+The result, /home/user/tab/files/stem_flow_build.mp4 (third take, all fixes in): 50.0 s, 1280x720
+h264 + aac, 2.1 MB. 0-4 s the memo with its sound (-37 dB mean) under its title; 4-38 s the build
+(x2.8 build with each stage >= 1.4 s, x19 auto_mix, x11 finish), silent (max -91 dB), 14 stage
+captions; 38-50 s playback from 2 s before drop 1 at 0:39, -10.4 LUFS in the 2 s before, -10.9 LUFS
+in the drop, peak -1.1 dBFS. Checked over all 1200 frames: none dark (min mean luma 43), no frame
+identical to the one before for 0.5 s, and the only stretch nearly still for over a second is the
+memo title (0-4 s). The take's song (same command as stem_flow_v2) measured -12.2 LUFS, TP -1.4 dBTP
+from the mp3, 2:32; it was not kept. Commands: NOTES "Build video: one script" with `--mood deep`
+memo_to_track arguments; `--bpm` is not needed.
 
 ## Dark punch: the sub cut is a flag (2026-11-09)
 

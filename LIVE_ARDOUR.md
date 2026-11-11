@@ -2352,3 +2352,11 @@ Runs (fresh session each, the warm command, `calibrate_quiet` on):
 `calibrate_quiet` on run 2: intro 4.0 -> 7.38 dB drive (-19.4 -> -16.3), verse 2.0 -> 4.31 (-16.8 ->
 -15.1), breakdown 5.0 -> 7.28 (-17.8 -> -15.5); one move, one check, six short renders. Run 1's solo
 renders of drop 1's first half: Drums 99% of 0.8-4 kHz, Shaker 59% of 4-16 kHz, Bass 71% under 120 Hz.
+
+## Build video recording, live (2026-11-11)
+
+`scripts/record_build.py record` against /srv/c9 (Ardour 9.8, Xvfb :91, home /home/user/ardtest/h9)
+ran three times, exit 0 each, ~4.5 min per take (the deep build + auto_mix + calibrate_quiet). Peak
+memory beside Ardour was ~2.7 GB used of 3.9; an analysis that decoded the 720p cut whole into
+float32 (4 GB) took down the caller's Python, so frame checks stream one frame at a time. Fixes and
+the video's facts: NOTES.md "Build video: the first live run".

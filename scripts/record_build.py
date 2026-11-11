@@ -49,6 +49,33 @@ def host_path(root, p):
     return os.path.join(root, p.lstrip("/")) if root else p
 
 
+#: the build recorder's own command line, anchored: `timeout -k 5 N ffmpeg ...`
+#: carries the same words, and a SIGINT to both reaches ffmpeg twice (timeout
+#: forwards it), which is ffmpeg's "Immediate exit requested": no trailer and
+#: the encoder's buffered frames gone. 2026-11-11, the first live run: the
+#: build video ended 2.5 s before the build did, ~5 s short of the stop.
+RECORDER_PATTERN = "^ffmpe[g] -loglevel error -y -f x11grab"
+
+
+def stop_recorder_cmd(root):
+    """SIGINT to the x11grab ffmpeg alone (not its timeout wrapper)."""
+    return (["sudo"] if root else []) + ["pkill", "-INT", "-f", RECORDER_PATTERN]
+
+
+def video_seconds(path):
+    """A video's duration by ffprobe (None when unreadable)."""
+    r = _run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path], timeout=60)
+    try:
+        return float(r.stdout.strip())
+    except ValueError:
+        return None
+
+
+def song_bpm(given, trace, default=123.0):
+    """--bpm when given, else the tempo the traced build set, else 123."""
+    return float(given) if given else (BV.trace_bpm(trace) or default)
+
+
 def parse_clicks(s):
     out = []
     for part in filter(None, (s or "").split(";")):
@@ -211,15 +238,14 @@ def record(a):
         rc = subprocess.run(as_ardour_user(a, "drive", "--trace", trace, memo_args=a.memo_args), stdout=lf,
                             stderr=subprocess.STDOUT, timeout=a.max_minutes * 60).returncode
     time.sleep(3)
-    pre = ["sudo"] if a.root else []
-    _run(pre + ["pkill", "-INT", "-f", "ffmpe[g] -loglevel error -y -f x11grab"])
+    _run(stop_recorder_cmd(a.root))
     try:
         rp.wait(timeout=30)
     except subprocess.TimeoutExpired:
         rp.kill()
     meta = {"rec": rec_path, "rec_started": rec_started, "drive_rc": rc, "trace": trace}
     if rc == 0:
-        at = a.drop_beat * 60.0 / a.bpm - 2.0
+        at = a.drop_beat * 60.0 / song_bpm(a.bpm, BV.read_trace(trace)) - 2.0
         pp, play_path = recorder(a, "rec_play", a.tail + 2, 12)
         time.sleep(0.6)
         _run(as_ardour_user(a, "play", "--at", f"{at:.3f}", "--seconds", str(a.tail + 1)), timeout=120)
@@ -271,16 +297,23 @@ def ping(a):
 class Camera:
     """Editor for the build, mixer for mixing calls; pop-up windows hidden."""
 
+    #: calls that add a track: the editor is fitted again before the next
+    #: call. 2026-11-11, first live run: the six create_midi_track calls came
+    #: inside the 4 s refit window, so the editor stayed empty until the drums'
+    #: notes and the "tracks" caption sat over a blank editor.
+    NEW_TRACK_TOOLS = frozenset({"create_midi_track", "create_audio_track", "import_audio_clip"})
+
     def __init__(self, act, mark):
         self.act, self.mark = act, mark
-        self.view, self.last = None, 0.0
+        self.view, self.last, self.prev = None, 0.0, None
 
     def before(self, tool, now):
+        added, self.prev = self.prev in self.NEW_TRACK_TOOLS, tool
         if tool in BV.MIX_TOOLS and self.view != "mixer":
             self.act(("Common", "show-mixer"))
             self.view = "mixer"
         elif tool not in BV.MIX_TOOLS and tool not in BV.NO_VIEW_TOOLS and (
-                self.view != "editor" or now - self.last > 4):
+                self.view != "editor" or now - self.last > 4 or added):
             self.act(("Common", "show-editor"), ("Editor", "fit_all_tracks"), ("Editor", "zoom-to-session"))
             self.view, self.last = "editor", now
 
@@ -367,9 +400,8 @@ def play(a):
 def cut(a):
     meta = json.load(open(os.path.join(a.workdir, "meta.json")))
     trace = BV.read_trace(meta["trace"])
-    caps = dict(BV.DEFAULT_CAPTIONS)
-    if a.captions:
-        caps.update(json.load(open(a.captions)))
+    caps = BV.captions_for(trace, json.load(open(a.captions)) if a.captions else None)
+    bpm = song_bpm(a.bpm, trace)
     rec = os.path.join(a.workdir, "rec_build.mp4")
     playv = os.path.join(a.workdir, "rec_play.mp4")
     for src, dst in ((meta["rec"], rec), (meta["play"], playv)):
@@ -387,24 +419,30 @@ def cut(a):
     sync = BV.estimate_offset(BV.view_switches(trace), BV.frame_spikes(diffs, fps), marks["start"],
                               fallback=meta.get("rec_started"))
     plan = BV.cut_plan(trace, rec, playv, meta.get("play_offset", 0.6), sync["wall0"], a.workdir,
-                       intro=a.intro, tail=a.tail)
+                       intro=a.intro, tail=a.tail, rec_seconds=video_seconds(rec), caps=caps, warp=not a.no_warp)
+    if plan["lost_s"]:
+        print(f"note: the build recording ends {plan['lost_s']:.1f} s before the cut wanted it to", flush=True)
     for cmd in plan["commands"]:
         subprocess.run(cmd, check=True, timeout=600)
     lst = os.path.join(a.workdir, "vlist.txt")
     open(lst, "w").write(BV.concat_list(plan["parts"]))
     silent = os.path.join(a.workdir, "v_noaudio.mp4")
     subprocess.run(BV.concat_cmd(lst, silent), check=True, timeout=300)
-    drop_s = a.drop_beat * 60.0 / a.bpm
+    drop_s = a.drop_beat * 60.0 / bpm
     ass = os.path.join(a.workdir, "captions.ass")
-    open(ass, "w").write(BV.captions_ass(trace, plan["segments"], a.intro, a.tail,
+    open(ass, "w").write(BV.captions_ass(trace, plan["pieces"], a.intro, a.tail,
                                          caps["drop"] + " · " + BV.mmss(drop_s), os.path.basename(a.song),
-                                         command=a.command, caps=caps))
+                                         command=a.command, caps=caps, groups=plan["segments"]))
+    drift = (video_seconds(silent) or 0.0) - plan["end"]
+    if abs(drift) > 0.1:
+        print(f"note: the silent cut is {drift:+.2f} s off the plan; the drop's sound may not sit on the drop", flush=True)
     subprocess.run(BV.final_cmd(silent, a.memo, a.song, ass, a.out, a.intro, plan["build_end"], plan["end"], drop_s),
                    check=True, timeout=900)
     if not a.keep_parts:
         for p in plan["parts"] + [silent, lst]:
             os.remove(p)
-    print(json.dumps({"out": a.out, "seconds": round(plan["end"], 2), "sync": sync,
+    print(json.dumps({"out": a.out, "seconds": round(plan["end"], 2), "sync": sync, "lost_s": plan["lost_s"],
+                      "drift_s": round(drift, 3), "pieces": len(plan["pieces"]),
                       "speeds": [round(x, 1) for x in BV.speeds(plan["segments"])]}), flush=True)
     return 0
 
@@ -431,7 +469,7 @@ def build_parser():
             p.add_argument("--clicks", default=DEFAULT_CLICKS, help="x,y,wait;... clicks after launch ('' for none)")
             p.add_argument("--fps", type=int, default=6)
             p.add_argument("--max-minutes", type=float, default=25.0, help="cap on the build's recording")
-            p.add_argument("--bpm", type=float, default=123.0)
+            p.add_argument("--bpm", type=float, default=None, help="the song's tempo (default: the trace's set_tempo)")
             p.add_argument("--drop-beat", type=float, default=80.0, help="first drop's beat (hit: 80)")
             p.add_argument("--tail", type=float, default=12.0, help="seconds of the drop with sound")
             p.add_argument("--keep-ardour", action="store_true")
@@ -452,13 +490,14 @@ def build_parser():
     p.add_argument("--memo", required=True, help="the voice memo (its sound under the title)")
     p.add_argument("--song", required=True, help="the mp3 the build exported")
     p.add_argument("--out", required=True)
-    p.add_argument("--bpm", type=float, default=123.0)
+    p.add_argument("--bpm", type=float, default=None, help="the song's tempo (default: the trace's set_tempo)")
     p.add_argument("--drop-beat", type=float, default=80.0)
     p.add_argument("--intro", type=float, default=4.0, help="seconds of memo title")
     p.add_argument("--tail", type=float, default=12.0)
     p.add_argument("--captions", default=None, help="JSON overriding stage caption texts (buildvideo.DEFAULT_CAPTIONS)")
     p.add_argument("--command", default=None, help="the command caption (default: from the trace)")
     p.add_argument("--keep-parts", action="store_true")
+    p.add_argument("--no-warp", action="store_true", help="play the build at one speed (short stages lose their caption)")
     return ap
 
 

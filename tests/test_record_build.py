@@ -153,7 +153,7 @@ def test_frame_spikes_and_offset_estimate():
 
 def test_offset_falls_back_to_the_recorder_start_or_says_why():
     r = BV.estimate_offset([1.0, 50.0], [], 0.0, fallback=-2.0)
-    assert r == {"wall0": -2.0, "matched": 0, "spread": None, "source": "recorder start"}
+    assert r == {"wall0": -2.0, "matched": 0, "of": 1, "spread": None, "source": "recorder start"}
     with pytest.raises(ValueError):
         BV.estimate_offset([1.0, 50.0], [], 0.0)
 
@@ -178,14 +178,16 @@ def test_trace_without_track_from_idea_is_refused():
 def test_cut_plan_commands_line_up_with_the_video():
     tr = _trace()
     wall0 = 995.0
-    p = BV.cut_plan(tr, "/w/rec.mp4", "/w/play.mp4", 0.6, wall0, "/w")
+    p = BV.cut_plan(tr, "/w/rec.mp4", "/w/play.mp4", 0.6, wall0, "/w", warp=False)
     assert len(p["commands"]) == len(p["parts"]) == 5
     assert p["parts"][0] == "/w/vseg0.mp4" and p["parts"][-1] == "/w/vseg4.mp4"
     c0, c1, c4 = p["commands"][0], p["commands"][1], p["commands"][-1]
     assert c0[c0.index("-ss") + 1] == "0.500" and c0[c0.index("-i") + 1] == "/w/rec.mp4"
     a, b, n = p["segments"][0]
     assert float(c1[c1.index("-ss") + 1]) == pytest.approx(a - wall0, abs=1e-3)
-    assert float(c1[c1.index("-t") + 1]) == pytest.approx(b - a, abs=1e-3)      # n s of output at (b-a)/n speed
+    # (b - a) s of input (+ one frame) read for n s of output at (b-a)/n speed
+    assert c1.index("-t") < c1.index("-i") and float(c1[c1.index("-t") + 1]) == pytest.approx(b - a + 1 / 24, abs=1e-3)
+    assert int(c1[c1.index("-frames:v") + 1]) == round(n * 24)
     assert c4[c4.index("-i") + 1] == "/w/play.mp4" and c4[c4.index("-ss") + 1] == "0.600"
     assert p["end"] == pytest.approx(p["build_end"] + 12.0) and p["build_end"] == pytest.approx(4.0 + 34.0)
 
@@ -208,7 +210,10 @@ def test_in_root_wraps_timeout_and_chroot():
 
 def test_segment_cmd_speeds_up_and_scales():
     c = BV.segment_cmd("/r.mp4", 12.3456, 7.5, "/o.mp4", speed=8.0)
-    assert c[c.index("-ss") + 1] == "12.346" and c[c.index("-t") + 1] == "60.000"
+    assert c[c.index("-ss") + 1] == "12.346"
+    # the input is read for out * speed (+ one frame); the output is out_s of whole frames
+    assert c.index("-t") < c.index("-i") and c[c.index("-t") + 1] == "60.042"
+    assert c[c.index("-frames:v") + 1] == "180"
     vf = c[c.index("-vf") + 1]
     assert vf.startswith("setpts=(PTS-STARTPTS)/8.0,fps=24,scale=1280:720") and "-an" in c
 
@@ -305,3 +310,172 @@ def test_traced_execute_marks_nested_calls_and_moves_the_camera():
 def test_eval_wrapper_ships_beside_the_script():
     lua = open(os.path.join(HERE, "..", "scripts", "record_build_eval.lua")).read()
     assert 'loadfile (dir .. "/repo_bridge_impl.lua")' in lua and 'dir .. "/eval.out"' in lua and "impl ()" in lua
+
+
+# ------------------------------------------------ 2026-11-11: deep build
+
+def _deep_trace(mix_secs=0.0):
+    tr, t = [{"t": 1000.0, "kind": "start", "args": ["/x/memo.m4a", "/y/out.mp3", "--structure", "hit",
+                                                     "--mood", "deep", "--auto-mix"]}], 1001.0
+
+    def call(tool, secs=0.5, top=False, **args):
+        nonlocal t
+        tr.append({"t": t, "kind": "begin", "tool": tool, "top": top})
+        t += secs
+        tr.append({"t": t, "kind": "call", "tool": tool, "top": top, "args": args, "secs": secs, "ok": True})
+        t += 0.1
+    tr.append({"t": t, "kind": "begin", "tool": "track_from_idea", "top": True})
+    t += 0.5
+    call("set_tempo", bpm=122.0)
+    call("create_midi_track", name="Bass", preset="Basses/Sub 3")
+    call("create_midi_track", name="Chords", preset="Pads/MKS-70 Warm Pad")
+    call("create_midi_track", name="Hook", preset="Leads/Owl")
+    call("insert_midi_notes", track_id="Drums", notes="<64>")
+    call("insert_midi_notes", track_id="Shaker", notes="<64>")
+    call("insert_midi_notes", track_id="Bass", notes="<32>")
+    call("insert_midi_notes", track_id="Chords", notes="<16>")
+    call("insert_midi_notes", track_id="Hook", notes="<12>")
+    if mix_secs:
+        call("add_send", secs=mix_secs, tracks=["Chords"], bus_id="Reverb")
+    tr.append({"t": t, "kind": "call", "tool": "track_from_idea", "top": True, "args": {}, "secs": t - 1001.0, "ok": True})
+    tr.append({"t": t + 5, "kind": "done", "rc": 0})
+    return tr
+
+
+def test_trace_mood_and_bpm():
+    assert BV.trace_mood(_deep_trace()) == "deep"
+    assert BV.trace_mood(_trace()) is None
+    assert BV.trace_mood([{"kind": "start", "args": ["--mood=dark"]}]) == "dark"
+    assert BV.trace_bpm(_deep_trace()) == 122.0
+    assert BV.trace_bpm(_trace()) is None
+
+
+def test_deep_captions_name_the_presets_the_run_loaded():
+    caps = BV.captions_for(_deep_trace())
+    assert caps["setup"] == BV.DEEP_CAPTIONS["setup"]
+    assert caps["bass"].endswith(": Sub 3") and caps["hook"] == "one slow hook: Owl"
+    assert "MKS-70 Warm Pad" in caps["chords"]
+    # the dark run keeps the dark captions, overrides still win
+    assert BV.captions_for(_trace()) == BV.DEFAULT_CAPTIONS
+    assert BV.captions_for(_deep_trace(), {"title": "T"})["title"] == "T"
+
+
+def test_fill_presets_drops_a_missing_track_tail():
+    caps = BV.fill_presets({"hook": "one slow hook: {Hook}", "x": "plain"}, [])
+    assert caps == {"hook": "one slow hook", "x": "plain"}
+
+
+def test_deep_stages_cover_shaker_pad_and_hook_notes():
+    caps = BV.captions_for(_deep_trace())
+    labs = {e["args"].get("track_id"): s for _, _, s, e in BV.stage_labels(_deep_trace(), caps)
+            if e["tool"] == "insert_midi_notes"}
+    assert labs["Shaker"] == labs["Drums"] == caps["drums"]
+    assert labs["Chords"] == caps["chords"] and labs["Hook"] == caps["hook"] and labs["Bass"] == caps["bass"]
+
+
+def test_song_bpm_prefers_the_flag_then_the_trace():
+    rb = _rb()
+    assert rb.song_bpm(None, _deep_trace()) == 122.0
+    assert rb.song_bpm(124, _deep_trace()) == 124.0
+    assert rb.song_bpm(None, _trace()) == 123.0
+
+
+def test_offset_from_the_first_live_run_2026_11_11():
+    """The real numbers: switches (s after the recorder's Popen) and the
+    video's full-frame changes. The driver's start mark came 4.2 s after the
+    recorder; the old rule matched 2 of 10 by accident, 5.6 s late."""
+    r0 = 1000.0
+    sw = [r0 + x for x in (7.5, 29.8, 32.8, 36.2, 48.8, 52.5, 72.0, 106.7, 136.2, 167.1, 220.6)]
+    spikes = [29.5, 32.2, 36.0, 48.2, 52.2, 71.5, 106.5, 135.8, 166.8, 220.0]
+    r = BV.estimate_offset(sw, spikes, r0 + 4.2, fallback=r0)
+    assert r["matched"] == 10 and r["of"] == 10 and r["source"] == "view switches"
+    assert r["wall0"] - r0 == pytest.approx(0.35 + 0.15, abs=0.06)
+    assert r["spread"] < 0.5
+    # without the recorder's start time the prior is the driver's start + lag: still found
+    assert BV.estimate_offset(sw, spikes, r0 + 4.2)["matched"] == 10
+
+
+def test_offset_ignores_a_lone_coincidence():
+    r = BV.estimate_offset([0.0, 10.0, 20.0, 30.0], [3.0], 0.0, fallback=1.0)
+    assert r["source"] == "recorder start" and r["matched"] == 1
+
+
+def test_clamp_segments_keep_the_cut_inside_the_recording():
+    segs = [(10.0, 50.0, 22.0), (50.0, 200.0, 7.5), (200.0, 266.0, 4.5)]
+    out, lost = BV.clamp_segments(segs, wall0=0.5, rec_seconds=261.75)
+    assert out[:2] == segs[:2] and out[2] == (200.0, pytest.approx(262.0), 4.5)
+    assert lost == pytest.approx(4.0)
+    assert BV.clamp_segments(segs, 0.5, None) == (segs, 0.0)
+    with pytest.raises(ValueError):
+        BV.clamp_segments(segs, 0.5, 100.0)
+
+
+def test_cut_plan_reports_what_the_recording_lost():
+    tr = _trace()
+    m = BV.trace_marks(tr)
+    plan = BV.cut_plan(tr, "rec.mp4", "play.mp4", 0.6, m["start"], "/w", rec_seconds=m["done"] - m["start"] - 2.0)
+    assert plan["lost_s"] == pytest.approx(3.0 + 0.25, abs=0.01)
+    assert BV.cut_plan(tr, "rec.mp4", "play.mp4", 0.6, m["start"], "/w")["lost_s"] == 0.0
+
+
+def test_stop_recorder_hits_ffmpeg_not_its_timeout_wrapper():
+    import re
+    rb = _rb()
+    ff = "ffmpeg -loglevel error -y -f x11grab -framerate 6 -video_size 1920x1080 -i :91 -t 1500.0 out.ts"
+    assert re.search(rb.RECORDER_PATTERN, ff)
+    assert not re.search(rb.RECORDER_PATTERN, "timeout -k 5 1510 " + ff)
+    assert rb.stop_recorder_cmd("/srv/c9") == ["sudo", "pkill", "-INT", "-f", rb.RECORDER_PATTERN]
+    assert rb.stop_recorder_cmd(None)[0] == "pkill"
+
+
+def test_build_spans_cut_the_build_at_stage_changes():
+    labs = [(0, 1.0, "a", {"tool": "x"}), (1, 2.0, None, {"tool": "x"}), (2, 3.0, "b", {"tool": "x"}),
+            (3, 4.0, "b", {"tool": "x"}), (4, 5.0, "a", {"tool": "x"}), (5, 99.0, "z", {"tool": "x"})]
+    assert BV.build_spans(labs, 0.5, 6.0) == [(0.5, 1.0, None), (1.0, 3.0, "a"), (3.0, 5.0, "b"), (5.0, 6.0, "a")]
+
+
+def test_warp_gives_every_short_stage_time_and_keeps_the_length():
+    seg = (0.0, 60.0, 22.0)
+    spans = [(0.0, 4.0, "setup"), (4.0, 5.0, "bass"), (5.0, 6.0, "pad"), (6.0, 60.0, "mix")]
+    pcs = BV.warp_segment(seg, spans)
+    assert [(a, b) for a, b, _ in pcs] == [(a, b) for a, b, _ in spans]
+    assert sum(n for *_, n in pcs) == pytest.approx(22.0)
+    outs = [n for *_, n in pcs]
+    assert min(outs[1:3]) >= 1.4 - 1 / 24 and outs[3] > 10
+    assert all(abs(n * 24 - round(n * 24)) < 1e-9 for n in outs)          # whole frames
+    # never slower than min_speed: a 0.5 s stage gets 0.5 / 0.7 s
+    pcs = BV.warp_segment((0.0, 30.0, 10.0), [(0.0, 0.5, "a"), (0.5, 30.0, "b")])
+    assert pcs[0][2] == pytest.approx(0.5 / 0.7, abs=1 / 24)
+    assert BV.warp_segment((0.0, 10.0, 5.0), [])[0][2] == pytest.approx(5.0)
+
+
+def test_live_deep_build_keeps_bass_pad_and_hook_captions():
+    """2026-11-11: the first live run's deep build wrote the bass, pad and
+    hook in ~1 s each; at one speed their captions folded into the drums'."""
+    tr = _deep_trace(mix_secs=50.0)
+    m = BV.trace_marks(tr)
+    caps = BV.captions_for(tr)
+    segs = BV.cut_segments(m)
+    one_speed = [t for *_, t in BV.caption_timeline(BV.stage_labels(tr, caps), segs, 4.0)]
+    plan = BV.cut_plan(tr, "rec.mp4", "play.mp4", 0.6, m["start"], "/w", caps=caps)
+    warped = [t for *_, t in BV.caption_timeline(BV.stage_labels(tr, caps), plan["pieces"], 4.0)]
+    assert caps["bass"] not in one_speed and caps["chords"] not in one_speed
+    for k in ("drums", "bass", "chords", "hook"):
+        assert caps[k] in warped
+    assert sum(n for *_, n in plan["pieces"]) == pytest.approx(sum(n for *_, n in segs))
+    assert plan["end"] == pytest.approx(4.0 + 34.0 + 12.0)
+    assert len(plan["commands"]) == len(plan["pieces"]) + 2
+    ass = BV.captions_ass(tr, plan["pieces"], 4.0, 12.0, "the drop", "x.mp3", caps=caps, groups=plan["segments"])
+    assert ass.count(",Status,") == 4                                 # build, mix, finish, the file name
+
+
+def test_camera_refits_after_a_track_is_added():
+    rb = _rb()
+    acts = []
+    cam = rb.Camera(lambda *n: acts.append(n), lambda *a, **k: None)
+    for i, tool in enumerate(["create_midi_track", "create_midi_track", "create_midi_track", "insert_midi_notes",
+                              "insert_midi_notes"]):
+        cam.before(tool, 100.0 + i * 0.5)          # all inside the 4 s window
+    fits = [a for a in acts if ("Editor", "fit_all_tracks") in a]
+    # the first call (view change), then after each new track; not after plain notes
+    assert len(fits) == 4
