@@ -15,6 +15,56 @@ vocoder and vocal chops. Every tool is listed in [`TOOLS.md`](TOOLS.md).
 `examples/deep_house_track.py`, `examples/diplo_vibe_track.py` and
 `examples/afro_house_track.py` are three whole tracks as tool calls.
 
+## What's new on this branch
+
+`tab/next-arrangement` adds a one-command "hum to track" path and the tools
+around it. Each item below has one example; `NOTES.md` has the measurements
+and `LIVE_ARDOUR.md` the live runs.
+
+**`scripts/memo_to_track.py` moods.** `--structure hit` builds a whole song
+from a voice memo (hook, chords, builds, drops at ~0:39 and ~1:41).
+`--mood` picks the palette: `bright` (the pop hit), `dark` (A minor, kick +
+rolling reese carry the drop, minor 9ths, the memo chopped as the hook;
+`stem/dark.py`) or `deep` (the warm palette: five sustained parts, one legato
+sub, one voice-led pad on Am9-Fmaj9-Dm9-Em11, one slow hook, the memo never
+pitched; `stem/deep.py`).
+
+```bash
+python scripts/memo_to_track.py memo.m4a deep.mp3 --structure hit --mood deep \
+    --auto-mix --reference house_drop --drop-lufs -10.2 --ceiling -1.6
+```
+
+**`--sub-cut-db` (dark mood).** The punch moves after `auto_mix` take the
+sub down this many dB (default -4, the most punch; -2.5 keeps more low end;
+0 leaves the sub alone; `--no-punch` skips the moves).
+
+```bash
+python scripts/memo_to_track.py memo.m4a dark.mp3 --structure hit --mood dark \
+    --auto-mix --reference house_drop --drop-lufs -10.2 --sub-cut-db -2.5
+```
+
+**Memo pre-check (`--check`).** Prints what Stem fixes in a memo (DC offset,
+rumble, bumps) and what it warns about (short, quiet, noisy) as JSON, then
+exits. No Ardour needed.
+
+```bash
+python scripts/memo_to_track.py memo.m4a unused.mp3 --check
+```
+
+**Build video (`scripts/record_build.py`).** `record` launches Ardour on a
+virtual screen, records it while `memo_to_track.py` builds the song, and
+records the drop playing back; `cut` turns that into a captioned 720p video
+that opens on the memo and ends on the drop with sound. `record --dry-run`
+prints the plan without running anything.
+
+```bash
+python scripts/record_build.py record --workdir /tmp/bv --root /srv/c9 --home ~/h9 \
+    --session ~/sess/rec -- memo.m4a /tmp/bv/song.mp3 --structure hit --mood deep \
+    --auto-mix --reference house_drop
+python scripts/record_build.py cut --workdir /tmp/bv --memo memo.m4a \
+    --song /tmp/bv/song.mp3 --out build.mp4
+```
+
 ## Setup
 
 ```bash
@@ -314,7 +364,7 @@ export ACE_STEP_DIR=~/Desktop/ai-music-daw   # has models/ + acestep-env/
 ./venv/bin/python -m pytest tests/ -q
 ```
 
-1046 tests pass and 7 skip (2026-11-04), from a fresh venv with only
+1222 tests pass and 7 skip (2026-11-12), from a fresh venv with only
 `requirements.txt`. The bridge tests do not need Ardour: `tests/lua/mock_ardour.lua`
 provides the Ardour binding shapes and the suite executes the real
 `bridge_impl.lua` against it, one dispatch tick per call, under stock-Ardour-8,
