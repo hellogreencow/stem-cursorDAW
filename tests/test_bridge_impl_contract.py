@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from .luaharness import call_bridge, handler_source, requires_lua, strip_lua_comments
+from .luaharness import SAMPLE_WAV, call_bridge, handler_source, requires_lua, strip_lua_comments
 
 
 def _ardour_root() -> Path:
@@ -148,15 +148,20 @@ def test_midi_note_insert_commits_through_the_model_not_a_manual_command():
     # bridge uses the current one and keeps the deprecated one as fallback.
     # Since the undo work the note handlers share one helper for it
     # (apply_note_diff, also used by replace_midi_notes and by undo itself).
-    assert "apply_note_diff" in handler
+    # Since multi-region support both note handlers write through apply_groups,
+    # one note diff per region touched.
+    groups = strip_lua_comments(BRIDGE_IMPL.read_text()).split(
+        "local function apply_groups", 1)[1].split("\nend\n", 1)[0]
+    assert "apply_groups" in handler
+    assert "apply_note_diff" in groups
     assert "apply_diff_command_as_commit" in helper
     assert "apply_command" in helper, "keep the fallback for older builds"
 
     # unchanged, and still the important half: the MidiModel command carries
-    # its own undo record, so neither the handler nor the helper may open one
+    # its own undo record, so neither the handler nor the helpers may open one
     # around it — Ardour aborts BOTH when a command is begun inside another
     # (session_state.cc:3382 in 8.12, history_owner.cc:68 in 9.8).
-    for text in (handler, helper):
+    for text in (handler, helper, groups):
         assert "begin_reversible_command" not in text
         assert "commit_reversible_command" not in text
 
@@ -178,7 +183,7 @@ def test_bridge_runs_on_stock_ardour_9_without_the_fork(tmp_path):
     assert "apply_diff_command_as_commit" in notes_res.calls
 
     audio = call_bridge(tmp_path, "import_audio",
-                        {"file_path": "/tmp/x.wav"}, ardour="9")
+                        {"file_path": SAMPLE_WAV}, ardour="9")
     assert audio.result.get("ok") is True
     assert "do_import" in audio.calls
 
@@ -191,7 +196,7 @@ def test_bridge_still_prefers_the_fork_helpers_when_present(tmp_path):
     assert "fork:set_session_tempo=90" in tempo.calls
 
     audio = call_bridge(tmp_path, "import_audio",
-                        {"file_path": "/tmp/x.wav"}, fork=True)
+                        {"file_path": SAMPLE_WAV}, fork=True)
     assert audio.result.get("ok") is True
     assert "fork:import_audio_file" in audio.calls
 
@@ -206,24 +211,26 @@ def test_bridge_still_prefers_the_fork_helpers_when_present(tmp_path):
 
 @requires_lua
 def test_ardour_8_degrades_with_a_specific_parseable_reason(tmp_path):
-    """Where stock Ardour 8 genuinely cannot do it, say so usefully.
+    """Where a build genuinely cannot make a MIDI region, say so usefully.
 
-    MIDI region creation is impossible from Lua on 8.12 — no MidiTimeAxisView
-    binding exists and RegionFactory exposes only region_by_id/regions/
-    clone_region. The old message was "could not create midi region", which
-    reads like a Stem bug. It must now name the cause and the way out.
+    Stock 8.12 now makes its first region by bouncing the empty track (see
+    test_first_midi_region_on_stock_8.py). A build with neither the Ardour 9
+    editor binding nor a way to bounce must still name the cause and the way
+    out, not "could not create midi region", which reads like a Stem bug.
     """
     res = call_bridge(tmp_path, "insert_midi_notes",
                       {"track_id": "Chords",
                        "notes": [{"pitch": 60, "start_beat": 0,
                                   "length_beats": 1, "velocity": 90}]},
-                      ardour="8")
-    # a failed mutation now raises (dispatch-level error) so the Python side
-    # records no undo action for it; the reason text is unchanged
+                      ardour="8", no_bounce=True)
+    # a failed mutation raises (dispatch-level error) so the Python side
+    # records no undo action for it
     message = res.error
     assert message, res.raw
     assert "MidiTimeAxisView" in message
     assert "Ardour 9" in message
+    assert "bounce" in message
+    assert "by hand" in message
     assert message != "could not create midi region"
 
     # everything else on the SAME Ardour 8 build must still work
@@ -231,7 +238,7 @@ def test_ardour_8_degrades_with_a_specific_parseable_reason(tmp_path):
                        ardour="8").result.get("ok") is True
     assert call_bridge(tmp_path, "add_marker", {"position_seconds": 1},
                        ardour="8").result.get("ok") is True
-    assert call_bridge(tmp_path, "import_audio", {"file_path": "/tmp/x.wav"},
+    assert call_bridge(tmp_path, "import_audio", {"file_path": SAMPLE_WAV},
                        ardour="8").result.get("ok") is True
 
 
@@ -243,6 +250,11 @@ def test_ping_reports_what_this_ardour_build_can_do(tmp_path):
     caps8 = stock8.get("caps", {})
     assert caps8.get("fork_set_session_tempo") is False
     assert caps8.get("editor_add_region") is False
+    # ...but 8.x makes its first MIDI region by bouncing the empty track
+    assert caps8.get("bounce_region") is True
+    assert caps8.get("create_midi_region") is True
+    bare = call_bridge(tmp_path, "ping", ardour="8", no_bounce=True).result["caps"]
+    assert bare.get("create_midi_region") is False
 
     fork = call_bridge(tmp_path, "ping", fork=True).result["caps"]
     assert fork.get("fork_set_session_tempo") is True

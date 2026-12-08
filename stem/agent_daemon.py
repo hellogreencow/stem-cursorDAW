@@ -16,6 +16,7 @@ import traceback
 from pathlib import Path
 
 from .bridge.ardour import ArdourBridge
+from .bridge.install import install_bridge_impl
 from .agent.loop import StemAgent
 from .tools import generation_tools  # noqa: F401 — registers extra tools
 
@@ -35,6 +36,7 @@ def write_response(state: str, reply: str = "", activity=None, req_id=""):
 
 def main():
     STEM.mkdir(exist_ok=True)
+    install_bridge_impl()
     bridge = ArdourBridge(rpc_timeout=15.0)
     agent = StemAgent(bridge)  # provider from ~/.stem/config.json
     print("Stem daemon: waiting for Ardour + chat messages…")

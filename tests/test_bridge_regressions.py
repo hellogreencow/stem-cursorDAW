@@ -30,7 +30,7 @@ import re
 
 import pytest
 
-from .luaharness import (
+from .luaharness import (SAMPLE_WAV,
     BRIDGE_IMPL,
     call_bridge,
     handler_source,
@@ -237,9 +237,9 @@ def test_region_length_follows_session_tempo(tmp_path):
     assert created, f"no region was created; calls were {res.calls}"
     length = int(created[0].split("len=", 1)[1])
 
-    beats_needed = 4  # two bars' worth: max(start+length) over the notes
-    expected = math.ceil((beats_needed + 1) * (60.0 / bpm) * sr)   # 160000
-    wrong_at_120 = math.ceil((beats_needed + 1) * (60.0 / 120) * sr)  # 120000
+    beats_needed = 4  # max(start+length) over the notes: one bar, already whole
+    expected = math.ceil(beats_needed * (60.0 / bpm) * sr)   # 128000
+    wrong_at_120 = math.ceil(beats_needed * (60.0 / 120) * sr)  # 96000
 
     assert abs(length - expected) <= 1, (
         f"region is {length} samples, expected ~{expected} at {bpm} bpm"
@@ -284,7 +284,7 @@ def test_bridge_never_encodes_json_with_lua_percent_q():
         ("insert_midi_notes", {"track_id": "nope", "notes": [{"pitch": 60, "start_beat": 0, "length_beats": 1}]}, {}),
         ("set_tempo", {"bpm": -1}, {}),
         ("set_tempo", {"bpm": 120}, {"no_editor": True}),
-        ("import_audio", {"file_path": "/tmp/x.wav"}, {"no_editor": True}),
+        ("import_audio", {"file_path": SAMPLE_WAV}, {"no_editor": True}),
         ("add_marker", {"position_seconds": 1}, {"no_editor": True}),
         # the Ardour 8 dead end
         ("insert_midi_notes", {"track_id": "Chords", "notes": [{"pitch": 60, "start_beat": 0, "length_beats": 1}]}, {"ardour": "8"}),

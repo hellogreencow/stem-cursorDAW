@@ -26,7 +26,7 @@ from typing import List, Optional
 
 from pydantic import BaseModel, Field, model_validator
 
-from .core import registry, _root_index
+from .core import registry, _root_index, tail_trim_report, dedupe_report
 from ..bridge.base import MidiNote
 from ..theory import Scale, ScaleType
 from ..theory import analysis
@@ -92,15 +92,19 @@ def rewrite(ctx, track_id: str, current: list, remove_idx, add: list) -> dict:
     if not remove_idx and not add:
         return {"noop": True}
     if not remove_idx:
+        ctx.bridge.last_insert = None
         action_id = ctx.bridge.insert_midi_notes(track_id, add, 0.0)
-        return {"action_id": action_id, "removed": 0, "added": len(add)}
+        return {"action_id": action_id, "removed": 0, "added": len(add),
+                **tail_trim_report(getattr(ctx.bridge, "last_insert", None))}
     lo, hi = replace_window(current, remove_idx)
     keep = [n for i, n in enumerate(current)
             if i not in remove_idx and n.start_beat >= lo
             and (hi is None or n.start_beat < hi)]
+    ctx.bridge.last_replace = None
     action_id = ctx.bridge.replace_midi_notes(track_id, keep + add, lo, hi)
+    info = getattr(ctx.bridge, "last_replace", None)
     return {"action_id": action_id, "removed": len(remove_idx),
-            "added": len(add)}
+            "added": len(add), **dedupe_report(info), **tail_trim_report(info)}
 
 
 def _apply(ctx, track_id: str, current: list, new_by_index: dict,
@@ -297,6 +301,40 @@ def edit_midi_notes(args, ctx):
     return out
 
 
+# ============ end_ringing_notes ============
+
+class EndRinging(BaseModel):
+    track_id: str = Field(description="Track id from get_session_overview")
+
+
+@registry.register(
+    "end_ringing_notes",
+    "Ardour 9.8 only: a note cut where a region above starts can ring on "
+    "(get_midi_notes marks it may_ring_on). This ends each such note one tick "
+    "before the cut, so it sounds the same and plays right on 9.8. One "
+    "undoable step; nothing to do on other versions.",
+    EndRinging, mutates=True)
+def end_ringing_notes(args, ctx):
+    current, err = _read_track(ctx, args.track_id)
+    if err:
+        return {"error": err}
+    new_by_index = {}
+    for i, n in enumerate(current):
+        safe = getattr(n, "ring_safe_length_beats", None)
+        if getattr(n, "may_ring_on", None) and safe and safe < n.length_beats:
+            new_by_index[i] = _clone(n, length_beats=safe)
+    if not new_by_index:
+        return {"noop": True, "track_id": args.track_id,
+                "note": "no note on this track is at risk of ringing on"}
+    out = _apply(ctx, args.track_id, current, new_by_index)
+    out["track_id"] = args.track_id
+    out["ended"] = [{"pitch": current[i].pitch,
+                     "start_beat": current[i].start_beat,
+                     "length_beats": n.length_beats}
+                    for i, n in sorted(new_by_index.items())]
+    return out
+
+
 # ============ quantize ============
 
 class QuantizeArgs(BeatRange):
@@ -486,6 +524,10 @@ class HumanizeArgs(BeatRange):
                           description="Most a velocity may drift, +/-")
     seed: Optional[int] = Field(default=None,
                                 description="Same seed, same result")
+    lock_pitches: Optional[List[int]] = Field(
+        default=None,
+        description="Pitches whose timing stays put (velocity still varies), "
+                    "e.g. [36] keeps a four-on-the-floor kick tight")
 
     @model_validator(mode="after")
     def _does_something(self):
@@ -515,17 +557,47 @@ def humanize(args, ctx):
         # bell-shaped, most notes close to where they were, none past limit
         return max(-limit, min(limit, rng.gauss(0.0, limit / 2.0)))
 
+    # A note never drifts out of the front of the region it plays in.
+    # LIVE (2026-10-19, Ardour 9.8): humanize nudged the downbeat kick of a
+    # 2-bar loop region a hair early; the insert put it in a new 1-bar region
+    # before the loop, so the loop and its ten copies lost that kick, and the
+    # only hint was "regions 1 -> 2".
+    try:
+        regions = [(float(g["position_beat"]), float(g["end_beat"]))
+                   for g in ctx.bridge.get_regions(args.track_id)]
+    except Exception:
+        regions = []
+    locked = set(args.lock_pitches or [])
+
+    def floor_of(beat):
+        inside = [s for s, e in regions if s - 1e-9 <= beat < e]
+        return max(inside) if inside else 0.0
+
     new_by_index = {}
+    held = 0
     for i in sorted(picked, key=lambda i: (current[i].start_beat,
                                            current[i].pitch)):
         n = current[i]
-        start = max(0.0, n.start_beat + drift(args.timing_beats))
+        d = drift(args.timing_beats)
+        if n.pitch in locked:
+            d = 0.0
+        start = n.start_beat + d
+        floor = floor_of(n.start_beat)
+        if start < floor:
+            start = floor
+            held += 1
+        start = max(0.0, start)
         vel = int(round(n.velocity + drift(args.velocity)))
         new_by_index[i] = _clone(n, start_beat=start,
                                  velocity=max(1, min(127, vel)))
 
     out = _apply(ctx, args.track_id, current, new_by_index)
     out.update({"track_id": args.track_id, "seed": seed})
+    if held:
+        out["held_at_region_start"] = held
+        out["held_note"] = (f"{held} note(s) on a region's first beat would have "
+                            "drifted out of the front of it (into a new region, "
+                            "out of its loop copies); they stay on the region start")
     return out
 
 

@@ -40,8 +40,10 @@ def _lyrics(message: str) -> Optional[str]:
 
 
 def _tempo(message: str, default: float = 90.0) -> float:
-    m = re.search(r"\b(?:at|tempo|bpm)\s*(\d{2,3})(?:\s*bpm)?\b",
-                  message, re.I)
+    # "at 90", "tempo 90", and the README's own "set the tempo to 90" (the
+    # "to" used to stop the match, so that set 120 instead)
+    m = re.search(r"\b(?:at|tempo|bpm)\s*(?:(?:to|of|at|is|=|:)\s*)?"
+                  r"(\d{2,3})(?:\s*bpm)?\b", message, re.I)
     if not m:
         m = re.search(r"\b(\d{2,3})\s*bpm\b", message, re.I)
     if not m:
@@ -532,6 +534,117 @@ def _add_vocals_and_extend(raw: str, ctx, emit: EventFn,
             f"instruments. Vocal: {_file(result)}. Each step can be undone.")
 
 
+
+# ---- a beat from Stem's own instruments, when no audio generator is set up ----
+# Before 2026-10-27 "make a beat" with no ACE-Step / Suno / ElevenLabs went to
+# generate_sample and answered "No generation backend configured" — the one
+# thing Stem can always do (drums and a bassline on its own instruments) was
+# never tried. Styles with a playbook (deep house, french house, moombahton)
+# take tempo, groove, bass style, chords and instruments from get_style_guide.
+_BEAT_DEFAULTS = {
+    # drum style: (tempo, bass style, chords)
+    "trap": (140, "808_glide", "Cm | Cm | Ab | G"),
+    "hip_hop": (90, "syncopated", "Dm7 | Dm7 | Gm7 | A7"),
+    "breakbeat": (130, "syncopated", "Em | Em | C | D"),
+    "dnb": (174, "sub", "Fm | Fm | Db | Eb"),
+    "house": (124, "deep_house", "Am9 | Dm9"),
+    "four_on_floor": (124, "offbeat", "Am | F | C | G"),
+}
+_GUIDE_WORDS = ("deep house", "french house", "filter house", "daft punk",
+                "moombahton", "diplo", "major lazer", "dembow", "reggaeton")
+_BEAT_WORDS = ("beat", "loop", "groove", "drums", "drum loop", "instrumental",
+               "backing")
+
+
+def _no_generator(result: dict) -> bool:
+    return "no generation backend" in str(result.get("error", "")).lower()
+
+
+def _bars(message: str, default: int = 4) -> int:
+    m = re.search(r"\b(\d{1,2})\s*(?:-\s*)?bars?\b", message.lower())
+    return max(1, min(32, int(m.group(1)))) if m else default
+
+
+def _beat_plan(raw: str, ctx, emit) -> dict:
+    low = raw.lower()
+    plan = None
+    if any(w in low for w in _GUIDE_WORDS) or "house" in low:
+        g = _execute("get_style_guide", {"style": raw}, ctx, emit)
+        if isinstance(g, dict) and not g.get("error"):
+            drums = g["parts"].get("drums", {})
+            bass = g["parts"].get("bass", {})
+            styles = drums.get("styles", {})
+            plan = {
+                "style": g["style"].replace("_", " "),
+                "tempo": float(g["tempo"]),
+                "drums": styles.get("groove") or styles.get("drop") or "house",
+                "bass": bass.get("style", "pulse"),
+                "chords": g["progressions"][0]["chords"],
+                "picks": g.get("instruments") or {},
+                "swing": g.get("swing_percent"),
+            }
+    if plan is None:
+        drums = _drum_style(raw)
+        tempo, bass, chords = _BEAT_DEFAULTS.get(drums, _BEAT_DEFAULTS["four_on_floor"])
+        plan = {"style": drums.replace("_", " ").replace("four on floor", "four-on-the-floor"),
+                "tempo": float(tempo), "drums": drums, "bass": bass, "chords": chords,
+                "picks": {}, "swing": None}
+    if re.search(r"\b\d{2,3}\s*bpm\b", low) or "tempo" in low:
+        plan["tempo"] = _tempo(raw, default=plan["tempo"])
+    return plan
+
+
+def _track_with(name: str, pick: Optional[dict], fallback: str, ctx, emit) -> dict:
+    args = {"name": name, "instrument_id": fallback, "preset": None}
+    if pick and pick.get("instrument_id"):
+        args = {"name": name, "instrument_id": pick["instrument_id"],
+                "preset": pick.get("preset")}
+    result = _run("create_midi_track", args, ctx, emit)
+    if _ok(result) and pick:
+        for param, value in (pick.get("set_parameters") or {}).items():
+            _run("set_plugin_parameter", {"track_id": result["track_id"], "plugin": 0,
+                                          "parameter": param, "value": value}, ctx, emit)
+    return result
+
+
+def _build_beat(raw: str, ctx, emit: EventFn) -> str:
+    plan = _beat_plan(raw, ctx, emit)
+    bars = _bars(raw)
+    result = _run("set_tempo", {"bpm": plan["tempo"]}, ctx, emit)
+    if not _ok(result):
+        return result["error"]
+    drums = _track_with("Stem Drums", plan["picks"].get("drums"), "gm:drums", ctx, emit)
+    if not _ok(drums):
+        return drums["error"]
+    args = {"track_id": drums["track_id"], "style": plan["drums"], "bars": bars,
+            "start_beat": 0.0}
+    result = _run("insert_drum_pattern", args, ctx, emit)
+    if not _ok(result):
+        return result["error"]
+    parts = ["drums"]
+    bass = _track_with("Stem Bass", plan["picks"].get("bass"), "gm:38", ctx, emit)
+    if _ok(bass):
+        result = _run("insert_bassline", {
+            "track_id": bass["track_id"], "chords": plan["chords"], "style": plan["bass"],
+            "octave": 1, "repeat_to_bars": bars, "start_beat": 0.0}, ctx, emit)
+        if _ok(result):
+            name = plan["bass"].replace("_", " ")
+            article = "an" if name[0] in "aeio8" else "a"
+            parts.append(f"{article} {name} bassline over {plan['chords']}")
+    return (f"No audio generator is set up, so I built the beat from Stem's own "
+            f"instruments: a {plan['style']} groove at {plan['tempo']:g} BPM, "
+            f"{bars} bars, with {' and '.join(parts)}. Each step can be undone. "
+            "(For generated audio instead, set ACE_STEP_DIR, SUNO_API_KEY or "
+            "ELEVENLABS_API_KEY.)")
+
+
+NO_GENERATOR_SAMPLE = (
+    "No audio generator is set up (set ACE_STEP_DIR, SUNO_API_KEY or "
+    "ELEVENLABS_API_KEY), so I can't make that as audio. I can build it from "
+    "Stem's own instruments instead: try \"make a house beat\", \"make a trap "
+    "beat at 140 bpm\" or \"make a moombahton beat\".")
+
+
 def handle_local_intent(message: str, ctx, emit: Optional[EventFn] = None):
     """Handle recognized direct production commands.
 
@@ -806,7 +919,16 @@ def handle_local_intent(message: str, ctx, emit: Optional[EventFn] = None):
             "track_id": None,
             "position_seconds": 0.0,
         }
-        result = _run("generate_sample", args, ctx, emit)
+        # tried quietly first: with no generator the failure is not news,
+        # what Stem does instead is
+        quiet = []
+        result = _run("generate_sample", args, ctx, lambda k, p: quiet.append((k, p)))
+        if not _ok(result) and _no_generator(result):
+            if any(w in low for w in _BEAT_WORDS) or "drum" in low:
+                return _build_beat(raw, ctx, emit)
+            return NO_GENERATOR_SAMPLE
+        for kind, payload in quiet:
+            emit(kind, payload)
         if not _ok(result):
             return result["error"]
         return (f"Generated instrumental audio and imported it as a new track. "

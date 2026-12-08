@@ -23,7 +23,7 @@ Nothing here ran against a live Ardour.
 
 import pytest
 
-from .luaharness import FLUSH, RELOAD, call, requires_lua, run_script, user
+from .luaharness import FLUSH, RELOAD, SAMPLE_WAV, call, requires_lua, run_script, user
 
 pytestmark = requires_lua
 
@@ -81,8 +81,8 @@ MUTATIONS = {
                                           {"track_id": "Chords", "gain_db": -6.0}), {"rt_queue": True}),
     "set_track_mute": ([], call("set_track_mute", {"track_id": "Drums", "muted": True}), {}),
     "add_marker": ([], call("add_marker", {"position_seconds": 4, "name": "Drop"}), {}),
-    "import_audio_stock": ([], call("import_audio", {"file_path": "/tmp/x.wav"}), {}),
-    "import_audio_fork": ([], call("import_audio", {"file_path": "/tmp/x.wav"}), {"fork": True}),
+    "import_audio_stock": ([], call("import_audio", {"file_path": SAMPLE_WAV}), {}),
+    "import_audio_fork": ([], call("import_audio", {"file_path": SAMPLE_WAV}), {"fork": True}),
     "add_instrument_journaled": ([], call("add_instrument",
                                           {"track_id": "Chords", "journal": True}), {}),
     "fix_silent_instruments_journaled": ([], call("fix_silent_instruments",
@@ -254,8 +254,14 @@ FAILURES = {
         "track_id": "Drums", "notes": [N1]}), {"diff_apply_fails": True}),
     "insert_diff_fails_after_region_grown": (USER_SETUP, call("insert_midi_notes", {
         "track_id": "Chords", "notes": [dict(N1, start_beat=40.0)]}), {"diff_apply_fails": True}),
-    "insert_on_ardour8": ([], call("insert_midi_notes", {
-        "track_id": "Chords", "notes": [N1]}), {"ardour": "8"}),
+    "insert_on_ardour8_bounce_fails": ([], call("insert_midi_notes", {
+        "track_id": "Chords", "notes": [N1]}), {"ardour": "8", "bounce_fails": True}),
+    "insert_on_ardour8_no_bounce": ([], call("insert_midi_notes", {
+        "track_id": "Chords", "notes": [N1]}), {"ardour": "8", "no_bounce": True}),
+    # 8.x makes the region by bouncing, then the note diff fails: the new
+    # region must be taken back off the track
+    "insert_on_ardour8_diff_fails_after_bounce": ([], call("insert_midi_notes", {
+        "track_id": "Chords", "notes": [N1]}), {"ardour": "8", "diff_apply_fails": True}),
     "replace_end_before_start": (USER_SETUP, call("replace_midi_notes", {
         "track_id": "Chords", "notes": [N1], "start_beat": 4.0, "end_beat": 2.0}), {}),
     "replace_bad_note": (USER_SETUP, call("replace_midi_notes", {
@@ -430,6 +436,9 @@ def test_contract_4_note_shape_and_channel_round_trip(tmp_path):
             {"pitch": 71, "start_beat": 2.0, "length_beats": 1.0}]}),   # defaults: vel 100, ch 0
         call("get_midi_notes", {"track_id": "Chords"})])
     got = sorted(steps[-1].result["notes"], key=lambda n: n["pitch"])
+    # every note also names the region it sits in (both in the one region here)
+    rids = {n.pop("region_id") for n in got}
+    assert len(rids) == 1 and None not in rids
     assert got == [
         {"pitch": 70, "start_beat": 1.25, "length_beats": 0.75, "velocity": 33, "channel": 9},
         {"pitch": 71, "start_beat": 2.0, "length_beats": 1.0, "velocity": 100, "channel": 0},

@@ -14,6 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from .bridge.ardour import ArdourBridge
+from .bridge.install import install_bridge_impl
 from .bridge.mock import MockBridge
 from .agent.loop import StemAgent
 from .agent.local_fallback import handle_local_intent
@@ -39,13 +40,7 @@ class StemHTTPServer(ThreadingHTTPServer):
 
 def _install_bridge_impl():
     """Keep Ardour's hot-reloaded bridge implementation in sync with Stem."""
-    stem_dir = Path.home() / ".stem"
-    stem_dir.mkdir(exist_ok=True)
-    src = Path(__file__).parent / "bridge" / "bridge_impl.lua"
-    dst = stem_dir / "bridge_impl.lua"
-    body = src.read_text()
-    if not dst.exists() or dst.read_text() != body:
-        dst.write_text(body)
+    install_bridge_impl()
 
 
 def _init_agent(force_mock=False):

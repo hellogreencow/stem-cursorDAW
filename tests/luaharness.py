@@ -31,6 +31,19 @@ MOCK_ARDOUR = TESTS_DIR / "lua" / "mock_ardour.lua"
 RUN_CALL = TESTS_DIR / "lua" / "run_call.lua"
 RUN_SCRIPT = TESTS_DIR / "lua" / "run_script.lua"
 
+# A real (tiny) file for import_audio tests. The bridge now checks the file
+# exists before asking Ardour to import it, as a missing file made live Ardour
+# import nothing while the bridge answered ok/pending.
+def _sample_wav():
+    import tempfile
+    path = Path(tempfile.gettempdir()) / "stem-test-sample.wav"
+    if not path.exists():
+        path.write_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt ")
+    return str(path)
+
+
+SAMPLE_WAV = _sample_wav()
+
 
 def lua_binary():
     for name in ("lua5.3", "lua5.4", "lua"):
@@ -135,6 +148,8 @@ def _mock_env(home, profile):
     env = dict(os.environ)
     env["HOME"] = str(home)
     env["STEM_MOCK_ARDOUR"] = str(profile.get("ardour", "9"))
+    if profile.get("revision"):
+        env["STEM_MOCK_REVISION"] = str(profile["revision"])
     if profile.get("fork"):
         env["STEM_MOCK_FORK"] = "1"
     if profile.get("no_editor"):
@@ -145,6 +160,14 @@ def _mock_env(home, profile):
         env["STEM_MOCK_TEMPO_AT_OK"] = "1"
     if profile.get("marker_fails"):
         env["STEM_MOCK_MARKER_FAILS"] = "1"
+    if profile.get("meter_changes"):
+        env["STEM_MOCK_METER_CHANGES"] = str(profile["meter_changes"])
+    if profile.get("save_fails"):
+        env["STEM_MOCK_SAVE_FAILS"] = "1"
+    if profile.get("save_no_file"):
+        env["STEM_MOCK_SAVE_NO_FILE"] = "1"
+    if profile.get("send_add_fails"):
+        env["STEM_MOCK_SEND_ADD_FAILS"] = "1"
     if "bpm" in profile:
         env["STEM_MOCK_BPM"] = str(profile["bpm"])
     if "sample_rate" in profile:
@@ -156,6 +179,29 @@ def _mock_env(home, profile):
         env["STEM_MOCK_SET_TEMPO_FAILS"] = "1"
     if profile.get("diff_apply_fails"):
         env["STEM_MOCK_DIFF_APPLY_FAILS"] = "1"
+    if "add_fails_after" in profile:
+        env["STEM_MOCK_ADD_FAILS_AFTER"] = str(profile["add_fails_after"])
+    if profile.get("tempo_changes"):
+        # [(beat, bpm), ...] after the first tempo
+        env["STEM_MOCK_TEMPO_CHANGES"] = ",".join(f"{b}:{v}" for b, v in profile["tempo_changes"])
+    if profile.get("lanes_follow_tempo"):
+        env["STEM_MOCK_LANES_FOLLOW_TEMPO"] = "1"
+    if profile.get("resize_wrong"):
+        env["STEM_MOCK_RESIZE_WRONG"] = "1"
+    if profile.get("move_wrong"):
+        env["STEM_MOCK_MOVE_WRONG"] = "1"
+    if profile.get("no_bounce"):
+        env["STEM_MOCK_NO_BOUNCE"] = "1"
+    if profile.get("bounce_fails"):
+        env["STEM_MOCK_BOUNCE_FAILS"] = "1"
+    if profile.get("bounce_short"):
+        env["STEM_MOCK_BOUNCE_SHORT"] = "1"
+    if profile.get("plugins"):
+        env["STEM_MOCK_PLUGINS"] = ",".join(profile["plugins"])
+    if profile.get("effects"):
+        env["STEM_MOCK_EFFECTS"] = "1"
+    if profile.get("force_strict_io"):
+        env["STEM_MOCK_FORCE_STRICT_IO"] = "1"
     return env
 
 
@@ -275,3 +321,96 @@ def handler_source(name, code_only=False):
                         after.find("\nlocal function ")) if i != -1]
     block = after[:min(ends)] if ends else after
     return strip_lua_comments(block) if code_only else block
+
+
+SERVE = TESTS_DIR / "lua" / "serve.lua"
+
+
+def lua_ardour_bridge(tmp_path, **profile):
+    """The real ArdourBridge over one long-lived mock Ardour (tests/lua/
+    serve.lua): only the mailbox transport differs, so a tool's Python,
+    ArdourBridge's result handling and bridge_impl.lua all run end to end,
+    as they do against live Ardour. profile: the mock switches call_bridge
+    takes, plus effects=True for the effect plugins Stem's mixing tools use.
+
+        bridge = lua_ardour_bridge(tmp_path, effects=True)
+        ctx = ToolContext(bridge=bridge)
+        registry.execute("create_bus", {...}, ctx)
+        bridge.state()   # the mock's session, as run_script reports it
+        bridge.close()
+    """
+    from stem.bridge.ardour import ArdourBridge
+
+    class LuaArdourBridge(ArdourBridge):
+        def __init__(self):
+            # not ArdourBridge.__init__: that creates the real ~/.stem
+            self.rpc_timeout = 5.0
+            self._action_seq = []
+
+        def _call(self, method, args=None):
+            return _transport(self, method, args)
+
+        def state(self):
+            return json.loads(_ask(self, "state"))
+
+        def ardour_calls(self):
+            return [c for c in _ask(self, "calls").split("|") if c]
+
+        def restart_ardour(self):
+            """Ardour quit and reopened on the saved session; this Python
+            process (the agent daemon, the web UI) stayed up."""
+            assert _ask(self, "restart") == "done"
+
+        def close(self):
+            _close(self)
+
+    lua = lua_binary()
+    assert lua, "lua_ardour_bridge used without Lua; guard the test with @requires_lua"
+    b = LuaArdourBridge()
+    home = Path(tmp_path) / "home"
+    (home / ".stem").mkdir(parents=True, exist_ok=True)
+    b._home = home
+    env = _mock_env(home, profile)
+    if profile.get("effects"):
+        env["STEM_MOCK_EFFECTS"] = "1"
+    b._proc = subprocess.Popen(
+        [lua, str(SERVE), str(MOCK_ARDOUR), str(BRIDGE_IMPL)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, env=env, cwd=str(REPO_ROOT))
+    return b
+
+
+def _ask(b, command):
+    b._proc.stdin.write(command + "\n")
+    b._proc.stdin.flush()
+    line = b._proc.stdout.readline()
+    assert line, f"mock Ardour exited: {b._proc.stderr.read()}"
+    return line.rstrip("\n")
+
+
+def _transport(b, method, args):
+    import uuid
+    req = b._home / ".stem" / "request.json"
+    resp = b._home / ".stem" / "response.json"
+    try:
+        resp.unlink()
+    except FileNotFoundError:
+        pass
+    req_id = uuid.uuid4().hex[:8]
+    req.write_text(json.dumps({"id": req_id, "method": method, "args": args or {}}))
+    answer = _ask(b, "tick")
+    assert answer == "done", f"bridge tick crashed the mock: {answer}"
+    data = json.loads(resp.read_text())
+    assert data.get("id") == req_id, data
+    if "error" in data:
+        raise RuntimeError(f"ardour bridge: {data['error']}")
+    return data.get("result", {})
+
+
+def _close(b):
+    try:
+        b._proc.stdin.write("quit\n")
+        b._proc.stdin.flush()
+    except Exception:
+        pass
+    b._proc.wait(timeout=10)

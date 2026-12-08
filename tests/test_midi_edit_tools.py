@@ -161,8 +161,15 @@ def test_edit_delete_and_change_in_one_step(ctx):
 
 
 def test_edit_touches_only_one_of_two_stacked_identical_notes(ctx):
-    t = track_with(ctx, [(60, 0, 1, 100), (60, 0, 1, 100), (64, 1, 1, 100)])
+    # Inserts no longer stack identical notes, but a session can still hold
+    # them (pasted in Ardour): set them up with replace, which writes as given.
+    t = track_with(ctx, [(64, 1, 1, 100)])
+    ctx.bridge.replace_midi_notes(t, [
+        MidiNote(pitch=60, start_beat=0, length_beats=1, velocity=100),
+        MidiNote(pitch=60, start_beat=0, length_beats=1, velocity=100),
+        MidiNote(pitch=64, start_beat=1, length_beats=1, velocity=100)], 0.0, None)
     before = rows(ctx, t)
+    assert len(before) == 3
     r = run(ctx, "edit_midi_notes", track_id=t, edits=[
         {"pitch": 60, "start_beat": 0, "new_velocity": 50}])
     assert sorted(v for (_, p, _, v, _) in rows(ctx, t) if p == 60) == [50, 100]
